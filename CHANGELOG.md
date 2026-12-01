@@ -11,6 +11,15 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.20] - 2026-12-01
+
+### Changed
+
+- **Swift package pins.** Bumped swift-configuration 1.5.0 to 1.5.1,
+  swift-crypto 5.1.2 to 5.2.0, swift-nio 2.105.1 to 2.105.2 and swift-nio-ssl
+  2.37.7 to 2.37.8 (#3306).
+
+
 ## [0.6.19] - 2026-12-01
 
 ### Fixed
