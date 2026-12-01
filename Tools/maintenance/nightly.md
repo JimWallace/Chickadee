@@ -76,6 +76,32 @@ in the report.
 Fix what a pull request can fix. If production is unhealthy, do not merge
 anything tonight; do only work that ends in a draft.
 
+Then look for stray test processes on this Mac. A test run that lost its
+parent keeps its connections to the local test Postgres, and the full local
+`swift test` then times out. In 2026-11, 42 of them from one local mutation
+run stayed for nine days.
+
+```sh
+ps -axo pid=,ppid=,lstart=,command= | grep -E "swift-test|swiftpm-testing-helper|swift-build|[.]xctest" | grep -v grep
+```
+
+Stop a process (`kill`, then `kill -9` if it stays) only when all of these
+are true:
+
+- Its parent PID is 1.
+- Its command line or its working directory (`lsof -a -d cwd -p PID`) is in
+  a mutation copy (a directory whose name ends in `_mutated`) or in a
+  subagent worktree (`.claude/worktrees/agent-*`).
+- It is more than 12 hours old. For a subagent worktree, it is more than 24
+  hours old, and no Claude session that `list_sessions` shows uses that
+  worktree.
+
+Do not stop any other process: it can be the maintainer's work. In the
+report, give the number that you stopped and the worktree that they came
+from, and list each other test process that is more than 24 hours old.
+`scripts/mutation-run.sh` stops its own test processes, so a new stray
+process from a mutation copy is a bug in that script: report it.
+
 ### 2. Last night's pull requests
 
 List open pull requests with the `steward` label. For each: a red check, a

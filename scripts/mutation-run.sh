@@ -342,8 +342,12 @@ rm -rf .build
 python3 - "$config" "$repo_root" <<'PY' > muter.conf.yml
 import json, shutil, sys
 cfg = json.load(open(sys.argv[1]))
-print("executable: " + (shutil.which("swift") or "/usr/bin/swift"))
+# Muter runs the WRAPPER, which runs `swift` in a process group of its own and
+# stops the whole group when Muter interrupts a timed-out mutant. Without it,
+# each timeout left a `swift-test` running with no parent (run-in-group.py).
+print("executable: " + sys.argv[2] + "/Tools/mutation/run-in-group.py")
 print("arguments:")
+print("  - " + (shutil.which("swift") or "/usr/bin/swift"))
 for a in cfg["testArgs"]:
     print(f"  - {a.replace('{repoRoot}', sys.argv[2])}")
 print("exclude:")
@@ -404,6 +408,53 @@ FINGERPRINT
 # lost shards 4 and 5 to the three-hour limit with nothing after the baseline
 # in either log: whatever mutant hung, the buffer holding its progress line
 # died with the job.
+#
+# The mutated copy is a SIBLING of the project directory. Anything still running
+# from it when this script ends -- a test the wrapper could not reach, or a run
+# cut off by ^C -- is stopped, so a local run leaves no stray process behind. A
+# CI runner is discarded anyway; a workstation is not. (A SIGTERM sent to this
+# script alone runs the trap only after Muter ends: bash defers it while a
+# foreground pipeline runs. ^C signals the whole group, so it does not wait.)
+mutated_root="$(dirname "$PWD")/$(basename "$PWD")_mutated"
+#
+# Match on the working directory, not only the command line: the stray
+# `swift-test` processes of 2026-11 named only the real checkout in their
+# arguments, and only their test helper named the copy. Every match is a
+# plain prefix or substring test, never a regex, so a `.` or `(` in the path
+# means itself. Both the given and the resolved path are tried (/var and
+# /private/var on macOS). SIGKILL at once: nothing in the copy needs a clean
+# stop -- but a shell that someone cd'ed into a kept copy is stopped too.
+stop_mutated_processes() {
+    local pids="" real="$mutated_root"
+    if [ -d "$mutated_root" ]; then real=$(cd "$mutated_root" && pwd -P); fi
+    local in_copy='
+        function inside(path) {
+            return path == a || index(path, a "/") == 1 || path == b || index(path, b "/") == 1
+        }'
+    if command -v lsof >/dev/null; then
+        pids=$(lsof -w -d cwd -Fpn 2>/dev/null | awk -v a="$mutated_root" -v b="$real" "$in_copy"'
+            /^p/ { pid = substr($0, 2) }
+            /^n/ { if (inside(substr($0, 2))) print pid }') || true
+    elif [ -d /proc ]; then
+        local link
+        for link in /proc/[0-9]*/cwd; do
+            case "$(readlink "$link" 2>/dev/null || true)" in
+                "$mutated_root" | "$mutated_root"/* | "$real" | "$real"/*)
+                    link=${link#/proc/}; pids="$pids ${link%/cwd}" ;;
+            esac
+        done
+    fi
+    pids="$pids $(ps -A -o pid=,command= 2>/dev/null | awk -v a="$mutated_root/" -v b="$real/" '
+        { pid = $1; sub(/^ *[0-9]+ +/, ""); if (index($0, a) || index($0, b)) print pid }' || true)"
+    pids=$(printf '%s\n' $pids | grep -v -x -e "$$" -e '' | sort -u || true)
+    if [ -n "$pids" ]; then
+        echo "==> stopping $(printf '%s\n' $pids | wc -l | tr -d ' ') process(es) left in $mutated_root"
+        kill -KILL $pids 2>/dev/null || true
+    fi
+}
+# The trap runs the function a second time after the copy is deleted: cheap,
+# and the only cover for a run that ends early.
+trap stop_mutated_processes EXIT
 line_buffered=()
 if command -v stdbuf >/dev/null; then
     line_buffered=(stdbuf -oL -eL)
@@ -412,13 +463,12 @@ set +e
 ${line_buffered[@]+"${line_buffered[@]}"} "$muter_bin" run --skip-coverage --skip-update-check -f plain "${files_args[@]}" 2>&1 | tee "$raw"
 echo "==> muter exit status: ${PIPESTATUS[0]}"
 set -e
+stop_mutated_processes
 
 rm -f muter.conf.yml
 rm -rf muter_logs
 
-# The mutated copy is a SIBLING of the project directory, and it is what carries
-# the true mutant positions. Report before deleting it.
-mutated_root="$(dirname "$PWD")/$(basename "$PWD")_mutated"
+# The mutated copy carries the true mutant positions. Report before deleting it.
 # `set -e` would abort on a non-zero report, so capture the status explicitly.
 if python3 Tools/mutation/report.py "$raw" "$OUT_DIR" "$label" "$mutated_root"; then
     status=0

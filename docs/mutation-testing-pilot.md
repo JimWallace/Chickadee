@@ -315,6 +315,13 @@ occur.** It is a list of questions, and some of the answers are "correctly, no".
   slow. Its guards are.** See the next section. Muter prints a timeout as
   `time out`, counts it as neither killed nor survived, and still divides its
   score by it, so such a shard reports nothing true.
+- **A timed-out mutant leaves no process behind.** Muter stops a mutant at
+  the timeout with SIGINT to the command it started. That command was the
+  `swift` driver, and its `swift-test` kept running with no parent. A local
+  run in 2026-11 left 42 of them. Muter now runs
+  `Tools/mutation/run-in-group.py`, which starts `swift` in a process group
+  of its own and stops the whole group. At exit, `mutation-run.sh` also stops
+  each process whose working directory or command line is in the mutated copy.
 - **To re-run one shard by hand**, dispatch `Mutation testing (weekly)` with
   `only_shard` set. It runs that shard of the full plan and files no issue and
   no trend record.
