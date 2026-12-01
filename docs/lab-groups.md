@@ -868,8 +868,6 @@ choice offered the Sections only; UW's labs turned out to be a group category
   join's to undo, so Remove keeps a membership that LEARN or the old source
   gave.
 - Known limits:
-  - Group names are LEARN's (`1271-HLTH.230.101.1.LAB`); nothing shortens
-    them.
   - Switching from one LEARN source to another (Sections to a category, or
     one category to another) leaves the old source's labs that held a
     session as active groups with no members, by the sync's rule for a group

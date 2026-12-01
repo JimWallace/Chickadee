@@ -57,7 +57,7 @@ private final class CategoryLearnStub: Client, Sendable {
     private static let routes: [(path: String, body: String)] = [
         (
             "/900/groupcategories/44/groups/",
-            #"[{"GroupId": 9101, "Name": "1271-HLTH.230.101.1.LAB", "Code": "", "Description": {"Text": "", "Html": ""}, "Enrollments": [501]}]"#
+            #"[{"GroupId": 9101, "Name": "Thursday lab", "Code": "", "Description": {"Text": "", "Html": ""}, "Enrollments": [501]}]"#
         ),
         (
             "/900/groupcategories/",
@@ -135,7 +135,7 @@ private final class CategoryLearnStub: Client, Sendable {
             #expect(set.externalID == "44")
             #expect(set.name == "Labs")
             let groups = try await CourseGroupStore.groups(inSet: try set.requireID(), on: app.db)
-            #expect(groups.map(\.name) == ["1271-HLTH.230.101.1.LAB"])
+            #expect(groups.map(\.name) == ["Thursday lab"])
             let ada = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gcat_ada").first())
             let members = try await CourseGroupStore.groupIDsByUser(inSet: try set.requireID(), on: app.db)
             #expect(members[try ada.requireID()] == groups.first?.id)
@@ -163,7 +163,7 @@ private final class CategoryLearnStub: Client, Sendable {
             let set = try #require(try await labSet(course, on: app))
             #expect(
                 try await CourseGroupStore.groups(inSet: try set.requireID(), on: app.db).map(\.name)
-                    == ["1271-HLTH.230.101.1.LAB"])
+                    == ["Thursday lab"])
         }
     }
 
