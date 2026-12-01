@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.32] - 2026-12-01
+
+### Added
+
+- **The Groups tab reads lab groups from a LEARN group category.** "Read from LEARN" now opens a picker that lists the course's LEARN Sections and each of its group categories, read from LEARN only when asked. Choosing a category (UW's labs arrive as a Quest category, one group per lab) reads its groups at once and keeps them in sync every ten minutes. A synced set has "Change source".
+
+
 ## [0.6.31] - 2026-12-01
 
 ### Fixed
