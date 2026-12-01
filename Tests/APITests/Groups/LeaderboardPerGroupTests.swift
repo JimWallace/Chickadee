@@ -198,6 +198,32 @@ import VaporTesting
         }
     }
 
+    /// A staff member who is a member of a lab, and who names no group of the
+    /// set, lands on their own lab's board, not on the set's first group.
+    @Test func staffWhoNameNoGroupOfTheSetLandOnTheirOwnLab() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            try await f.join(f.ada, to: f.labA, on: app.db)
+            try await f.join(f.alan, to: f.labB, on: app.db)
+            try await submit(f.ada, id: "lbg_s11", metric: 5)
+            try await submit(f.alan, id: "lbg_s12", metric: 7)
+
+            let staff = try await makeTestUser(on: app, username: "lbg_ta2", role: "student")
+            let staffID = try staff.requireID()
+            try await APICourseEnrollment(userID: staffID, courseID: f.courseID, role: .ta).save(on: app.db)
+            try await move(staffID, to: f.labB)
+
+            let taCookie = try await loginUser(username: "lbg_ta2", password: "pw", role: "student", on: app)
+            let ownBoard = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: taCookie, on: app)
+            #expect(ownBoard.contains("lbg_alan") && !ownBoard.contains("lbg_ada"), "staff land on their own lab")
+            let unknown = try await getHTML(
+                "/testsetups/\(setupID)/leaderboard?group=\(UUID().uuidString)", cookie: taCookie, on: app)
+            #expect(
+                unknown.contains("lbg_alan") && !unknown.contains("lbg_ada"),
+                "a group outside the set falls back to their own lab")
+        }
+    }
+
     // MARK: - Authoring
 
     @Test(arguments: [ActivityKind.testsVersusImplementations])
