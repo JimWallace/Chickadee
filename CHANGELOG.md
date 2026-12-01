@@ -11,6 +11,17 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.27] - 2026-12-01
+
+### Changed
+
+- **Tests: `get_support_files` refuses to read a binary support file.** `GetSupportFilesToolTests` now puts a binary `logo.png` in the setup zip. The tool lists the file, and refuses to read it as not UTF-8 text instead of returning garbled content.
+
+### Changed
+
+- **Tests: `update_suite` moves a script into a suite section and out again.** `UpdateSuiteToolTests` now sets a script's `sectionID` to a section and then clears another script's section with an empty `sectionID`, and reads the saved manifest after each edit.
+
+
 ## [0.6.26] - 2026-12-01
 
 ### Changed
