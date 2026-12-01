@@ -20,8 +20,11 @@ being cut off.
 The rules in `Tools/maintenance/README.md` apply to every job. These are
 added for the night:
 
-- **Read the root `CLAUDE.md` first.** Load the `steward` skill before you
-  drive a pull request.
+- **Read the root `CLAUDE.md` first.** Before you drive a pull request,
+  read `.claude/skills/steward/SKILL.md` with the Read tool. **Do not call
+  the Skill tool or `/steward`.** A built-in Claude Code skill has the same
+  name and wins. It starts only from a line that a person types, so this
+  run stops at once if it calls it (`Tools/maintenance/README.md`).
 - **The night has a clock.** Start no new work item after 07:00. From
   07:00, finish what is running, write the report (below), and stop by
   07:30. At about 04:30 the first usage window resets and a second one
@@ -149,5 +152,5 @@ maintainer closes it after reading. It holds:
 6. Time: when the run started and stopped, and why it stopped (07:00, out
    of work, or cut off).
 
-Write it in ASD-STE100 English, as the `steward` skill says, and end it
+Write it in ASD-STE100 English, as `.claude/skills/steward/SKILL.md` says, and end it
 with the Claude Code footer.
