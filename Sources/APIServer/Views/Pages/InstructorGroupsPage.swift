@@ -4,8 +4,9 @@
 // active course's group set, its groups with their student counts, and the
 // forms that make a set, add or remove a group, and import a CSV file. A
 // student moves between groups on the Students tab. A course linked to LEARN
-// can read its groups from the LEARN Sections instead (slice 6b): the set
-// then shows where its groups come from, "Stop syncing" and "Sync now".
+// can read its groups from LEARN instead (slice 6b): the source picker offers
+// the Sections and each LEARN group category, and a synced set shows where
+// its groups come from, "Stop syncing", "Change source" and "Sync now".
 
 import Elementary
 
@@ -22,10 +23,16 @@ struct InstructorGroupsPage: HTML {
     let groupSet: GroupSetPanel?
     /// The course can read its groups from LEARN: it is linked to an org unit.
     var learnLinked = false
+    /// The LEARN sources to choose from, read when the instructor pressed
+    /// "Read from LEARN"; nil otherwise.
+    var learnChoices: LearnSourceChoices?
 
     var body: some HTML {
         BaseLayout(title: "Groups", page: page, flash: flash) {
             InstructorTabs(active: .groups)
+            if let learnChoices, canEdit {
+                LearnSourcePicker(csrfToken: page.csrfToken, choices: learnChoices)
+            }
             if !hasActiveCourse {
                 section(.class("page-section")) {
                     p(.class("empty")) { "Select a course to manage its groups." }
@@ -99,7 +106,7 @@ private struct NoGroupSetSection: HTML {
                         button(.class("btn btn-primary"), .type(.submit)) { "Create groups" }
                     }
                 }
-                if learnLinked { ReadFromLearnButton(csrfToken: csrfToken, confirm: nil) }
+                if learnLinked { ReadFromLearnButton() }
             } else {
                 p(.class("empty")) { "No groups yet." }
                 if let readOnlyNote { p(.class("section-note")) { readOnlyNote } }
@@ -130,11 +137,7 @@ private struct GroupSetSection: HTML {
                 }
                 if canEdit {
                     div(.class("assignment-actions-cell")) {
-                        if learnLinked {
-                            ReadFromLearnButton(
-                                csrfToken: csrfToken,
-                                confirm: "Replace these groups with the LEARN Sections of this course?")
-                        }
+                        if learnLinked { ReadFromLearnButton() }
                         GroupAddMenu()
                     }
                 }
@@ -245,19 +248,71 @@ private struct GroupAddMenu: HTML {
     }
 }
 
-/// Makes the LEARN Sections the source of the groups. It confirms only when
-/// it replaces groups that exist.
+/// Opens the LEARN source picker. Following the link reads the course's
+/// group categories from LEARN; nothing changes until a source is chosen.
 private struct ReadFromLearnButton: HTML {
-    let csrfToken: String
-    let confirm: String?
+    var title = "Read from LEARN"
 
     var body: some HTML {
-        form(.method(.post), .action("/instructor/groups/source"), .class("inline-form")) {
-            CSRFField(token: csrfToken)
-            input(.type(.hidden), .name("source"), .value("learnSections"))
-            button(.class("btn action-btn"), .type(.submit)) { "Read from LEARN" }
+        a(.class("btn action-btn"), .href("/instructor/groups/learn-source")) { title }
+    }
+}
+
+/// The LEARN sources the groups can come from: the course's Sections, or one
+/// of its group categories. A choice of one, so a radio group. It confirms
+/// only when it replaces groups that exist.
+private struct LearnSourcePicker: HTML {
+    let csrfToken: String
+    let choices: LearnSourceChoices
+
+    var body: some HTML {
+        section(.class("card page-section")) {
+            h2 { "Read groups from LEARN" }
+            form(.method(.post), .action("/instructor/groups/source"), .class("form-stack")) {
+                CSRFField(token: csrfToken)
+                fieldset(.class("fieldset-plain")) {
+                    legend { "Source" }
+                    // Each checkbox row is a flex row, so no space joins the
+                    // radio and its text.
+                    div(.class("checkbox-list")) {
+                        SourceRadio(
+                            value: LearnSourceChoices.sectionsValue, text: "LEARN Sections",
+                            selected: choices.selectedValue)
+                        for category in choices.categories {
+                            SourceRadio(
+                                value: LearnSourceChoices.value(forCategoryID: category.id),
+                                text: "Group category: \(category.name)", selected: choices.selectedValue)
+                        }
+                    }
+                }
+                if choices.categories.isEmpty {
+                    p(.class("section-note")) { "This LEARN course has no group categories." }
+                }
+                div(.class("toolbar")) {
+                    button(.class("btn btn-primary"), .type(.submit)) { "Use these groups" }
+                    a(.class("btn action-btn"), .href("/instructor/groups")) { "Cancel" }
+                }
+            }
+            .attributes(
+                .data("confirm", value: "Replace these groups with the groups from LEARN?"),
+                when: choices.replacesGroups)
         }
-        .attributes(.data("confirm", value: confirm ?? ""), when: confirm != nil)
+    }
+}
+
+/// One LEARN source in the picker's radio group.
+private struct SourceRadio: HTML {
+    let value: String
+    let text: String
+    /// The radio value checked when the picker opens.
+    let selected: String
+
+    var body: some HTML {
+        label(.class("checkbox-row")) {
+            input(.type(.radio), .name("source"), .value(value), .required)
+                .attributes(.checked, when: value == selected)
+            text
+        }
     }
 }
 
@@ -278,6 +333,7 @@ private struct LearnSyncActions: HTML {
                 button(.class("btn action-btn"), .type(.submit)) { "Stop syncing" }
             }
             if learnLinked {
+                ReadFromLearnButton(title: "Change source")
                 form(.method(.post), .action("/instructor/groups/sync"), .class("inline-form")) {
                     CSRFField(token: csrfToken)
                     button(.class("btn btn-primary"), .type(.submit)) { "Sync now" }

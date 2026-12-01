@@ -15,7 +15,8 @@ no groups runs on the course-wide code path.
 ## Status
 
 Shipped. Lab groups cover group sets, groups and memberships, with three
-sources: the Groups tab, a CSV import and the LEARN Sections sync. Each
+sources: the Groups tab, a CSV import and the LEARN sync (Sections or a group
+category). Each
 per-group activity runs in a session per (activity, group), and a student
 joins it with a join code that changes every 30 seconds. The leaderboard, the
 hill, the round robin, the tournament, the composite and its spares, and the
@@ -63,9 +64,8 @@ is course-wide:
   better goal in the room than "the course found 12 of 15".
 - The present page is one board for one course. A TA cannot project "Lab 103".
 
-LEARN knows the lab sections. Reading them is useful but not sufficient: the
-Valence grade sync still waits for UW IST production credentials (root
-`CLAUDE.md`, "Current State"), LTI sends no groups, and a student who comes to
+LEARN knows the lab sections. Reading them is useful but not sufficient: LTI
+sends no groups, and a student who comes to
 the wrong lab this week still has to play in the room they are in. So the room
 itself can make and fill a group.
 
@@ -237,10 +237,13 @@ on 2026-10-18.
    a bracket or take a slot. The ingest writers check the session before
    they write a ranking row. This is the one place a session changes what a
    result does, and it is deliberate.
-2. **The lab groups are registrar-assigned and arrive in LEARN as D2L
-   Sections.** So the LEARN source is Sections, read with `fetchSections`.
-   The group-category reader stays for a course that makes its own groups in
-   LEARN.
+2. **The lab groups are registrar-assigned.** The decision of 2026-10-18 said
+   they arrive in LEARN as D2L Sections. They do not: the HLTH 230 W27 shell
+   (2026-12-01) carries them as a **QUEST group category**,
+   `HLTH230_<instructor>_1271_LAB`, one group per lab
+   (`1271-HLTH.230.101.1.LAB`). So the Groups tab offers both: the Sections
+   (`fetchSections`) and each group category (`fetchGroups`), chosen in the
+   source picker.
 3. **A student who has not joined by code cannot submit** when the activity
    runs per group. This includes a member of the group. The refusal shows the
    join prompt. An unattributed result would rank nowhere, and the room is
@@ -287,8 +290,8 @@ written before the day. The TA's Start and End still win.
 | The join code on the projector | During the session, by the students in the room | Needs nothing outside Chickadee. Manual sets only. |
 | A CSV of `username,group` | Before the term, by the instructor; also the LEARN Groups export (group name, username, org-defined ID) | Manual sets only. |
 | The Groups tab | Any time, by an instructor | Manual sets only. |
-| A D2L group category through Valence | Every ten minutes | `fetchGroups`, a `learnGroups` set. Only the migration makes one. Blocked on production credentials. |
-| D2L Sections through Valence | Every ten minutes | **The UW source**: the registrar assigns the labs and LEARN makes a Section per lab. `fetchSections`, a `learnSections` set, chosen on the Groups tab. Blocked on production credentials. |
+| A D2L group category through Valence | Every ten minutes | **The UW source**: Quest makes a group category with one group per lab. `fetchGroups`, a `learnGroups` set whose external ID is the category, chosen in the Groups tab's source picker. |
+| D2L Sections through Valence | Every ten minutes | For a course whose labs are LEARN Sections. `fetchSections`, a `learnSections` set, chosen in the source picker. |
 | LTI 1.3 | never | NRPS sends no group per member. D2L lists AGS, NRPS and Deep Linking as its LTI Advantage services, not the Course Groups Service. |
 
 ## How each part works
@@ -818,50 +821,63 @@ The maintainer chose best effort on 2026-10-18.
 
 ### The source picker
 
-The source control is on the Groups tab, not the BrightSpace tab, and it
-offers the Sections only (the maintainer's choice, 2026-10-19). The Groups tab
-shows the groups that a source fills and already has the instructor gate that
-a group change needs. The BrightSpace tab is open to TAs. The Sections are
-where the UW labs come from, and listing the group categories would call LEARN
-on every page load.
+The source control is on the Groups tab, not the BrightSpace tab. The Groups
+tab shows the groups that a source fills and already has the instructor gate
+that a group change needs; the BrightSpace tab is open to TAs. It offers the
+course's Sections and each of its LEARN group categories. The 2026-10-19
+choice offered the Sections only; UW's labs turned out to be a group category
+(maintainer decision 2), so the picker lists both.
 
 - **The controls.** When the course is linked to a LEARN org unit and the
   deployment has BrightSpace credentials, an instructor sees "Read from
-  LEARN":
-  - beside the "+ Add" menu of a manual set, which confirms, because it
-    replaces the groups (the menu only adds);
-  - below "Create groups" when the course has no set, with no confirm,
-    because nothing is lost.
+  LEARN" (beside "+ Add" on a manual set, below "Create groups" when the
+  course has no set) and, on a synced set, "Change source". Each is a link to
+  `GET /instructor/groups/learn-source`.
+- **The picker.** That route reads the course's group categories from LEARN
+  (`fetchGroupCategories`) and renders the tab with a radio group: "LEARN
+  Sections" and one "Group category: <name>" per category, the current source
+  checked. Only following the link calls LEARN; the tab itself never does.
+  Opening it changes nothing. "Use these groups" confirms when it replaces
+  groups that exist.
 - A synced set says where its groups come from and when Chickadee last read
   them (relative time). It has "Stop syncing", which keeps the groups and
-  makes the set manual again, and "Sync now" while the course is linked.
-- **The routes.** `POST /instructor/groups/source` (`source` is
-  `learnSections` or `manual`) and `POST /instructor/groups/sync`, in
-  `InstructorDashboardRoutes+GroupSource.swift`. Both write the active
-  course, at the instructor floor, in a course that is not archived, as the
-  other Groups writes do. `CourseGroupStore.setSource` makes the course's set
-  when it has none, and changes only the source: the groups and the
-  memberships change at the next sync. Choosing the Sections syncs at once.
-  When that first read fails, the route puts the set back as it was, or
-  deletes the set it made, so the groups stay editable and the error is
-  true.
+  makes the set manual again, "Change source" and "Sync now" while the course
+  is linked.
+- **The routes.** `GET /instructor/groups/learn-source`, `POST
+  /instructor/groups/source` (`source` is `learnSections`,
+  `learnGroups:<categoryID>` or `manual`) and `POST /instructor/groups/sync`,
+  in `InstructorDashboardRoutes+GroupSource.swift`. Each writes or reads the
+  active course, at the instructor floor, in a course that is not archived,
+  as the other Groups writes do. `CourseGroupStore.setSource` makes the
+  course's set when it has none, and sets the source and its external ID
+  (the category). A category is checked against LEARN's list first. The set
+  keeps its name; "Change source" shows which category is checked. Choosing a
+  LEARN source syncs at once. When that first read fails, the route puts the
+  set back as it was (source and external ID), or deletes the set it made, so
+  the groups stay editable and the error is true.
 - **A switch keeps the labs.** `applySync` matches an active group made in
   Chickadee (no external ID) to the LEARN group of the same name, in any
   letter case, and gives it that external ID. A removed one stays removed,
   because a removed group counts for nobody, and LEARN gets a new group. A lab
   keeps its row, its sessions, its joins and its board when the set switches
   to LEARN, and no second lab of the same name appears.
-- **A switch ends the join placements.** After a source change succeeds,
-  `CourseGroupStore.endJoinPlacements` clears `placed_in_group` on every
-  attendance row of the set's groups. A failed first read keeps them. A
-  placement from before the change is no longer the join's to undo, so Remove
-  keeps a membership that LEARN or the old source gave.
+- **A switch ends the join placements.** After a change of source or of
+  category succeeds, `CourseGroupStore.endJoinPlacements` clears
+  `placed_in_group` on every attendance row of the set's groups. A failed
+  first read keeps them. A placement from before the change is no longer the
+  join's to undo, so Remove keeps a membership that LEARN or the old source
+  gave.
 - Known limits:
-  - A course whose set reads a group category (from the migration) keeps it
-    and can sync it, but the tab cannot choose a category. Choosing the
-    Sections replaces it.
+  - Group names are LEARN's (`1271-HLTH.230.101.1.LAB`); nothing shortens
+    them.
+  - Switching from one LEARN source to another (Sections to a category, or
+    one category to another) leaves the old source's labs that held a
+    session as active groups with no members, by the sync's rule for a group
+    that LEARN no longer lists. Students who joined one keep it for the lab
+    goal (`LabGoalGroups`), so no grade changes, but the boards list the old
+    labs beside the new ones. Choose the source before the first lab.
   - When a manual set becomes a LEARN set, a manual group whose name no LEARN
-    Section has, and that held a session, stays with no members.
+    group has, and that held a session, stays with no members.
 
 ## Deferred: what the same model can carry later
 

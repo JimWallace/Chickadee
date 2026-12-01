@@ -79,6 +79,7 @@ extension InstructorDashboardRoutes {
         r.post("groups", "remove", use: removeGroup)
         r.on(.POST, "groups", "import", body: .collect(maxSize: "2mb"), use: importGroups)
         r.post("groups", "membership", use: setGroupMembership)
+        r.get("groups", "learn-source", use: learnSourcePage)
         r.post("groups", "source", use: setGroupSource)
         r.post("groups", "sync", use: syncGroupsFromLearn)
     }
@@ -94,7 +95,9 @@ extension InstructorDashboardRoutes {
     /// The Groups tab for the active course, with `flash` above it. Every
     /// write that fails renders through here, so its message is the store's
     /// own sentence and never a query parameter.
-    func renderGroupsPage(req: Request, flash: FlashMessages) async throws -> Response {
+    func renderGroupsPage(
+        req: Request, flash: FlashMessages, learnChoices: LearnSourceChoices? = nil
+    ) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
         let courseState = try await req.resolveActiveCourse(for: user)
         var course: APICourse?
@@ -120,7 +123,8 @@ extension InstructorDashboardRoutes {
         return try await HTMLResponse {
             InstructorGroupsPage(
                 page: page, flash: flash, hasActiveCourse: course != nil, courseCode: course?.code ?? "",
-                canEdit: readOnlyNote == nil, readOnlyNote: readOnlyNote, groupSet: panel, learnLinked: learnLinked)
+                canEdit: readOnlyNote == nil, readOnlyNote: readOnlyNote, groupSet: panel, learnLinked: learnLinked,
+                learnChoices: learnChoices)
         }.encodeResponse(for: req)
     }
 

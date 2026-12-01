@@ -217,18 +217,19 @@ enum CourseGroupStore {
     // MARK: - LEARN sync
 
     /// Sets where the course's group set reads its groups: made in Chickadee
-    /// (`manual`) or the LEARN Sections of the course offering
-    /// (`learnSections`). A course with no set gets one. The groups and the
+    /// (`manual`), the LEARN Sections of the course offering
+    /// (`learnSections`), or one LEARN group category (`learnGroups`, whose
+    /// D2L category ID is `externalID`). A course with no set gets one. The groups and the
     /// memberships stay as they are: a manual set keeps the groups that LEARN
     /// gave it, and a LEARN set changes at its next sync. A caller whose
     /// change succeeds ends the join placements (`endJoinPlacements`).
     @discardableResult
     static func setSource(
-        _ source: CourseGroupSource, courseID: UUID, on db: any Database
+        _ source: CourseGroupSource, externalID: String? = nil, courseID: UUID, on db: any Database
     ) async throws -> APICourseGroupSet {
         func apply(_ set: APICourseGroupSet) async throws -> APICourseGroupSet {
             set.sourceRaw = source.rawValue
-            set.externalID = nil
+            set.externalID = externalID
             try await set.save(on: db)
             return set
         }
