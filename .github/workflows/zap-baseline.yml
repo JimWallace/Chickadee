@@ -13,7 +13,12 @@ jobs:
   baseline:
     name: ZAP Baseline Scan
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The cold `docker compose up --build` (a release build of the server
+    # image, no layer cache) is most of this job. Its time grew from about
+    # 12 minutes (2026-10-26) to 29 minutes (2026-11-30), and the 30-minute
+    # limit cancelled the 2026-11-30 run before the scan started. The scan
+    # itself takes about one minute. The limit only stops a hung run.
+    timeout-minutes: 50
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
