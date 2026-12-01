@@ -11,6 +11,17 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.28] - 2026-12-01
+
+### Changed
+
+- **The weekly performance procedure matches the steward rules.** Fix branches start with `steward/`, so a fix may extend an existing test suite. A merge uses `gh pr merge N --auto --squash`, the form the unattended run may use. While a minor release is pending, a merged fix reaches only the dev server, and the run records that instead of waiting 45 minutes for a production deploy.
+
+### Changed
+
+- **The instructor submissions roster is 7% lighter.** Each row's action forms no longer post a hidden `returnTo` field. Every row action already returns to the roster when none is given. On the 300-student benchmark the page falls from 974,648 to 905,348 bytes.
+
+
 ## [0.6.27] - 2026-12-01
 
 ### Changed
