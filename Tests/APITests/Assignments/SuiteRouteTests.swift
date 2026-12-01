@@ -808,6 +808,41 @@ import VaporTesting
         }
     }
 
+    /// A row whose kind names a payload that the row does not carry, or a kind
+    /// that does not exist, refuses the whole save. The suite stays as it was.
+    @Test(arguments: [
+        (#"{"kind":"family"}"#, "kind=family is missing `family` payload"),
+        (#"{"kind":"check"}"#, "kind=check is missing `check` payload"),
+        (#"{"kind":"bogus"}"#, "Unknown suite item kind 'bogus'"),
+    ])
+    func put_rejectsMalformedItem(item: String, reason: String) async throws {
+        try await withApp(app) { _ in
+            let id = try await makeAssignment()
+            let cookie = try await loginUser(username: "inst", password: "pw", role: "instructor", on: app)
+            try await promoteToInstructor("inst", on: app)
+            let (csrf, sessionCookie) = try await csrfPair(for: id, cookie: cookie)
+            try await app.asyncTest(
+                .PUT, "/instructor/\(id)/suite",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    req.headers.add(name: "x-csrf-token", value: csrf)
+                    req.headers.contentType = .json
+                    req.body = ByteBuffer(string: #"{"items":["# + item + "]}")
+                },
+                afterResponse: { res in
+                    #expect(res.status == .badRequest, "\(res.body.string)")
+                    #expect(res.body.string.contains(reason), "\(res.body.string)")
+                })
+            try await app.asyncTest(
+                .GET, "/instructor/\(id)/suite",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    #expect(res.body.string.contains("publictest_a.py"), "the refused save kept the suite")
+                })
+        }
+    }
+
     @Test func put_studentCannotEdit() async throws {
         try await withApp(app) { _ in
             let id = try await makeAssignment()
