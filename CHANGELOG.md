@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.25] - 2026-12-01
+
+### Changed
+
+- **Tests: `delete_support_file` refuses a file that a pattern family generates.** `DeleteSupportFileToolTests` now asks the tool to delete a generated test. The tool refuses with a pointer to `delete_suite_item(familyID:)`, and the file stays in the setup zip.
+
+
 ## [0.6.24] - 2026-12-01
 
 ### Removed

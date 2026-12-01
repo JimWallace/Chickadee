@@ -1,3 +1,3 @@
 public enum ChickadeeVersion {
-    public static let current = "0.6.24"
+    public static let current = "0.6.25"
 }
