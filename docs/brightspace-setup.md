@@ -243,9 +243,20 @@ If your key can't see the org unit, verification fails at bind time (a clear
 signal you're not enrolled / it's the wrong ID) rather than silently at
 grade-push time.
 
+**Service account (e.g. `sphs-dev`):** on a deployment with a service account,
+the same **"Change org unit"** form works for an instructor who has not
+connected a LEARN account. The course keeps its sync identity (the service
+account, unless an instructor is designated), and the org unit is verified
+with that key. On this path the link is saved **only when that key confirms
+the org unit**. This narrows, but does not close, a mistyped or wrong link:
+the service account can see every LEARN course it is enrolled in, and nothing
+checks that the instructor teaches the one they typed, so confirm the course
+name that the tab shows. The service account must be
+enrolled in the LEARN course: a key that cannot see it gets HTTP 403, and the
+form reports that the org unit was not linked.
+
 **Admin override:** an admin can still set the org-unit ID on the Chickadee
-**course page** (verified with the deployment-wide identity), e.g. for the
-shared-service-account model.
+**course page** (verified with the deployment-wide identity).
 
 > **Disconnected sync identity.** If the instructor a course syncs as later
 > disconnects their LEARN account, the LEARN tab flags the course **"needs
