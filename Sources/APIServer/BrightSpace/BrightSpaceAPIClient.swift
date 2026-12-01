@@ -396,6 +396,13 @@ actor BrightSpaceAPIClient: BrightSpaceGrading {
     /// Looks up an org unit by ID to confirm it exists and label it with its
     /// D2L name/code.  Returns nil when the org unit is not found (HTTP 404),
     /// so the caller can flag an unverified binding without throwing.
+    ///
+    /// A key whose role may not read the org structure gets 403 here even in
+    /// a course it is enrolled in: UW's API role for the `sphs-dev` service
+    /// account reads classlists and grades but not org units. On a 403 the
+    /// lookup asks for the key's own enrollment in the org unit instead
+    /// (`myEnrolledOrgUnit`), which needs no extra permission and succeeds
+    /// when the key's account has an enrollment there.
     func getOrgUnit(orgUnitID: String, on application: Application) async throws -> BrightSpaceOrgUnitInfo? {
         guard !orgUnitID.isEmpty else { return nil }
         let lpVersion = await apiVersion(
@@ -404,6 +411,11 @@ actor BrightSpaceAPIClient: BrightSpaceGrading {
         let rawURL = "\(config.baseURL)/d2l/api/lp/\(lpVersion)/orgstructure/\(encoded)"
         let response = try await sendSigned(method: .get, rawURL: rawURL, on: application)
         if response.status == .notFound { return nil }
+        if response.status == .forbidden,
+            let enrolled = try await myEnrolledOrgUnit(encodedOrgUnitID: encoded, lpVersion: lpVersion, on: application)
+        {
+            return enrolled
+        }
         guard response.status == .ok else {
             throw BrightSpaceSyncError.orgUnitLookupFailed(
                 orgUnitID: orgUnitID, status: Int(response.status.code))
@@ -421,6 +433,47 @@ actor BrightSpaceAPIClient: BrightSpaceGrading {
         let decoded = try await response.decodeContent(OrgUnitResponse.self)
         return BrightSpaceOrgUnitInfo(
             identifier: decoded.identifier, name: decoded.name, code: decoded.code)
+    }
+
+    /// The org unit as the key's own enrollment in it describes it
+    /// (`GET /d2l/api/lp/(version)/enrollments/myenrollments/(orgUnitId)`,
+    /// a `MyOrgUnitInfo`), or nil when the key's account is not enrolled
+    /// there or the call fails, so the caller reports the original refusal.
+    private func myEnrolledOrgUnit(
+        encodedOrgUnitID: String, lpVersion: String, on application: Application
+    ) async throws -> BrightSpaceOrgUnitInfo? {
+        let rawURL = "\(config.baseURL)/d2l/api/lp/\(lpVersion)/enrollments/myenrollments/\(encodedOrgUnitID)"
+        let response = try await sendSigned(method: .get, rawURL: rawURL, on: application)
+        guard response.status == .ok else {
+            if response.status != .forbidden && response.status != .notFound {
+                application.logger.warning(
+                    "BrightSpace enrollment lookup for an org unit failed (HTTP \(response.status.code))")
+            }
+            return nil
+        }
+        struct EnrolledOrgUnit: Decodable {
+            let id: Int
+            let name: String
+            let code: String?
+            enum CodingKeys: String, CodingKey {
+                case id = "Id"
+                case name = "Name"
+                case code = "Code"
+            }
+        }
+        struct MyOrgUnitInfo: Decodable {
+            let orgUnit: EnrolledOrgUnit
+            enum CodingKeys: String, CodingKey { case orgUnit = "OrgUnit" }
+        }
+        let decoded: MyOrgUnitInfo
+        do {
+            decoded = try await response.decodeContent(MyOrgUnitInfo.self)
+        } catch {
+            application.logger.warning("BrightSpace enrollment lookup returned an unexpected shape: \(error)")
+            return nil
+        }
+        return BrightSpaceOrgUnitInfo(
+            identifier: String(decoded.orgUnit.id), name: decoded.orgUnit.name, code: decoded.orgUnit.code)
     }
 
     // MARK: - Grade objects (dropdown source)

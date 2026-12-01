@@ -252,8 +252,15 @@ the org unit**. This narrows, but does not close, a mistyped or wrong link:
 the service account can see every LEARN course it is enrolled in, and nothing
 checks that the instructor teaches the one they typed, so confirm the course
 name that the tab shows. The service account must be
-enrolled in the LEARN course: a key that cannot see it gets HTTP 403, and the
-form reports that the org unit was not linked.
+enrolled in the LEARN course, or the form reports that the org unit was not
+linked (HTTP 403).
+
+> **UW's API role cannot read the org structure.** The `sphs-dev` role reads
+> classlists, but `GET /d2l/api/lp/…/orgstructure/<id>` answers 403 even in a
+> course it is enrolled in. On that 403 the lookup asks for the key's own
+> enrollment instead (`…/enrollments/myenrollments/<id>`), which names the
+> course when the account has an enrollment there. A 403 from both means the
+> account is not enrolled in that course.
 
 **Admin override:** an admin can still set the org-unit ID on the Chickadee
 **course page** (verified with the deployment-wide identity).
