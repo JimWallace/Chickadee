@@ -313,6 +313,44 @@ import Vapor
         }
     }
 
+    /// `argsProvided` and `argVarRefs` run parallel to `args`, one entry per
+    /// argument. An array of another length is refused with the field named,
+    /// before anything is saved.
+    @Test(
+        arguments: [
+            ([false], nil, "argsProvided length (1) must match args length (2)"),
+            (nil, ["n", nil, nil], "argVarRefs length (3) must match args length (2)"),
+        ] as [([Bool]?, [String?]?, String)])
+    func aParallelArrayOfAnotherLengthThrows(
+        argsProvided: [Bool]?, argVarRefs: [String?]?, detail expected: String
+    ) async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await CreatePatternFamilyTool().execute(
+                    CreatePatternFamilyTool.Input(
+                        assignmentPublicID: assignment.publicID, id: "par", name: "Par",
+                        kind: "boundary_equality", function: "f", paramNames: ["x", "y"],
+                        defaultTier: nil, defaultPoints: nil, tolerance: nil, sectionID: nil,
+                        dependsOn: nil, variables: nil,
+                        cases: [
+                            CreatePatternFamilyTool.CaseInput(
+                                key: "01", label: nil, args: [.int(1), .int(2)], expected: .int(3),
+                                argVarRefs: argVarRefs, argsProvided: argsProvided, expectedVarRef: nil,
+                                points: nil, tier: nil, enabled: nil)
+                        ]),
+                    mcpContext(app))
+            }
+            guard case .invalidArguments(let detail) = error else {
+                Issue.record("expected invalidArguments, got \(String(describing: error))")
+                return
+            }
+            #expect(detail == "case '01': \(expected).")
+            let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+            #expect(await buildSuitePayload(fromManifest: setup.manifest).items.isEmpty, "nothing was saved")
+        }
+    }
+
     @Test func unknownKindThrows() async throws {
         try await withTestApp { app in
             let assignment = try await fixture(on: app)
