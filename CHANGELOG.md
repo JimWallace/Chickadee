@@ -11,6 +11,17 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.21] - 2026-12-01
+
+### Changed
+
+- **Tests: staff land on their own lab's leaderboard.** `LeaderboardPerGroupTests` now opens a per-group leaderboard as a TA who is a member of Lab 102, once with no `?group=` and once with a group outside the set. Both times the page shows Lab 102's board, not the set's first group.
+
+### Changed
+
+- **Tests: `get_assignment_version` refuses a file it cannot read.** `AssignmentVersionToolsTests` now asks for a binary file of a past version, which the tool refuses as not UTF-8 text, and for a file whose stored blob is gone, which the tool reports as missing from the blob store instead of as an empty file.
+
+
 ## [0.6.20] - 2026-12-01
 
 ### Changed
