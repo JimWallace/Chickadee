@@ -36,7 +36,6 @@ func assignmentByTestSetupID(_ testSetupID: String, on db: any Database) async t
 func uniqueAssignmentSlug(
     title: String,
     courseID: UUID,
-    excludingAssignmentID: UUID? = nil,
     db: any Database,
     reserved: Set<String> = []
 ) async throws -> String {
@@ -46,13 +45,11 @@ func uniqueAssignmentSlug(
         let candidate = suffix == 0 ? base : "\(base)-\(suffix + 1)"
         if reserved.contains(candidate) { continue }
 
-        var query = APIAssignment.query(on: db)
+        let exists =
+            try await APIAssignment.query(on: db)
             .filter(\.$courseID == courseID)
             .filter(\.$slug == candidate)
-        if let excludingAssignmentID {
-            query = query.filter(\.$id != excludingAssignmentID)
-        }
-        let exists = try await query.count() > 0
+            .count() > 0
         if !exists { return candidate }
     }
     throw AppError.internalFailure(reason: "Unable to allocate assignment URL slug")
