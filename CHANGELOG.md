@@ -11,6 +11,14 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.24] - 2026-12-01
+
+### Removed
+
+- **Unused slug-allocator parameter.** `uniqueAssignmentSlug` no longer takes
+  `excludingAssignmentID`. No caller sent it, so the filter behind it never ran.
+
+
 ## [0.6.23] - 2026-12-01
 
 ### Changed
