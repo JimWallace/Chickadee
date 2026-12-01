@@ -277,7 +277,8 @@ enum CourseGroupStore {
     /// id, and each student of `members` (user id to the external id of their
     /// group) is in that group, and every other person in none. A new group
     /// goes at the end, a renamed one takes the new name, and a removed one
-    /// that LEARN lists again comes back.
+    /// that LEARN lists again comes back. Quest's class-section names are
+    /// shortened ("1271-HLTH.230.101.1.LAB" to "Lab 101", `displayNames`).
     ///
     /// An active group made in Chickadee matches a LEARN group of the same
     /// name and takes its external id. A group that LEARN no longer lists loses its
@@ -302,11 +303,20 @@ enum CourseGroupStore {
         // name, so a set that switches to LEARN keeps its labs, their sessions
         // and their joins. A removed one stays removed: a removed group counts
         // for nobody, and LEARN gets a new group instead.
+        let listedIDs = Set(remote.map(\.externalID))
+        let keptNames = existing.compactMap { group -> String? in
+            guard group.removedAt == nil, let id = group.externalID, !listedIDs.contains(id) else { return nil }
+            return group.name
+        }
+        let names = displayNames(for: remote, besides: keptNames)
         var madeHereByName = Dictionary(
             existing.filter { $0.externalID == nil && $0.removedAt == nil }.map { ($0.name.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first })
         for item in remote where byExternalID[item.externalID] == nil {
-            guard let group = madeHereByName.removeValue(forKey: syncedName(item).lowercased()) else { continue }
+            let candidates = [names[item.externalID], syncedName(item)].compactMap { $0?.lowercased() }
+            guard let key = candidates.first(where: { madeHereByName[$0] != nil }),
+                let group = madeHereByName.removeValue(forKey: key)
+            else { continue }
             group.externalID = item.externalID
             byExternalID[item.externalID] = group
         }
@@ -321,13 +331,14 @@ enum CourseGroupStore {
                 .all()
                 .map(\.groupID))
         let toRemove = unlisted.filter { group in group.id.map { !heldSessions.contains($0) } ?? false }
+        // LEARN's order, not the short names': a Quest name sorts by section.
         let ordered = remote.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         return try await db.transaction { tx in
             var result = SyncResult()
             var inSet = existing
             var groupIDByExternalID: [String: UUID] = [:]
             for item in ordered where groupIDByExternalID[item.externalID] == nil {
-                let name = syncedName(item)
+                let name = names[item.externalID] ?? syncedName(item)
                 let group: APICourseGroup
                 if let match = known[item.externalID] {
                     group = match
@@ -359,6 +370,27 @@ enum CourseGroupStore {
             try await set.save(on: tx)
             result.placed = assignments.count
             return result
+        }
+    }
+
+    /// The group name for each LEARN group, by external id. A Quest
+    /// class-section name is shortened ("Lab 101", `QuestGroupName`) unless
+    /// its short name is another listed group's short or LEARN name, or the
+    /// name of a group the set keeps after LEARN dropped it (`keptNames`), so
+    /// no two labs of the set share a name. Every other group keeps LEARN's
+    /// name, so one odd group does not change the others.
+    private static func displayNames(for remote: [SyncedGroup], besides keptNames: [String]) -> [String: String] {
+        let full = Dictionary(remote.map { ($0.externalID, syncedName($0)) }, uniquingKeysWith: { first, _ in first })
+        var shortCounts: [String: Int] = [:]
+        for name in full.values {
+            if let short = QuestGroupName.short(name) { shortCounts[short.lowercased(), default: 0] += 1 }
+        }
+        let taken = Set(full.values.map { $0.lowercased() } + keptNames.map { $0.lowercased() })
+        return full.mapValues { name in
+            guard let short = QuestGroupName.short(name), shortCounts[short.lowercased()] == 1,
+                !taken.contains(short.lowercased())
+            else { return name }
+            return short
         }
     }
 

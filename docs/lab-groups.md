@@ -773,6 +773,17 @@ The maintainer chose best effort on 2026-10-18.
   (`BrightSpaceIdentityIndex`). `CourseGroupStore.applySync` writes the
   result in one transaction:
   - a group matches by external ID, so a renamed section keeps its group;
+  - Quest's class-section names are shortened (`QuestGroupName`):
+    `1271-HLTH.230.101.1.LAB` becomes "Lab 101", by the section number and a
+    word for the component (LAB, TUT, SEM and a few more). Each name is
+    decided on its own: it keeps LEARN's name when its short name would
+    clash with another listed group (a cross-listed pair, HLTH 230 101 and
+    HLTH 630 101) or with a lab the set kept after LEARN dropped it, so no
+    two labs share a name and one odd group changes no other. A group made
+    in Chickadee under either name matches, and a group synced under the
+    long name is renamed in place (same row, so sessions and boards keep
+    it); readers that print the name, such as the data export and the
+    attendance title, show the new one;
   - a new group goes at the end, in natural name order;
   - a group that LEARN no longer lists loses its members. It is removed as
     `removeGroup` removes it only when it never held a session. A lab that
