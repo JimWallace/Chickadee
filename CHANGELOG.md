@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.19] - 2026-12-01
+
+### Fixed
+
+- **The weekly ZAP baseline scan has time to build the server.** The cold Docker build now takes about 29 minutes, and the job limit of 30 minutes cancelled the 2026-11-30 run before the scan started. The limit is now 50 minutes.
+
+
 ## [0.6.18] - 2026-11-26
 
 ### Changed
