@@ -8,22 +8,29 @@
 // `ServerHealthAlertDatabaseRuleTests` covers the health rules that read the
 // database, through `evaluateHealthRules`: the system-failure rate over the
 // most recent grading jobs, the BrightSpace rule's list of failing
-// assignments, and the database rule itself, which stops the evaluation of
-// every rule that needs the database. These tests cover the queries and the
-// counting in front of the deciders.
+// assignments, the age of the pending queue, the database rule itself, which
+// stops the evaluation of every rule that needs the database, and a rule
+// whose query fails, which reads as quiet. These tests cover the queries and
+// the counting in front of the deciders.
 //
 // `ServerHealthAlertMonitorTests` drives the monitor actor around the pure
 // rules: which webhook URL wins, what a sweep records when a page is
-// delivered or refused, the cooldown and the resolve message through a real
-// sweep, the cap on the recent-firings buffer, and the boot stamp that the
-// version-skew grace reads. No test there makes a network call: a refused
-// page uses a webhook URL whose scheme `WebhookNotifier` rejects before it
-// sends.
+// delivered or refused, what a page sends, the cooldown and the resolve
+// message through a real sweep, the cap on the recent-firings buffer, the boot
+// stamp that the version-skew grace reads, and the sweep loop that a boot with
+// alerts on starts. No test there makes a network call: a refused page uses a
+// webhook URL whose scheme `WebhookNotifier` rejects before it sends, and a
+// delivered page goes to `WebhookStubClient`.
 
+import Core
 import Fluent
 import FluentPostgresDriver
 import Foundation
+import NIOConcurrencyHelpers
+import NIOFoundationCompat
+import SQLKit
 import Testing
+import Vapor
 import VaporTesting
 
 @testable import APIServer
@@ -763,6 +770,44 @@ import VaporTesting
         }
     }
 
+    // MARK: - The pending queue
+
+    /// The queue read dates each pending submission from its latest enqueue
+    /// (`retested_at`, else `submitted_at`). A submission that waits past the
+    /// threshold fires the rule with its age. A fresh retest of the same
+    /// submission does not.
+    @Test func theQueueDatesEachPendingSubmissionFromItsLatestEnqueue() async throws {
+        try await withTestApp { app in
+            // Whole seconds, so the age that Postgres gives back is exact.
+            let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+            let course = try await makeTestCourse(on: app, code: "QUEUE101")
+            try await makeTestSetup(on: app, id: "setup_queue", courseID: try course.requireID())
+            let student = try await makeTestStudent(on: app, username: "queue_student")
+            try await makeTestSubmission(
+                on: app, id: "sub_queue", setupID: "setup_queue", userID: try student.requireID(),
+                status: SubmissionStatus.pending.rawValue)
+            let waitedSeconds = configuration().oldestPendingSeconds + 300
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.update(APISubmission.schema)
+                .set("submitted_at", to: now.addingTimeInterval(-waitedSeconds))
+                .where("id", .equal, "sub_queue")
+                .run()
+
+            let waiting = try #require(
+                await evaluateHealthRules(on: app, configuration: configuration(), now: now)[.queueBackedUp])
+            #expect(waiting.isFiring)
+            #expect(waiting.details["pending_count"] == "1")
+            #expect(waiting.details["oldest_pending_age_seconds"] == String(Int(waitedSeconds)))
+
+            try await sql.update(APISubmission.schema)
+                .set("retested_at", to: now.addingTimeInterval(-60))
+                .where("id", .equal, "sub_queue")
+                .run()
+            let retested = await evaluateHealthRules(on: app, configuration: configuration(), now: now)
+            #expect(retested[.queueBackedUp]?.isFiring == false)
+        }
+    }
+
     // MARK: - Database unreachable
 
     /// A runner that went quiet ten minutes ago, past the 300-second offline
@@ -810,6 +855,36 @@ import VaporTesting
             #expect(database.details["error"]?.isEmpty == false)
             #expect(results[.runnerOffline]?.isFiring == false)
             #expect(results[.runnerOffline]?.summary == "ok")
+        }
+    }
+
+    // MARK: - A rule whose query fails
+
+    /// A database that answers but has none of the tables, as after a
+    /// migration that stopped half way. The database rule stays quiet, each
+    /// rule that reads a missing table reads as quiet instead of paging, and
+    /// the evaluation goes on past them: the quiet runner still fires.
+    @Test func aRuleWhoseQueryFailsReadsAsQuietAndTheOtherRulesStillRun() async throws {
+        let app = try await makeTestingApplication { app in
+            try await configureEmptyPostgresTestSchema(app)
+            app.diskSpaceProbe = { _ in DiskSpace(freeBytes: 50 << 30, totalBytes: 100 << 30) }
+        }
+        try await withApp(app) { app in
+            let now = Date()
+            await seedQuietRunner(on: app, now: now)
+
+            let results = await evaluateHealthRules(on: app, configuration: configuration(), now: now)
+
+            #expect(results[.databaseUnreachable]?.isFiring == false)
+            let rulesThatReadATable: [HealthRule] = [
+                .queueBackedUp, .unclaimableJobs, .courseKeyShadowed, .courseCodeNotURLSafe,
+                .errorRateSpike, .editorKernelUnrecoverable, .brightspaceSyncFailing,
+            ]
+            for rule in rulesThatReadATable {
+                #expect(results[rule]?.isFiring == false, "\(rule.rawValue)")
+                #expect(results[rule]?.summary == "ok", "\(rule.rawValue)")
+            }
+            #expect(results[.runnerOffline]?.isFiring == true)
         }
     }
 }
@@ -911,6 +986,28 @@ import VaporTesting
         #expect(await monitor.effectiveWebhookURL() == "https://env.example/hook")
     }
 
+    @Test func aNilURLClearsTheOverrideAsABlankOneDoes() async {
+        let path = webhookFilePath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let monitor = ServerHealthAlertMonitor(
+            configuration: configuration(webhookURL: "https://env.example/hook"), webhookURLFilePath: path)
+
+        await monitor.setWebhookURL("https://admin.example/hook")
+        await monitor.setWebhookURL(nil)
+
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(await monitor.effectiveWebhookURL() == "https://env.example/hook")
+    }
+
+    @Test func withoutASetPathTheURLFileIsInTheWorkingDirectory() async throws {
+        let app = try await makeTestingApplication { _ in }
+        try await withApp(app) { app in
+            #expect(
+                app.alertWebhookURLFilePath
+                    == DirectoryConfiguration.detect().workingDirectory + ".alert-webhook-url")
+        }
+    }
+
     // MARK: - The test alert
 
     @Test func aRefusedTestAlertIsRecordedWithItsErrorAndRethrown() async throws {
@@ -1004,6 +1101,38 @@ import VaporTesting
         }
     }
 
+    /// The version-skew rule's details hold `server_version`, as the sender's
+    /// details do. The page keeps one value for it, and it names the runner.
+    @Test func aVersionSkewPageNamesTheRunnerAndKeepsTheSenderFields() async throws {
+        try await withTestApp { app in
+            healthyDisk(app)
+            let requests = NIOLockedValueBox<[ClientRequest]>([])
+            app.clients.use { app in
+                WebhookStubClient(eventLoop: app.eventLoopGroup.next(), status: .noContent, requests: requests)
+            }
+            let path = webhookFilePath()
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let alerts = configuration(webhookURL: "https://hooks.example.test/alerts")
+            let monitor = ServerHealthAlertMonitor(configuration: alerts, webhookURLFilePath: path)
+            let now = Date()
+            app.serverStartedAt = now.addingTimeInterval(-(alerts.runnerVersionSkewGraceSeconds + 60))
+            await app.workerActivityStore.markActive(
+                workerID: "runner-old", hostname: "old-host", runnerVersion: "0.0.1",
+                lastPollAt: now, lastHeartbeatAt: now, at: now)
+
+            await monitor.sweep(application: app, now: now)
+
+            let pages = try requests.withLockedValue { $0 }.map { request in
+                try JSONDecoder().decode(AlertMessage.self, from: try #require(request.body))
+            }
+            let page = try #require(pages.first { $0.rule == HealthRule.runnerVersionSkew.rawValue })
+            #expect(page.details["behind_runners"] == "runner-old")
+            #expect(page.details["server_version"] == ChickadeeVersion.current)
+            #expect(page.details["server_host"]?.isEmpty == false)
+            #expect(page.details["rule_human"] == HealthRule.runnerVersionSkew.humanReadable)
+        }
+    }
+
     // MARK: - Boot
 
     @Test func bootStampsTheStartTimeEvenWhenAlertsAreOff() async throws {
@@ -1016,6 +1145,25 @@ import VaporTesting
 
             #expect(app.serverStartedAt > stale.addingTimeInterval(86400))
             await ServerHealthAlertLifecycleHandler().shutdownAsync(app)
+        }
+    }
+
+    @Test func aBootWithAlertsOnStartsTheSweepLoop() async throws {
+        try await withTestApp { app in
+            healthyDisk(app)
+            app.serverHealthAlertConfiguration = configuration(enabled: true)
+
+            try await ServerHealthAlertLifecycleHandler().didBootAsync(app)
+
+            // The loop's first iteration sweeps at once, and a sweep records a
+            // state for every rule.
+            var swept = false
+            for _ in 0..<200 where !swept {
+                swept = await app.serverHealthAlertMonitor.currentRuleStates().isEmpty == false
+                if !swept { try await Task.sleep(for: .milliseconds(25)) }
+            }
+            await ServerHealthAlertLifecycleHandler().shutdownAsync(app)
+            #expect(swept, "the sweep loop did not run a sweep")
         }
     }
 }
