@@ -11,6 +11,14 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.45] - 2026-12-02
+
+### Added
+
+- **Import students from LEARN.** A course linked to a LEARN org unit has an "Import students" button on the LEARN tab (and a link to it in the Students tab's Add menu). It enrols the classlist members whose LEARN role is Student through the same pre-enrolment path as the CSV enrolment, so a student who has not signed in yet is enrolled at first sign-in. It only adds: staff on the classlist, hidden roles such as the API service account, and existing enrolments are left as they are. An empty or student-less classlist imports nothing. See `docs/brightspace-setup.md`.
+- **A new student gets their LEARN lab group at first sign-in.** When a pre-enrolment becomes an enrolment at sign-in, the course's LEARN group sync runs once in the background, so the student no longer waits up to ten minutes for the sweep. It is best-effort (a LEARN failure is logged and never affects the sign-in) and gated to one run per course every 45 seconds. See `docs/lab-groups.md`, "The LEARN sync".
+
+
 ## [0.6.44] - 2026-12-02
 
 ### Changed
