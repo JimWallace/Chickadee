@@ -94,6 +94,17 @@ def main(argv: list[str]) -> int:
     # ignore the SIGTERM below.
     for signum in stop_signals:
         signal.signal(signum, on_signal)
+    # Muter starts this wrapper with the stop signals BLOCKED. Foundation's
+    # Process spawns without POSIX_SPAWN_SETSIGMASK, so the child inherits the
+    # mask of the spawning thread, and libdispatch blocks these signals on its
+    # worker threads. A blocked SIGINT never reaches the handler above, so a
+    # timed-out mutant ran on and the shard hit the job limit (shards 5, 8 and
+    # 9 of the 2026-12-02 sweep). `swift` itself was not affected: SwiftPM
+    # reads its signals through a dispatch source, which works while they are
+    # blocked. Unblock them after the handlers are in, so that a signal that
+    # is already pending runs the handler and not the default action. The
+    # child inherits the unblocked mask, so the SIGTERM to the group arrives.
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, stop_signals)
     try:
         child = subprocess.Popen(argv, start_new_session=True)
     except OSError as error:

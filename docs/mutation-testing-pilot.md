@@ -322,6 +322,10 @@ occur.** It is a list of questions, and some of the answers are "correctly, no".
   `Tools/mutation/run-in-group.py`, which starts `swift` in a process group
   of its own and stops the whole group. At exit, `mutation-run.sh` also stops
   each process whose working directory or command line is in the mutated copy.
+  Muter starts the wrapper with SIGINT, SIGTERM and SIGHUP blocked (Foundation
+  does not reset the mask of the libdispatch thread that spawns it), so the
+  wrapper unblocks them first. Without that, the 2026-12-02 sweep lost shards
+  5, 8 and 9 to the three-hour limit: each wedged on its first timed-out mutant.
 - **To re-run one shard by hand**, dispatch `Mutation testing (weekly)` with
   `only_shard` set. It runs that shard of the full plan and files no issue and
   no trend record.

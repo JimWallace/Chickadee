@@ -34,7 +34,7 @@ def wait_for(predicate, timeout: float = 10.0) -> bool:
 
 class RunInGroupTests(unittest.TestCase):
     def tearDown(self) -> None:
-        for marker in ("4011", "4012", "4013"):
+        for marker in ("4011", "4012", "4013", "4014"):
             for pid in marker_pids(marker):
                 try:
                     os.kill(pid, signal.SIGKILL)
@@ -52,6 +52,29 @@ class RunInGroupTests(unittest.TestCase):
         wrapper.send_signal(signal.SIGINT)
         self.assertEqual(wrapper.wait(timeout=15), 128 + signal.SIGINT)
         self.assertTrue(wait_for(lambda: not marker_pids("4011")), marker_pids("4011"))
+
+    def test_interrupt_stops_the_tree_when_started_with_the_signals_blocked(self) -> None:
+        # Muter starts the wrapper from a libdispatch thread, and Foundation's
+        # Process does not reset the signal mask, so the wrapper inherits
+        # SIGINT, SIGTERM and SIGHUP blocked. Its interrupt must still work.
+        stop_signals = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
+
+        def block_stop_signals() -> None:
+            signal.pthread_sigmask(signal.SIG_BLOCK, stop_signals)
+
+        wrapper = subprocess.Popen(
+            [sys.executable, WRAPPER, "/bin/sh", "-c", "sleep 4014 & sleep 4014; wait"],
+            preexec_fn=block_stop_signals,
+        )
+        self.assertTrue(wait_for(lambda: len(marker_pids("4014")) >= 2), "tree did not start")
+        wrapper.send_signal(signal.SIGINT)
+        try:
+            status = wrapper.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            wrapper.kill()
+            self.fail("the wrapper ignored SIGINT while started with the signal blocked")
+        self.assertEqual(status, 128 + signal.SIGINT)
+        self.assertTrue(wait_for(lambda: not marker_pids("4014")), marker_pids("4014"))
 
     def test_a_child_that_ignores_sigterm_is_killed(self) -> None:
         wrapper = self.start("trap '' TERM; sleep 4012 & wait")
