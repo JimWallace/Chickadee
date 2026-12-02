@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.42] - 2026-12-02
+
+### Changed
+
+- **LEARN page presenter tests.** Tests now pin the no-active-course state, a deleted active course, and the newest sync attempt shown on each grade-item row.
+
+
 ## [0.6.41] - 2026-12-02
 
 ### Changed
