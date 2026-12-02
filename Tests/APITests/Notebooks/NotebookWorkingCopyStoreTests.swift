@@ -10,10 +10,12 @@
 //   submission;
 // - a submission that is not a notebook is passed over for the seed;
 // - personalization falls back to the seed bytes, or to literal values only,
-//   and logs why;
+//   and logs why, also when the course seed cannot be read;
+// - a save that cannot discard the other view's copy logs it and goes on;
 // - opening a past submission refuses an unknown ID, a submission that is not
 //   a student's, and an artifact that is not a notebook.
 
+import Core
 import Fluent
 import Foundation
 import Logging
@@ -37,6 +39,15 @@ import VaporTesting
         {"schemaVersion":1,"language":"python","languageDeclared":true,"requiredFiles":[],"testSuites":[],\
         "timeLimitSeconds":10,"globalVariables":[{"name":"cap","value":5}],\
         "globalExpressions":[{"name":"offset","expression":"seed % 3"}]}
+        """
+
+    /// The expression manifest with a course-scoped dataset, so resolving
+    /// the expressions also reads the student's course seed.
+    private static let courseScopedExpressionManifest = """
+        {"schemaVersion":1,"language":"python","languageDeclared":true,"requiredFiles":[],"testSuites":[],\
+        "timeLimitSeconds":10,"globalVariables":[{"name":"cap","value":5}],\
+        "globalExpressions":[{"name":"offset","expression":"seed % 3"}],\
+        "datasets":[{"file":"cases.csv","sampleSize":2,"source":{"slug":"cases","version":1},"scope":"course"}]}
         """
 
     /// A one-cell notebook. `outputs` and `count` let a test give the cell the
@@ -277,6 +288,81 @@ import VaporTesting
             #expect(capture.messages(containing: "Could not resolve a seed for setup setup_wc_noseed").count == 1)
         }
     }
+
+    /// The course seed is read only to evaluate expressions. When it cannot
+    /// be read, the expressions are left out rather than evaluated on rows
+    /// the student does not hold: the literal values are still substituted,
+    /// the expression's placeholder stays, and the failure is logged.
+    @Test func aCourseSeedThatCannotBeReadSubstitutesLiteralValuesOnly() async throws {
+        try await withTestApp(prefix: "chickadee-wc-courseseed") { app in
+            let course = try await makeTestCourse(on: app, code: "WCC101")
+            let courseID = try course.requireID()
+            let setup = try await makeTestSetup(
+                on: app, id: "setup_wc_courseseed", courseID: courseID,
+                manifest: Self.courseScopedExpressionManifest, withZip: false)
+            #expect(setup.decodedManifest()?.hasCourseScopedDatasets == true, "The fixture reads a course seed")
+            try await makeTestAssignment(on: app, testSetupID: "setup_wc_courseseed", courseID: courseID)
+            let user = try await makeTestUser(on: app, username: "wc_courseseed_student")
+            let capture = CapturedLog(minimumLevel: .warning)
+            let seed = Self.notebook(source: "cap = {{cap}}\noffset = {{offset}}")
+            let db = ForwardingTestDatabase(base: app.db) { $0.schema == APICoursePersonalizationSeed.schema }
+
+            let result = try await workingCopySeedData(
+                WorkingCopySeedSource(
+                    setupID: "setup_wc_courseseed", userID: try user.requireID(), setup: setup, defaultData: seed,
+                    viewMode: .personalized),
+                on: db, application: app, logger: capture.logger)
+
+            let text = try #require(String(data: result, encoding: .utf8))
+            #expect(text.contains("cap = 5"))
+            #expect(text.contains("offset = {{offset}}"))
+            #expect(
+                capture.messages(
+                    containing: "Could not resolve a course seed or a deal number for setup setup_wc_courseseed"
+                ).count == 1)
+        }
+    }
+
+    // MARK: - discardOtherNotebookViewCopy
+
+    // A failed removal needs a path that this process cannot delete. The
+    // Linux CI lanes run as root, which a directory mode does not stop, and
+    // no undeletable file there can take a working-copy name. So this test
+    // runs on macOS only, where the tests run as the developer. It is left
+    // out at compile time, not skipped by a trait: a skip on the Linux lanes
+    // would fail `scripts/check-no-skipped-tests.sh`.
+    #if !os(Linux)
+    /// A save discards the copy of the other view. When that copy cannot be
+    /// removed, the save still goes on: the copy is a stale editor tab, so
+    /// the failure is logged and nothing is thrown.
+    @Test func aCopyThatCannotBeDiscardedIsLoggedAndLeftInPlace() async throws {
+        try await withTestApp(prefix: "chickadee-wc-discardfail") { app in
+            try usePrivatePublicDirectory(app)
+            let userID = UUID()
+            let templatePath = userNotebookWorkingCopyRelativePath(
+                setupID: "setup_wc_discardfail", userID: userID, fileKind: .assignment, viewMode: .template)
+            try writeWorkingCopy(Self.notebook(source: "x = 1"), app: app, relativePath: templatePath)
+            let copy = workingCopyPath(app, templatePath)
+            let folder = URL(fileURLWithPath: copy).deletingLastPathComponent().path
+            let fileManager = FileManager.default
+            try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o555)], ofItemAtPath: folder)
+            defer {
+                try? fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: folder)
+            }
+            let capture = CapturedLog(minimumLevel: .warning)
+
+            await discardOtherNotebookViewCopy(
+                setupID: "setup_wc_discardfail", userID: userID, fileKind: .assignment, viewMode: .personalized,
+                application: app, logger: capture.logger)
+
+            #expect(fileManager.fileExists(atPath: copy))
+            #expect(
+                capture.messages(
+                    containing: "Could not discard the template working copy for setup setup_wc_discardfail"
+                ).count == 1)
+        }
+    }
+    #endif
 
     // MARK: - notebookDataForHistorySelection
 
