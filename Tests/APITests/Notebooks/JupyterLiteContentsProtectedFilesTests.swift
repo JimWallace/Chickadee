@@ -193,4 +193,24 @@ import VaporTesting
             try await rename("\(dir)/mine.csv", to: "\(dir)/kept.csv") { res in #expect(res.status == .ok) }
         }
     }
+
+    /// A save at the top of the caller's folder names no assignment, so no
+    /// file there is protected. Only a rename there is refused.
+    @Test func aSaveAtTheTopOfTheFolderLands() async throws {
+        try await withApp(app) { _ in
+            try await seedSetup()
+            let root = String(setupDir.dropLast(Self.setupID.count + 1))
+            try await app.asyncTest(
+                .PUT, "/jupyterlite/api/contents/\(root)/notes.txt",
+                beforeRequest: { req in
+                    req.headers.contentType = .json
+                    req.body = ByteBuffer(string: #"{"type":"file","format":"text","content":"mine"}"#)
+                },
+                afterResponse: { res in #expect(res.status == .ok) })
+            #expect(try String(contentsOfFile: filesDir + root + "/notes.txt", encoding: .utf8) == "mine")
+            try await rename("\(root)/notes.txt", to: "\(root)/kept.txt") { res in
+                #expect(res.status == .forbidden)
+            }
+        }
+    }
 }

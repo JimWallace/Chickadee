@@ -272,4 +272,115 @@ import VaporTesting
                 afterResponse: { res in #expect(res.status == .forbidden) })
         }
     }
+
+    private func patch(_ path: String, _ body: String, check: @escaping (TestResponse) throws -> Void) async throws {
+        try await app.asyncTest(
+            .PATCH, "/jupyterlite/api/contents/\(path)",
+            beforeRequest: { req in
+                req.headers.contentType = .json
+                req.body = ByteBuffer(string: body)
+            },
+            afterResponse: { res in try check(res) })
+    }
+
+    /// A save body that is not a contents model, or whose content does not
+    /// match its format, is refused, and nothing is written.
+    @Test(arguments: [
+        "not json",
+        #"{"format":"text","content":"x"}"#,
+        #"{"type":"file","format":"json","content":"x"}"#,
+        #"{"type":"file","format":"text","content":5}"#,
+        #"{"type":"file","format":"base64","content":"A"}"#,
+        #"{"type":"file","format":"xml","content":"x"}"#,
+    ])
+    func refusesASaveBodyThatDoesNotDecode(body: String) async throws {
+        try await withApp(app) { _ in
+            let path = "\(userRoot)/setup_a/bad.txt"
+            try await put(path, body) { res in #expect(res.status == .badRequest, "\(body)") }
+            #expect(!FileManager.default.fileExists(atPath: filesDir + path))
+        }
+    }
+
+    @Test func savesADirectory() async throws {
+        try await withApp(app) { _ in
+            let path = "\(userRoot)/setup_a/plots/2026"
+            try await put(path, #"{"type":"directory"}"#) { res in
+                #expect(res.status == .ok)
+                let model = try self.object(res)
+                #expect(model["type"] as? String == "directory")
+                #expect(model["size"] as? Int == 0)
+            }
+            let attributes = try FileManager.default.attributesOfItem(atPath: filesDir + path)
+            #expect(attributes[.type] as? FileAttributeType == .typeDirectory)
+        }
+    }
+
+    /// The editor opens one notebook: a new untitled file or notebook is
+    /// refused. Only the kernel's new directory is made.
+    @Test func refusesANewUntitledNotebook() async throws {
+        try await withApp(app) { _ in
+            let dir = "\(userRoot)/setup_a"
+            let before = try FileManager.default.contentsOfDirectory(atPath: filesDir + dir)
+            try await app.asyncTest(
+                .POST, "/jupyterlite/api/contents/\(dir)",
+                beforeRequest: { req in
+                    req.headers.contentType = .json
+                    req.body = ByteBuffer(string: #"{"type":"notebook"}"#)
+                },
+                afterResponse: { res in #expect(res.status == .methodNotAllowed) })
+            #expect(try FileManager.default.contentsOfDirectory(atPath: filesDir + dir).sorted() == before.sorted())
+        }
+    }
+
+    @Test func refusesAnUntitledFolderPastTheHundredth() async throws {
+        try await withApp(app) { _ in
+            let dir = "\(userRoot)/setup_a"
+            for index in 0..<100 {
+                let name = index == 0 ? "Untitled Folder" : "Untitled Folder \(index)"
+                try FileManager.default.createDirectory(
+                    atPath: filesDir + dir + "/" + name, withIntermediateDirectories: false)
+            }
+            try await app.asyncTest(
+                .POST, "/jupyterlite/api/contents/\(dir)",
+                beforeRequest: { req in
+                    req.headers.contentType = .json
+                    req.body = ByteBuffer(string: #"{"type":"directory"}"#)
+                },
+                afterResponse: { res in #expect(res.status == .conflict) })
+            #expect(!FileManager.default.fileExists(atPath: filesDir + dir + "/Untitled Folder 100"))
+        }
+    }
+
+    @Test func refusesARenameWithNoNewPath() async throws {
+        try await withApp(app) { _ in
+            let dir = "\(userRoot)/setup_a"
+            try Data("x".utf8).write(to: URL(fileURLWithPath: filesDir + dir + "/f.txt"))
+            try await patch("\(dir)/f.txt", #"{"name":"g.txt"}"#) { res in #expect(res.status == .badRequest) }
+            #expect(FileManager.default.fileExists(atPath: filesDir + dir + "/f.txt"))
+        }
+    }
+
+    @Test func refusesARenameOfAMissingFile() async throws {
+        try await withApp(app) { _ in
+            let dir = "\(userRoot)/setup_a"
+            try await patch("\(dir)/missing.txt", #"{"path":"\#(dir)/g.txt"}"#) { res in
+                #expect(res.status == .notFound)
+            }
+            #expect(!FileManager.default.fileExists(atPath: filesDir + dir + "/g.txt"))
+        }
+    }
+
+    /// A rename never replaces an existing item: both files keep their bytes.
+    @Test func refusesARenameOntoAnExistingFile() async throws {
+        try await withApp(app) { _ in
+            let dir = "\(userRoot)/setup_a"
+            try Data("first".utf8).write(to: URL(fileURLWithPath: filesDir + dir + "/a.txt"))
+            try Data("second".utf8).write(to: URL(fileURLWithPath: filesDir + dir + "/b.txt"))
+            try await patch("\(dir)/a.txt", #"{"path":"\#(dir)/b.txt"}"#) { res in
+                #expect(res.status == .conflict)
+            }
+            #expect(try String(contentsOfFile: filesDir + dir + "/a.txt", encoding: .utf8) == "first")
+            #expect(try String(contentsOfFile: filesDir + dir + "/b.txt", encoding: .utf8) == "second")
+        }
+    }
 }
