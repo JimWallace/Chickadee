@@ -115,4 +115,26 @@ import Testing
             ) { _ in [] }
         }
     }
+
+    // MARK: - The client configuration
+
+    /// AsyncHTTPClient keeps the redirect mode internal, so the test reads it
+    /// by reflection. If the library renames the field, the test fails: it
+    /// cannot pass without seeing `disallow`.
+    @Test("the client follows no redirect, so a public URL cannot 302 to an internal address")
+    func clientFollowsNoRedirect() throws {
+        let configuration = SupportFileURLFetcher.clientConfiguration(dnsOverride: [:])
+        let mode = try #require(
+            Mirror(reflecting: configuration.redirectConfiguration).children.first { $0.label == "mode" })
+        #expect(String(describing: mode.value) == "disallow")
+    }
+
+    @Test("the client has a connect and a read timeout, so a stalled host cannot hold the fetch")
+    func clientHasTimeouts() {
+        let configuration = SupportFileURLFetcher.clientConfiguration(dnsOverride: [:])
+        #expect(configuration.timeout.connect == SupportFileURLFetcher.connectTimeout)
+        #expect(configuration.timeout.read == SupportFileURLFetcher.readTimeout)
+        #expect(SupportFileURLFetcher.connectTimeout < SupportFileURLFetcher.overallTimeout)
+        #expect(SupportFileURLFetcher.readTimeout < SupportFileURLFetcher.overallTimeout)
+    }
 }
