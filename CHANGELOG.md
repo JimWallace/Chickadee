@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.44] - 2026-12-02
+
+### Changed
+
+- **Content-item route tests.** Tests now pin the add-lecture-notebook form, the cleanup after a failed attachment write on create, and a content reorder by an admin with no active course.
+
+
 ## [0.6.43] - 2026-12-02
 
 ### Changed
