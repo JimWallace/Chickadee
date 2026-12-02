@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.41] - 2026-12-02
+
+### Changed
+
+- **Tests for the editor drive's write refusals.** New tests pin the save-body decode errors, a directory save, the rename refusals, the untitled-folder limit, a save at the top of a user folder, and the lecture-notebook write gate for students.
+
+
 ## [0.6.40] - 2026-12-02
 
 ### Changed
