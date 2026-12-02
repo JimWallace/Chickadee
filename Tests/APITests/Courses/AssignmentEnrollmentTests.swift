@@ -462,6 +462,89 @@ import VaporTesting
         }
     }
 
+    /// A failed enroll logs a warning and keeps the pending row, so the next
+    /// login tries again.
+    @Test func resolvePendingPreEnrollments_keepsThePendingRowWhenTheEnrollFails() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeCourse(code: "CSV_PRE5")
+            let courseID = try course.requireID()
+            try await APIPreEnrollment(courseID: courseID, username: "csv_pre_enroll_fail").save(on: app.db)
+            let user = try await makeStudent(username: "csv_pre_enroll_fail")
+
+            let log = CapturedLog()
+            let db = ForwardingTestDatabase.refusingInserts(into: APICourseEnrollment.schema, base: app.db)
+            await resolvePendingPreEnrollments(for: user, db: db, logger: log.logger)
+
+            #expect(log.contains(.warning, "Pre-enrollment resolve: enroll failed in course \(courseID)"))
+            #expect(log.record(.warning, containing: "enroll failed")?.metadata["username"] == "csv_pre_enroll_fail")
+            let remainingPending = try await APIPreEnrollment.query(on: app.db)
+                .filter(\.$username == "csv_pre_enroll_fail")
+                .count()
+            #expect(remainingPending == 1)
+            let enrollments = try await APICourseEnrollment.query(on: app.db)
+                .filter(\.$course.$id == courseID)
+                .filter(\.$userID == user.requireID())
+                .count()
+            #expect(enrollments == 0)
+        }
+    }
+
+    /// A failed delete of the pending row logs a warning and does not undo
+    /// the enrollment that was already saved.
+    @Test func resolvePendingPreEnrollments_keepsTheEnrollmentWhenThePendingDeleteFails() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeCourse(code: "CSV_PRE6")
+            let courseID = try course.requireID()
+            try await APIPreEnrollment(courseID: courseID, username: "csv_pre_delete_fail").save(on: app.db)
+            let user = try await makeStudent(username: "csv_pre_delete_fail")
+
+            let log = CapturedLog()
+            let db = ForwardingTestDatabase(base: app.db) { query in
+                guard query.schema == APIPreEnrollment.schema, case .delete = query.action else { return false }
+                return true
+            }
+            await resolvePendingPreEnrollments(for: user, db: db, logger: log.logger)
+
+            #expect(
+                log.contains(.warning, "Pre-enrollment resolve: failed to delete pending row in course \(courseID)"))
+            let enrollments = try await APICourseEnrollment.query(on: app.db)
+                .filter(\.$course.$id == courseID)
+                .filter(\.$userID == user.requireID())
+                .count()
+            #expect(enrollments == 1)
+            let remainingPending = try await APIPreEnrollment.query(on: app.db)
+                .filter(\.$username == "csv_pre_delete_fail")
+                .count()
+            #expect(remainingPending == 1)
+        }
+    }
+
+    /// A failed lookup of the pending rows logs a warning and returns. It
+    /// never blocks the login that called it.
+    @Test func resolvePendingPreEnrollments_logsAndReturnsWhenThePendingLookupFails() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeCourse(code: "CSV_PRE7")
+            let courseID = try course.requireID()
+            try await APIPreEnrollment(courseID: courseID, username: "csv_pre_query_fail").save(on: app.db)
+            let user = try await makeStudent(username: "csv_pre_query_fail")
+
+            let log = CapturedLog()
+            let db = ForwardingTestDatabase(base: app.db) { query in
+                guard query.schema == APIPreEnrollment.schema, case .read = query.action else { return false }
+                return true
+            }
+            await resolvePendingPreEnrollments(for: user, db: db, logger: log.logger)
+
+            #expect(log.contains(.warning, "Pre-enrollment resolve query failed"))
+            #expect(log.record(.warning, containing: "query failed")?.metadata["username"] == "csv_pre_query_fail")
+            let enrollments = try await APICourseEnrollment.query(on: app.db)
+                .filter(\.$course.$id == courseID)
+                .filter(\.$userID == user.requireID())
+                .count()
+            #expect(enrollments == 0)
+        }
+    }
+
     @Test func bulkEnrollCSV_isIdempotentOnReupload() async throws {
         try await withApp(app) { _ in
             let course = try await makeCourse(code: "CSV_PRE4")
