@@ -515,24 +515,6 @@ private struct PassthroughResponder: AsyncResponder {
 
 // MARK: - The admin-only gate and refusals
 
-/// A `Client` stub for the alert webhook. It answers every request with
-/// `status` and counts the requests, so a test sees that a dispatch happened
-/// without the network.
-private struct AdminGateWebhookStubClient: Client {
-    let eventLoop: any EventLoop
-    let status: HTTPStatus
-    let requests: NIOLockedValueBox<[String]>
-
-    func delegating(to eventLoop: any EventLoop) -> any Client {
-        AdminGateWebhookStubClient(eventLoop: eventLoop, status: status, requests: requests)
-    }
-
-    func send(_ request: ClientRequest) -> EventLoopFuture<ClientResponse> {
-        requests.withLockedValue { $0.append(request.url.string) }
-        return eventLoop.makeSucceededFuture(ClientResponse(status: status))
-    }
-}
-
 @Suite(.serialized, .timeLimit(.minutes(2))) final class AdminRoutesGateAndRefusalTests {
 
     let app: Application
@@ -771,9 +753,9 @@ private struct AdminGateWebhookStubClient: Client {
 
     @Test func aTestAlertThatTheWebhookAcceptsReportsSuccess() async throws {
         try await withApp(app) { _ in
-            let requests = NIOLockedValueBox<[String]>([])
+            let requests = NIOLockedValueBox<[ClientRequest]>([])
             app.clients.use { app in
-                AdminGateWebhookStubClient(
+                WebhookStubClient(
                     eventLoop: app.eventLoopGroup.next(), status: .noContent, requests: requests)
             }
             await app.serverHealthAlertMonitor.setWebhookURL("https://hooks.example.test/ok")
@@ -782,7 +764,7 @@ private struct AdminGateWebhookStubClient: Client {
             let response = try await post("/admin/alerts/test", cookie: cookie)
 
             #expect(response.location == adminNoticeRedirect("/admin/alerts", ok: "Test alert dispatched to webhook."))
-            #expect(requests.withLockedValue { $0 } == ["https://hooks.example.test/ok"])
+            #expect(requests.withLockedValue { $0.map(\.url.string) } == ["https://hooks.example.test/ok"])
             let firing = try #require(await app.serverHealthAlertMonitor.recentFiringsSnapshot().last)
             #expect(firing.delivered)
         }
@@ -790,9 +772,9 @@ private struct AdminGateWebhookStubClient: Client {
 
     @Test func aTestAlertThatTheWebhookRejectsReportsAnErrorAndRecordsIt() async throws {
         try await withApp(app) { _ in
-            let requests = NIOLockedValueBox<[String]>([])
+            let requests = NIOLockedValueBox<[ClientRequest]>([])
             app.clients.use { app in
-                AdminGateWebhookStubClient(
+                WebhookStubClient(
                     eventLoop: app.eventLoopGroup.next(), status: .internalServerError, requests: requests)
             }
             await app.serverHealthAlertMonitor.setWebhookURL("https://hooks.example.test/down")
