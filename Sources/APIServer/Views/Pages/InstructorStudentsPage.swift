@@ -34,6 +34,9 @@ struct InstructorStudentsPage: HTML {
     /// or a TA (UI audit #3007, finding 17). The Slip days and Groups tabs
     /// say the same.
     var readOnlyNote: String?
+    /// True when the course is linked to a LEARN org unit: the Add menu then
+    /// points to the LEARN tab's "Import students from LEARN".
+    var learnImportAvailable = false
 
     var body: some HTML {
         BaseLayout(title: "Students", page: page, flash: flash) {
@@ -149,6 +152,16 @@ struct InstructorStudentsPage: HTML {
                         "Enroll from CSV"
                         br()
                         span(.class("card-meta")) { "Username list; unknown users wait as pending" }
+                    }
+                }
+                if learnImportAvailable {
+                    a(.class("row-menu-item"), .href("/instructor/brightspace"), .role("menuitem")) {
+                        span(.class("item-tile"), .data("kind", value: "document")) { Icon("i-download") }
+                        span {
+                            "Import students"
+                            br()
+                            span(.class("card-meta")) { "Enroll the LEARN classlist's students" }
+                        }
                     }
                 }
                 a(

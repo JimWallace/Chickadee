@@ -1732,11 +1732,17 @@ coordination, and each must see every edit.
     `external_id` = the D2L category ID). Choosing either syncs at once.
     It always writes `external_id`, to nil for manual and the Sections.
   - `CourseGroupStore.applySync`, from the LEARN group sync
-    (`LearnGroupSyncService`, every ten minutes), replaces a synced set's
+    (`LearnGroupSyncService`, every ten minutes), the Groups tab's "Sync now"
+    and source switch, and a first sign-in that claims a pre-enrolment
+    (`runLearnGroupSyncAfterClaim`, at most one run per course per 45 s,
+    per process), replaces a synced set's
     groups and all its memberships. A group that LEARN no longer lists
     loses its members, and is removed as `removeGroup` removes it only when
     it never held a session. An empty group list or classlist changes
-    nothing.
+    nothing. It re-reads the set in its transaction and refuses
+    (`setNotSynced`) a set whose source or category changed during the LEARN
+    reads. Nothing serialises two syncs of one set: the second can fail on a
+    unique key, roll back and be logged.
   - `ActivitySessionStore.open` and `close`, from the present page's Start
     and End (`WebRoutes+Sessions.swift`).
   - `ActivitySessionStore.join` (`/join`) writes attendance, and places a

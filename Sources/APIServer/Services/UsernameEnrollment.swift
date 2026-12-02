@@ -200,20 +200,24 @@ func enrollUsernamesInCourse(
 /// (course, username) into a real `APICourseEnrollment` and deletes the
 /// pre-enrollment row.  Called after login (SSO and local) returns a
 /// successfully authenticated user.  Failures are intentionally
-/// swallowed and logged — they cannot block login.
+/// swallowed and logged — they cannot block login.  Returns the courses the
+/// user was newly enrolled in, so the sign-in can start their LEARN group
+/// sync (`startLearnGroupSyncAfterClaim`).
+@discardableResult
 func resolvePendingPreEnrollments(
     for user: APIUser,
     db: any Database,
     logger: Logger
-) async {
-    guard let userID = user.id else { return }
+) async -> [UUID] {
+    guard let userID = user.id else { return [] }
     let username = user.username
+    var enrolledCourseIDs: [UUID] = []
 
     do {
         let pending = try await APIPreEnrollment.query(on: db)
             .filter(\.$username == username)
             .all()
-        guard !pending.isEmpty else { return }
+        guard !pending.isEmpty else { return [] }
 
         // Existing enrollments for this user — skip duplicate inserts so
         // a unique-constraint violation can't kill the resolution loop.
@@ -227,6 +231,7 @@ func resolvePendingPreEnrollments(
             if !existingCourseIDs.contains(courseID) {
                 do {
                     try await saveSeededEnrollment(for: user, courseID: courseID, on: db)
+                    enrolledCourseIDs.append(courseID)
                 } catch {
                     // Username in metadata only — message text reaches the
                     // admin query_logs buffer unredacted (compliance audit F-1).
@@ -251,4 +256,5 @@ func resolvePendingPreEnrollments(
             "Pre-enrollment resolve query failed: \(error)",
             metadata: ["username": .string(username)])
     }
+    return enrolledCourseIDs
 }
