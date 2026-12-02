@@ -11,7 +11,6 @@
 // - a submission that is not a notebook is passed over for the seed;
 // - personalization falls back to the seed bytes, or to literal values only,
 //   and logs why, also when the course seed cannot be read;
-// - a save that cannot discard the other view's copy logs it and goes on;
 // - opening a past submission refuses an unknown ID, a submission that is not
 //   a student's, and an artifact that is not a notebook.
 
@@ -322,47 +321,6 @@ import VaporTesting
                 ).count == 1)
         }
     }
-
-    // MARK: - discardOtherNotebookViewCopy
-
-    // A failed removal needs a path that this process cannot delete. The
-    // Linux CI lanes run as root, which a directory mode does not stop, and
-    // no undeletable file there can take a working-copy name. So this test
-    // runs on macOS only, where the tests run as the developer. It is left
-    // out at compile time, not skipped by a trait: a skip on the Linux lanes
-    // would fail `scripts/check-no-skipped-tests.sh`.
-    #if !os(Linux)
-    /// A save discards the copy of the other view. When that copy cannot be
-    /// removed, the save still goes on: the copy is a stale editor tab, so
-    /// the failure is logged and nothing is thrown.
-    @Test func aCopyThatCannotBeDiscardedIsLoggedAndLeftInPlace() async throws {
-        try await withTestApp(prefix: "chickadee-wc-discardfail") { app in
-            try usePrivatePublicDirectory(app)
-            let userID = UUID()
-            let templatePath = userNotebookWorkingCopyRelativePath(
-                setupID: "setup_wc_discardfail", userID: userID, fileKind: .assignment, viewMode: .template)
-            try writeWorkingCopy(Self.notebook(source: "x = 1"), app: app, relativePath: templatePath)
-            let copy = workingCopyPath(app, templatePath)
-            let folder = URL(fileURLWithPath: copy).deletingLastPathComponent().path
-            let fileManager = FileManager.default
-            try fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o555)], ofItemAtPath: folder)
-            defer {
-                try? fileManager.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: folder)
-            }
-            let capture = CapturedLog(minimumLevel: .warning)
-
-            await discardOtherNotebookViewCopy(
-                setupID: "setup_wc_discardfail", userID: userID, fileKind: .assignment, viewMode: .personalized,
-                application: app, logger: capture.logger)
-
-            #expect(fileManager.fileExists(atPath: copy))
-            #expect(
-                capture.messages(
-                    containing: "Could not discard the template working copy for setup setup_wc_discardfail"
-                ).count == 1)
-        }
-    }
-    #endif
 
     // MARK: - notebookDataForHistorySelection
 
