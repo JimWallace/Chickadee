@@ -235,6 +235,49 @@ import VaporTesting
         }
     }
 
+    /// A lecture notebook (docs/lecture-notebooks.md): a setup with no
+    /// assignment row, named by a course content item.
+    private func seedLecture(published: Bool, enrolled: Bool) async throws -> String {
+        try await student.save(on: app.db)
+        let course = APICourse(code: "NOTE101", name: "Lecture Course")
+        try await course.save(on: app.db)
+        let courseID = try course.requireID()
+        let setupID = "setup_lecture"
+        try await APITestSetup(
+            id: setupID, manifest: Self.manifest, zipPath: setupZipPath, courseID: courseID
+        ).save(on: app.db)
+        if enrolled {
+            try await APICourseEnrollment(userID: try student.requireID(), courseID: courseID, role: .student)
+                .save(on: app.db)
+        }
+        let item = APICourseContentItem(
+            courseID: courseID, sortOrder: 0, title: "Lecture 1", kind: .notebook, isPublished: published)
+        item.lectureTestSetupID = setupID
+        try await item.save(on: app.db)
+        let dir = "users/\(try #require(student.id).uuidString.lowercased())/\(setupID)"
+        try FileManager.default.createDirectory(atPath: filesDir + dir, withIntermediateDirectories: true)
+        try Data("original".utf8).write(to: URL(fileURLWithPath: filesDir + dir + "/lecture.ipynb"))
+        return dir + "/lecture.ipynb"
+    }
+
+    /// A student writes their copy of a lecture notebook only while they are
+    /// enrolled and the item is published. An unpublished item answers as if
+    /// it does not exist.
+    @Test(arguments: [
+        (true, true, HTTPStatus.ok),
+        (false, true, .notFound),
+        (true, false, .forbidden),
+    ])
+    func aStudentWritesALectureNotebookCopyOnlyWhileEnrolledAndPublished(
+        published: Bool, enrolled: Bool, expected: HTTPStatus
+    ) async throws {
+        try await withApp(app) { _ in
+            let path = try await seedLecture(published: published, enrolled: enrolled)
+            try await put(path, expecting: expected)
+            #expect(try contents(path) == (expected == .ok ? "changed" : "original"))
+        }
+    }
+
     /// Course staff are not under the storage quota: their copies keep outputs.
     @Test func courseStaffAreNotUnderTheStorageQuota() async throws {
         try await withApp(app) { _ in
