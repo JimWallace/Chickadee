@@ -92,6 +92,72 @@ import Vapor
         }
     }
 
+    @Test func updateChangesTheLectureLanguage() async throws {
+        try await withTestApp { app in
+            try await seedMCPCourse(on: app)
+            let created = try await CreateContentItemTool().execute(
+                .init(
+                    courseCode: "CS246", title: "Lecture 5",
+                    lectureNotebook: .init(language: "python", notebook: notebook("Lecture five"))),
+                mcpContext(app))
+            let updated = try await UpdateContentItemTool().execute(
+                .init(contentItemID: created.contentItemID, lectureNotebook: .init(language: "r")),
+                mcpContext(app))
+            #expect(updated.lectureNotebook?.language == "r")
+            let read = try await GetLectureNotebookTool().execute(
+                .init(contentItemID: created.contentItemID), mcpContext(app))
+            #expect(read.language == "r")
+            #expect("\(read.notebook)".contains("Lecture five"))
+        }
+    }
+
+    @Test func updateRefusesAnEmptyOrUnknownLectureLanguageAndChangesNothing() async throws {
+        try await withTestApp { app in
+            try await seedMCPCourse(on: app)
+            let created = try await CreateContentItemTool().execute(
+                .init(
+                    courseCode: "CS246", title: "Lecture 6",
+                    lectureNotebook: .init(language: "python", notebook: notebook("Lecture six"))),
+                mcpContext(app))
+            let id = created.contentItemID
+
+            await #expect(
+                throws: MCPToolError.invalidArguments(
+                    detail: "lectureNotebook needs a language or a notebook to change.")
+            ) {
+                _ = try await UpdateContentItemTool().execute(
+                    .init(contentItemID: id, title: "Renamed", lectureNotebook: .init()), mcpContext(app))
+            }
+            await #expect(
+                throws: MCPToolError.invalidArguments(
+                    detail: CourseContentError.lectureLanguageRequired(given: "cobol").description)
+            ) {
+                _ = try await UpdateContentItemTool().execute(
+                    .init(
+                        contentItemID: id, title: "Renamed",
+                        lectureNotebook: .init(language: "cobol", notebook: notebook("Replaced"))),
+                    mcpContext(app))
+            }
+            for language in AssignmentLanguage.allCases where !LectureNotebookService.hasEditor(language) {
+                await #expect(
+                    throws: MCPToolError.invalidArguments(
+                        detail: CourseContentError.lectureLanguageHasNoEditor(language).description)
+                ) {
+                    _ = try await UpdateContentItemTool().execute(
+                        .init(contentItemID: id, lectureNotebook: .init(language: language.rawValue)),
+                        mcpContext(app))
+                }
+            }
+
+            // Each refusal came before any write.
+            let read = try await GetLectureNotebookTool().execute(.init(contentItemID: id), mcpContext(app))
+            #expect(read.language == "python")
+            #expect("\(read.notebook)".contains("Lecture six"))
+            let listed = try await ListContentItemsTool().execute(.init(courseCode: "CS246"), mcpContext(app))
+            #expect(listed.contentItems.first?.title == "Lecture 6")
+        }
+    }
+
     @Test func anOrdinaryItemCannotBecomeALectureNotebook() async throws {
         try await withTestApp { app in
             try await seedMCPCourse(on: app)
