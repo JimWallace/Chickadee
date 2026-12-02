@@ -90,6 +90,108 @@ import VaporTesting
         }
     }
 
+    @Test func blankNotebookRefusesALanguageWithNoEditor() async throws {
+        try await withApp(app) { _ in
+            for language in AssignmentLanguage.allCases where !LectureNotebookService.hasEditor(language) {
+                #expect(throws: CourseContentError.lectureLanguageHasNoEditor(language)) {
+                    try LectureNotebookService.blankNotebook(title: "Lecture", language: language)
+                }
+            }
+        }
+    }
+
+    /// The names in the setups directory, so a test can show that a failed
+    /// write left no file behind.
+    private func setupsDirectoryListing() -> Set<String> {
+        Set((try? FileManager.default.contentsOfDirectory(atPath: app.testSetupsDirectory)) ?? [])
+    }
+
+    @Test func aCreateThatFailsAtTheSetupLeavesNoRowAndNoFile() async throws {
+        try await withApp(app) { _ in
+            let draft = try ContentItemDraft(
+                title: "Orphan lecture", kind: ContentItemKind.notebook.rawValue, links: [], description: nil,
+                updatedLabel: nil, isPublished: true)
+            let filesBefore = setupsDirectoryListing()
+            // No course has this id, so the setup row fails its foreign key
+            // after the runner zip is on disk.
+            await #expect(throws: (any Error).self) {
+                _ = try await LectureNotebookService.create(
+                    draft, language: .python, notebookData: nil, in: (UUID(), nil),
+                    setupsDirectory: app.testSetupsDirectory, on: app.db)
+            }
+            #expect(try await APITestSetup.query(on: app.db).count() == 0)
+            #expect(setupsDirectoryListing() == filesBefore)
+        }
+    }
+
+    @Test func aCreateThatFailsAtTheItemRemovesItsSetup() async throws {
+        try await withApp(app) { _ in
+            let courseID = try await makeCourse().requireID()
+            let draft = try ContentItemDraft(
+                title: "Lecture in no section", kind: ContentItemKind.notebook.rawValue, links: [],
+                description: nil, updatedLabel: nil, isPublished: true)
+            let filesBefore = setupsDirectoryListing()
+            // No section has this id, so the item fails its foreign key after
+            // the setup row and its files exist.
+            await #expect(throws: (any Error).self) {
+                _ = try await LectureNotebookService.create(
+                    draft, language: .python, notebookData: nil, in: (courseID, UUID()),
+                    setupsDirectory: app.testSetupsDirectory, on: app.db)
+            }
+            #expect(try await APITestSetup.query(on: app.db).count() == 0)
+            #expect(try await APICourseContentItem.query(on: app.db).count() == 0)
+            #expect(setupsDirectoryListing() == filesBefore)
+        }
+    }
+
+    // MARK: - Language change and copy
+
+    @Test func setLanguageChangesTheDeclarationAndRefusesAKernelessLanguage() async throws {
+        try await withApp(app) { _ in
+            let (item, setupID) = try await makeLecture()
+            try await LectureNotebookService.setLanguage(of: item, to: .r, on: app.db)
+            let changed = try #require(try await APITestSetup.find(setupID, on: app.db))
+            #expect(LectureNotebookService.declaredLanguage(of: changed) == .r)
+
+            for language in AssignmentLanguage.allCases where !LectureNotebookService.hasEditor(language) {
+                await #expect(throws: CourseContentError.lectureLanguageHasNoEditor(language)) {
+                    try await LectureNotebookService.setLanguage(of: item, to: language, on: app.db)
+                }
+            }
+            let unchanged = try #require(try await APITestSetup.find(setupID, on: app.db))
+            #expect(LectureNotebookService.declaredLanguage(of: unchanged) == .r)
+
+            // An item with no lecture setup is not a lecture notebook.
+            let link = APICourseContentItem(courseID: item.courseID, sortOrder: 9, title: "Reading")
+            await #expect(throws: CourseContentError.notALectureNotebook) {
+                try await LectureNotebookService.setLanguage(of: link, to: .python, on: app.db)
+            }
+        }
+    }
+
+    @Test func copySetupWritesAFreshSetupInTheTargetCourse() async throws {
+        try await withApp(app) { _ in
+            let (_, setupID) = try await makeLecture(markdown: "Notes to copy")
+            let source = try #require(try await APITestSetup.find(setupID, on: app.db))
+            let target = try await makeTestCourse(on: app, code: "NOTE186", name: "Copy Target").requireID()
+
+            let copied = try await LectureNotebookService.copySetup(
+                source, toCourse: target, setupsDirectory: app.testSetupsDirectory, on: app.db)
+
+            #expect(copied.setupID != setupID)
+            let copy = try #require(try await APITestSetup.find(copied.setupID, on: app.db))
+            #expect(copy.courseID == target)
+            #expect(copy.manifest == source.manifest)
+            let notebookPath = try #require(copy.notebookPath)
+            #expect(notebookPath != source.notebookPath)
+            #expect(try String(contentsOfFile: notebookPath, encoding: .utf8).contains("Notes to copy"))
+            #expect(Set(copied.createdPaths) == [copy.zipPath, notebookPath])
+            for path in copied.createdPaths { #expect(FileManager.default.fileExists(atPath: path)) }
+            // A copy is a lecture setup too: it gets no assignment row.
+            #expect(try await assignmentByTestSetupID(copied.setupID, on: app.db) == nil)
+        }
+    }
+
     // MARK: - Student page
 
     @Test func studentOpensAPublishedLectureWithNoSubmitAndNoGrading() async throws {
