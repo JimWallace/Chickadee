@@ -801,6 +801,20 @@ The maintainer chose best effort on 2026-10-18.
     group, and a student whom the classlist cannot match is in no group;
   - a student in two groups of the set is placed in the first that LEARN
     lists.
+- **A new student is placed at first sign-in.** When a pending pre-enrolment
+  becomes an enrolment at sign-in (`resolvePendingPreEnrollments`, for
+  example a student imported from the LEARN classlist), the sign-in starts
+  one run of that course's sync in the background
+  (`startLearnGroupSyncAfterClaim`, `LearnGroupClaimSync.swift`). It is the
+  same `syncLearnGroupSet` and `applySync`, for a course with a synced set,
+  an org unit, a resolvable client and no archive. It runs after the sign-in
+  has answered; a LEARN failure is logged, and the student waits for the
+  ten-minute sweep. A gate allows one run per course every 45 seconds: a
+  claim while a run waits is covered by it, and a claim after a run started
+  schedules one trailing run at the end of the window, so a class signing in
+  together reads LEARN a few times, not once per student. The gate is per
+  process. A student enrolled any other way (the CSV or username form with an
+  existing account, the staff form, LTI) waits for the sweep or "Sync now".
 - Only a synced set is written by the sync (`CourseGroupError.setNotSynced`),
   and only a manual set is written by hand.
 - **One set per course.** A unique index on `course_group_sets.course_id`

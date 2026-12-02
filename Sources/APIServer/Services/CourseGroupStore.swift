@@ -334,7 +334,17 @@ enum CourseGroupStore {
         let toRemove = unlisted.filter { group in group.id.map { !heldSessions.contains($0) } ?? false }
         // LEARN's order, not the short names': a Quest name sorts by section.
         let ordered = remote.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let readSource = set.sourceRaw
+        let readExternalID = set.externalID
         return try await db.transaction { tx in
+            // The LEARN reads before this took seconds. A set that an
+            // instructor switched in that time (to manual, or to another
+            // category) is not written with what was read for its old source.
+            guard let fresh = try await APICourseGroupSet.find(setID, on: tx),
+                fresh.sourceRaw == readSource, fresh.externalID == readExternalID
+            else {
+                throw CourseGroupError.setNotSynced
+            }
             var result = SyncResult()
             var inSet = existing
             var groupIDByExternalID: [String: UUID] = [:]

@@ -224,7 +224,10 @@ struct SSOAuthRoutes: RouteCollection {
         // can populate a roster before students log in via POST /courses/:id
         // /enroll-csv).  Failures are swallowed inside the resolver and
         // logged — they cannot block this login flow.
-        await resolvePendingPreEnrollments(for: user, db: req.db, logger: req.logger)
+        let claimedCourseIDs = await resolvePendingPreEnrollments(for: user, db: req.db, logger: req.logger)
+        // A newly enrolled student gets their LEARN lab group now, in the
+        // background, rather than at the next 10-minute sweep.
+        await startLearnGroupSyncAfterClaim(courseIDs: claimedCourseIDs, application: req.application)
 
         // Persist tokens in the session for use at logout time.
         // - access token: revoked via revocation_endpoint on logout

@@ -535,15 +535,18 @@ actor BrightSpaceAPIClient: BrightSpaceGrading {
         // returns a bookmark-paged envelope we walk to completion (see fetchAllPages).
         let rawURL = "\(config.baseURL)/d2l/api/le/\(leVersion)/\(encoded)/classlist/paged/"
         // D2L returns ClasslistUser objects; we keep the identity fields we
-        // match on plus `Identifier`, the internal user id a grade push targets.
+        // match on, `Identifier` (the internal user id a grade push targets) and
+        // the displayed role, which the student import filters on.
         struct ClasslistUserResponse: Decodable {
             let identifier: String?
             let orgDefinedId: String?
             let username: String?
+            let classlistRoleDisplayName: String?
             enum CodingKeys: String, CodingKey {
                 case identifier = "Identifier"
                 case orgDefinedId = "OrgDefinedId"
                 case username = "Username"
+                case classlistRoleDisplayName = "ClasslistRoleDisplayName"
             }
         }
         let rows: [ClasslistUserResponse] = try await fetchAllPages(
@@ -553,7 +556,8 @@ actor BrightSpaceAPIClient: BrightSpaceGrading {
         }
         return rows.map {
             BrightSpaceClasslistEntry(
-                orgDefinedID: $0.orgDefinedId, username: $0.username, userID: $0.identifier)
+                orgDefinedID: $0.orgDefinedId, username: $0.username, userID: $0.identifier,
+                classlistRole: $0.classlistRoleDisplayName)
         }
     }
 

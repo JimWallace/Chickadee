@@ -407,12 +407,26 @@ private struct InstructorBrightspaceRoster: HTML {
             div(.class("page-titlebar")) {
                 h2 { "Class Roster" }
                 if model.canReconcile {
-                    form(.method(.post), .action("/instructor/brightspace/reconcile-now"), .class("inline-form")) {
-                        CSRFField(token: page.csrfToken)
-                        button(
-                            .class("btn action-btn"), .type(.submit),
-                            .title("Re-check the roster against the LEARN classlist now")
-                        ) { "Reconcile now" }
+                    div(.class("toolbar")) {
+                        form(
+                            .method(.post), .action("/instructor/brightspace/import-students"),
+                            .class("inline-form")
+                        ) {
+                            CSRFField(token: page.csrfToken)
+                            button(
+                                .class("btn action-btn"), .type(.submit),
+                                .title("Enroll the LEARN classlist's students; nobody is removed")
+                            ) { "Import students" }
+                        }
+                        form(
+                            .method(.post), .action("/instructor/brightspace/reconcile-now"), .class("inline-form")
+                        ) {
+                            CSRFField(token: page.csrfToken)
+                            button(
+                                .class("btn action-btn"), .type(.submit),
+                                .title("Re-check the roster against the LEARN classlist now")
+                            ) { "Reconcile now" }
+                        }
                     }
                 }
             }

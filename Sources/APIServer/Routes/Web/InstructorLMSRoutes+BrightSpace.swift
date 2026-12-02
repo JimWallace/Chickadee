@@ -15,11 +15,12 @@
 //   GET  /instructor/brightspace/grade-objects         → [BrightSpaceGradeObject] (dropdown)
 //   POST /instructor/brightspace/sync-now              → hard reset: re-queue errored pushes, then sweep immediately
 //   POST /instructor/brightspace/reconcile-now         → re-check roster readiness vs LEARN
+//   POST /instructor/brightspace/import-students       → enrol the classlist's students (+LearnImport.swift)
 //   POST /instructor/:assignmentID/brightspace/push-all → re-push every grade for one assignment
 //
 // `ActiveCourseStaffMiddleware` admits a TA to this tab. Every action that
 // changes the course (connect, use-my-identity, bind-org-unit, auto-map,
-// sync-now, reconcile-now) is a "BrightSpace binding" action, so it passes
+// sync-now, reconcile-now, import-students) is a "BrightSpace binding" action, so it passes
 // `activeCourseForWrite(atLeast: CourseRoleFloor.brightSpaceBinding)` before it reads its form
 // (#2710). `disconnect` acts on the caller's own account and `test` only
 // reads, so a TA keeps both.
@@ -479,7 +480,7 @@ extension InstructorLMSRoutes {
     /// Sets the flash the BrightSpace page shows on its next load and sends
     /// the browser back to it. Every mutating handler on the page ends here
     /// (#1714); the page reads and clears the two keys.
-    fileprivate func brightspaceRedirect(
+    func brightspaceRedirect(
         _ req: Request, success: String? = nil, error: String? = nil
     ) -> Response {
         if let success { req.session.data["bs_flash_success"] = success }
