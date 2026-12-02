@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.40] - 2026-12-02
+
+### Changed
+
+- **Tests for the working-copy fallbacks.** New tests pin what the notebook working-copy store does when a course seed cannot be read, and while a shared dataset source is missing.
+
+
 ## [0.6.39] - 2026-12-02
 
 ### Changed
