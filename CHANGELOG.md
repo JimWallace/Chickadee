@@ -11,6 +11,21 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.36] - 2026-12-02
+
+### Changed
+
+- **Tests pin the lecture-notebook update path.** `update_content_item` changes a lecture language, and refuses an empty `lectureNotebook` or an unknown or editorless language before any write.
+
+### Changed
+
+- **Tests for the LTI record reaper monitor and pre-enrollment failures.** New tests pin the monitor sweep, and the three failure paths that resolve pending pre-enrollments at login.
+
+### Changed
+
+- **The support-file URL fetcher has tests for its client limits.** New tests pin that the fetch follows no redirect and has a connect and a read timeout.
+
+
 ## [0.6.35] - 2026-12-02
 
 ### Fixed
