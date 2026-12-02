@@ -12,11 +12,16 @@
 //   refused with 409; the language gate refuses a runner that lacks the
 //   declared language, end to end; the job's download URLs come from the
 //   configured base URL, the forwarded headers, the Host header or the bind
-//   address, in that order.
+//   address, in that order. A forwarded host that is no URL authority fails
+//   the payload with 500.
 // - POST /api/v1/worker/heartbeat and /results: an unsigned request is
 //   refused and records nothing.
 // - POST /api/v1/worker/results: the class corpus kind completes its coverage
 //   run; the best-effort kinds land their result with no backing row.
+//
+// `WorkerJobPayloadStoreFailureTests` covers a per-student store (assignment
+// seed, course seed, deal number) whose read fails while the job payload is
+// built.
 
 import ChickadeeTestSupport
 import Core
@@ -1337,6 +1342,24 @@ import VaporTesting
         }
     }
 
+    /// A forwarded host that is not a valid URL authority fails the job
+    /// payload with 500. The claim stays with the runner, so the stale-claim
+    /// sweep can give the job to a runner again.
+    @Test func aForwardedHostThatIsNoURLAuthorityFailsThePayload() async throws {
+        try await rfgWithApp { app in
+            let setup = try await rfgSetup(app, id: "rfg_badhost")
+            let submission = try await rfgSubmission(app, id: "rfg_badhost_sub", setupID: try setup.requireID())
+
+            let response = try await rfgPoll(
+                app, workerID: "badhost-runner", hostname: "badhost-runner.local",
+                extraHeaders: [("X-Forwarded-Host", "proxy.example.edu:notaport")])
+            #expect(response.status == .internalServerError)
+            let row = try #require(try await APISubmission.find(try submission.requireID(), on: app.db))
+            #expect(row.status == SubmissionStatus.assigned.rawValue)
+            #expect(row.workerID == "badhost-runner")
+        }
+    }
+
     // MARK: - Unsigned requests
 
     /// An unsigned heartbeat is refused and the runner is not recorded.
@@ -1431,6 +1454,85 @@ import VaporTesting
             #expect(submission.status == SubmissionStatus.complete.rawValue)
             #expect(try await APIResult.query(on: app.db).filter(\.$submissionID == "rfg_kind_sub").count() == 1)
         }
+    }
+}
+
+// MARK: - A store that fails while the job payload is built
+
+/// The job payload reads three per-student stores after the claim: the
+/// assignment seed, the course seed and the dataset deal number. Each test
+/// drops one store's table to make its read fail. The suite changes its
+/// schema, so it is in `SchemaMutatingSuites` and gets a schema of its own.
+@Suite(.serialized, .timeLimit(.minutes(3))) struct WorkerJobPayloadStoreFailureTests {
+
+    /// A failed assignment seed read is logged, and the job goes out without
+    /// a seed: an assignment with no personalization grades the same.
+    @Test func anAssignmentSeedFailureStillHandsOutTheJobWithoutASeed() async throws {
+        try await rfgWithApp { app in
+            let submissionID = try await studentSubmission(
+                app, tag: "aseed", datasets: [], dropping: APIAssignmentPersonalizationSeed.schema)
+
+            let response = try await rfgPoll(app, workerID: "aseed-runner", hostname: "aseed-runner.local")
+            #expect(response.status == .ok)
+            let job = try response.content.decode(Job.self)
+            #expect(job.submissionID == submissionID)
+            #expect(job.assignmentSeed == nil)
+        }
+    }
+
+    /// A failed course seed read fails the payload with 500. Grading on
+    /// without the seed would grade rows the student never saw. The claim
+    /// stays with the runner for the stale-claim sweep.
+    @Test func aCourseSeedFailureFailsThePayload() async throws {
+        try await rfgWithApp { app in
+            let spec = DatasetSpec(
+                file: "cases.csv", sampleSize: 5, source: DatasetSource(slug: "cases", version: 1), scope: .course)
+            let submissionID = try await studentSubmission(
+                app, tag: "cseed", datasets: [spec], dropping: APICoursePersonalizationSeed.schema)
+
+            let response = try await rfgPoll(app, workerID: "cseed-runner", hostname: "cseed-runner.local")
+            #expect(response.status == .internalServerError)
+            try await expectClaimed(app, submissionID: submissionID, by: "cseed-runner")
+        }
+    }
+
+    /// A failed deal number read fails the payload with 500. Grading on
+    /// without it would grade the whole file, not the student's part.
+    @Test func aDealNumberFailureFailsThePayload() async throws {
+        try await rfgWithApp { app in
+            let spec = DatasetSpec(file: "cases.csv", kind: .partition, partCount: 3)
+            let submissionID = try await studentSubmission(
+                app, tag: "deal", datasets: [spec], dropping: APIDatasetDeal.schema)
+
+            let response = try await rfgPoll(app, workerID: "deal-runner", hostname: "deal-runner.local")
+            #expect(response.status == .internalServerError)
+            try await expectClaimed(app, submissionID: submissionID, by: "deal-runner")
+        }
+    }
+
+    /// Saves an assignment with `datasets`, a student and a pending
+    /// submission of theirs, then drops the table `dropping`.
+    private func studentSubmission(
+        _ app: Application, tag: String, datasets: [DatasetSpec], dropping table: String
+    ) async throws -> String {
+        var props = TestProperties(language: nil, datasets: datasets)
+        props.gradingMode = .worker
+        props.testSuites = [TestSuiteEntry(tier: .pub, script: "test.sh")]
+        let scenario = try await TestScenario.make(
+            on: app, code: "PSF_\(tag)", setupID: "psf_\(tag)", manifest: try encodeManifest(props))
+        let studentID = try await scenario.enroll("psf_student_\(tag)", on: app)
+        let submissionID = "psf_\(tag)_sub"
+        try await makeTestSubmission(
+            on: app, id: submissionID, setupID: scenario.setupID, userID: studentID,
+            status: SubmissionStatus.pending.rawValue)
+        try await app.db.schema(table).delete()
+        return submissionID
+    }
+
+    private func expectClaimed(_ app: Application, submissionID: String, by workerID: String) async throws {
+        let row = try #require(try await APISubmission.find(submissionID, on: app.db))
+        #expect(row.status == SubmissionStatus.assigned.rawValue)
+        #expect(row.workerID == workerID)
     }
 }
 
