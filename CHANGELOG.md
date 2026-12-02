@@ -11,6 +11,17 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.39] - 2026-12-02
+
+### Changed
+
+- **Health alert tests.** Tests now pin the pending-queue age, a rule whose query fails, the details of a version-skew page, a nil webhook URL, and the sweep loop that starts at boot.
+
+### Changed
+
+- **Tests: the runner claim route handles a failed read while it builds the job.** `WorkerRoutesTests` now proves that a failed assignment seed read still hands out the job, and that a failed course seed read, a failed deal number read, or a forwarded host that is no URL authority fails the payload with 500 and leaves the claim for the stale-claim sweep.
+
+
 ## [0.6.38] - 2026-12-02
 
 ### Changed
