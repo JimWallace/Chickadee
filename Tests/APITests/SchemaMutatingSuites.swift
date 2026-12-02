@@ -8,7 +8,7 @@ import Testing
 /// Suites that change their database's SHAPE, and therefore must not be given
 /// a recycled schema.
 ///
-/// Four suites, one consequence:
+/// Five suites, one consequence:
 ///
 ///   * `LegacyMigrationNamespaceGuardTests` rewrites the Fluent migration
 ///     log: it renames a history row into a legacy namespace to prove the
@@ -20,13 +20,15 @@ import Testing
 ///     reports the primary run when the variant batch cannot be read.
 ///   * `ResultCollectionBackfillMigrationTests` builds a legacy-shaped schema
 ///     with raw DDL.
+///   * `WorkerJobPayloadStoreFailureTests` drops a per-student seed or deal
+///     table, to prove the job payload handles a failed read of each.
 ///
 /// Each is exactly right against a schema it owns, and each would leave a
 /// pooled schema different from a freshly migrated one — a corruption that
 /// surfaces as unrelated tests failing on a missing table, several files away
 /// from the cause.
 ///
-/// (One of the four is declared and inert.
+/// (One of the five is declared and inert.
 /// `ResultCollectionBackfillMigrationTests` builds a bare application on an
 /// empty private schema (`configureEmptyPostgresTestSchema`) and never calls
 /// `configureTestDatabase`, so it asks the pool for nothing. It is listed
@@ -60,6 +62,7 @@ enum SchemaMutatingSuites {
         "MCPAuditFailClosedTests",
         "ResultCollectionBackfillMigrationTests",
         "GetValidationResultVariantFallbackTests",
+        "WorkerJobPayloadStoreFailureTests",
     ]
 
     /// True when the test currently running belongs to one of those suites.
