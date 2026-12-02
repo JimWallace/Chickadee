@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.37] - 2026-12-02
+
+### Changed
+
+- **Lecture notebook service tests.** New tests pin the language change, the setup copy, the blank-notebook refusal and the cleanup after a failed create.
+
+
 ## [0.6.36] - 2026-12-02
 
 ### Changed
