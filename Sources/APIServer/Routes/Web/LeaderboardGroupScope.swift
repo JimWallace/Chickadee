@@ -14,6 +14,9 @@ struct LeaderboardGroupScope: Sendable {
     /// The group shown; nil for a student in no group, who sees no board.
     let groupID: UUID?
     let groupName: String?
+    /// When the shown group meets, from UW's Schedule of Classes
+    /// (docs/lab-groups.md, "Lab times"), or nil when no time is stored.
+    var groupLabTimes: String?
     /// Every group of the course's set, for the staff picker; empty for a
     /// student, who sees only their own.
     let options: [GroupOption]
@@ -49,6 +52,13 @@ struct LeaderboardGroupScope: Sendable {
                 userID: userID, setupID: setup.id ?? "", assignmentID: assignmentID, setID: setID, on: req.db)
         }
         var isLive = false
+        var labTimes: String?
+        // Only a student's chip on the full page shows the time; the body
+        // poll and staff's picker do not, so neither reads it.
+        if !isStaff, req.query[String.self, at: "fragment"] == nil, let shownID {
+            labTimes = try await LabScheduleService.meetings(ofGroups: [shownID], on: req.db)[shownID]
+                .flatMap(LabMeetingText.summary)
+        }
         if let shownID {
             isLive =
                 try await ActivitySessionStore.session(assignmentID: assignmentID, groupID: shownID, on: req.db)?
@@ -57,6 +67,7 @@ struct LeaderboardGroupScope: Sendable {
         return LeaderboardGroupScope(
             groupID: shownID,
             groupName: groups.first { $0.id == shownID }?.name,
+            groupLabTimes: labTimes,
             options: isStaff
                 ? groups.compactMap { group in group.id.map { GroupOption(id: $0.uuidString, name: group.name) } }
                 : [],

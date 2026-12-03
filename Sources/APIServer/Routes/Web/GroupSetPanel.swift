@@ -27,6 +27,12 @@ struct GroupSetPanel: Sendable {
         var pendingCount = 0
         /// Enrolled members first, then pending students, each by name.
         var roster: [RosterEntry] = []
+        /// When the group meets, from UW's Schedule of Classes: "Fri
+        /// 2:30–4:20 PM". Nil when no fetch matched it (docs/lab-groups.md,
+        /// "Lab times").
+        var labTimes: String?
+        /// The dates of a lab that meets on some weeks only, or nil.
+        var labDates: String?
 
         /// "24 students", or "12 students · 30 pending".
         var countText: String {
@@ -52,4 +58,10 @@ struct GroupSetPanel: Sendable {
     let ungroupedCount: Int
     /// Pending students whom LEARN puts in a group of the set.
     var pendingPlacedCount = 0
+    /// When the lab times were last read, as text and as ISO 8601, or nil
+    /// before they have been.
+    var labTimesFetchedText: String?
+    var labTimesFetchedISO: String?
+    /// Why the last read of the lab times failed, or nil.
+    var labTimesError: String?
 }

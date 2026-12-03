@@ -69,9 +69,19 @@ func syncLearnGroupSet(
     }
     let pending = try await pendingLearnGroups(
         courseID: set.courseID, identityIndex: identityIndex, groupByD2LUserID: groupByD2LUserID, on: db)
-    return try await CourseGroupStore.applySync(
+    let result = try await CourseGroupStore.applySync(
         remote.map { CourseGroupStore.SyncedGroup(externalID: $0.groupID, name: $0.name) },
         members: members, pending: pending, to: set, now: now, on: db)
+    if result.added + result.renamed > 0, let setID = set.id {
+        // A new or renamed lab has no time yet: the next hourly tick of the
+        // lab-time refresh reads the set again (docs/lab-groups.md, "Lab
+        // times"), not a day later.
+        try await APICourseGroupSet.query(on: db)
+            .filter(\.$id == setID)
+            .set(\.$scheduleCheckedAt, to: nil)
+            .update()
+    }
+    return result
 }
 
 /// The LEARN group of each pending student of the course (a pre-enrolment,

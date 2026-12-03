@@ -11,6 +11,7 @@
 //   POST /instructor/groups/membership  → put one student in a group (the Students tab)
 //   POST /instructor/groups/source      → read the groups from LEARN, or stop (slice 6b)
 //   POST /instructor/groups/sync        → read them from LEARN now (slice 6b)
+//   POST /instructor/groups/lab-times   → read the lab times from UW's Schedule of Classes
 //
 // No route takes a path parameter. Each write names its set or group in the
 // form and is authorized against that row's own course, at the instructor
@@ -59,6 +60,7 @@ extension InstructorDashboardRoutes {
         case groupRemoved = "removed"
         case learnSynced = "learn"
         case learnStopped = "manual"
+        case labTimesFetched = "times"
 
         var text: String {
             switch self {
@@ -67,6 +69,7 @@ extension InstructorDashboardRoutes {
             case .groupRemoved: "Group removed, and its students are in no group."
             case .learnSynced: "The groups were read from LEARN."
             case .learnStopped: "These groups are no longer read from LEARN. You can edit them here."
+            case .labTimesFetched: "The lab times were read from UW's Schedule of Classes."
             }
         }
     }
@@ -82,6 +85,7 @@ extension InstructorDashboardRoutes {
         r.get("groups", "learn-source", use: learnSourcePage)
         r.post("groups", "source", use: setGroupSource)
         r.post("groups", "sync", use: syncGroupsFromLearn)
+        r.post("groups", "lab-times", use: fetchLabTimes)
     }
 
     // MARK: - Page
@@ -124,7 +128,8 @@ extension InstructorDashboardRoutes {
             InstructorGroupsPage(
                 page: page, flash: flash, hasActiveCourse: course != nil, courseCode: course?.code ?? "",
                 canEdit: readOnlyNote == nil, readOnlyNote: readOnlyNote, groupSet: panel, learnLinked: learnLinked,
-                learnChoices: learnChoices, showsStudentNumbers: isInstructor)
+                learnChoices: learnChoices, showsStudentNumbers: isInstructor,
+                canFetchLabTimes: course != nil && !isArchived)
         }.encodeResponse(for: req)
     }
 
@@ -151,6 +156,7 @@ extension InstructorDashboardRoutes {
                     GroupSetPanel.RosterEntry(name: row.username, username: row.username, isPending: true))
             }
         }
+        let meetings = try await LabScheduleService.meetings(ofGroups: groups.compactMap(\.id), on: db)
         var memberTotal = 0
         var pendingTotal = 0
         let rows = groups.compactMap { group -> GroupSetPanel.Row? in
@@ -161,14 +167,17 @@ extension InstructorDashboardRoutes {
             pendingTotal += pending
             return GroupSetPanel.Row(
                 id: id.uuidString, name: group.name, memberCount: roster.count - pending, pendingCount: pending,
-                roster: roster)
+                roster: roster, labTimes: meetings[id].flatMap(LabMeetingText.summary),
+                labDates: meetings[id].flatMap(LabMeetingText.dates))
         }
         return GroupSetPanel(
             id: setID.uuidString, name: set.name, isManual: set.acceptsManualEdits, source: set.source,
             lastSyncedText: set.lastSyncedAt.map(waterlooDateTimeText),
             lastSyncedISO: set.lastSyncedAt.map { iso8601String($0) }, groups: rows,
             studentCount: students.count, ungroupedCount: students.count - memberTotal,
-            pendingPlacedCount: pendingTotal)
+            pendingPlacedCount: pendingTotal,
+            labTimesFetchedText: set.scheduleFetchedAt.map(waterlooDateTimeText),
+            labTimesFetchedISO: set.scheduleFetchedAt.map { iso8601String($0) }, labTimesError: set.scheduleError)
     }
 
     /// Each group's enrolled members, read in one query, by group id.

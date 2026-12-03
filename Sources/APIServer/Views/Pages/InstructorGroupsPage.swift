@@ -8,7 +8,9 @@
 // the Sections and each LEARN group category, and a synced set shows where
 // its groups come from, "Stop syncing", "Change source" and "Sync now".
 // Each group's count opens the list of its students, with the pending
-// students whom LEARN puts there ("Pending students").
+// students whom LEARN puts there ("Pending students"). Each lab shows when it
+// meets, read from UW's Schedule of Classes by "Fetch lab times" ("Lab
+// times"); never where.
 
 import Elementary
 
@@ -31,6 +33,8 @@ struct InstructorGroupsPage: HTML {
     /// The lab rosters show each member's student number: an instructor or
     /// an admin. A TA reads the rosters without them.
     var showsStudentNumbers = false
+    /// Course staff of a course that is not archived may read the lab times.
+    var canFetchLabTimes = false
 
     var body: some HTML {
         BaseLayout(title: "Groups", page: page, flash: flash) {
@@ -46,7 +50,8 @@ struct InstructorGroupsPage: HTML {
                 GroupSetSection(
                     csrfToken: page.csrfToken, panel: groupSet, canEdit: canEdit && groupSet.isManual,
                     canChangeSource: canEdit, learnLinked: learnLinked,
-                    readOnlyNote: groupSet.isManual ? readOnlyNote : nil, showsStudentNumbers: showsStudentNumbers)
+                    readOnlyNote: groupSet.isManual ? readOnlyNote : nil, showsStudentNumbers: showsStudentNumbers,
+                    canFetchLabTimes: canFetchLabTimes)
             } else {
                 NoGroupSetSection(
                     csrfToken: page.csrfToken, courseCode: courseCode, canEdit: canEdit, learnLinked: learnLinked,
@@ -78,6 +83,42 @@ private struct LearnSourceNote: HTML {
                 "."
             } else {
                 ", not read yet."
+            }
+        }
+    }
+}
+
+/// Where the lab times come from, when they were last read or why the last
+/// read failed, and "Fetch lab times" for course staff (docs/lab-groups.md,
+/// "Lab times").
+private struct LabTimesNote: HTML {
+    let csrfToken: String
+    let panel: GroupSetPanel
+    let canFetch: Bool
+
+    var body: some HTML {
+        if let error = panel.labTimesError {
+            p(.class("section-note text-error")) { error }
+        }
+        div(.class("toolbar")) {
+            p(.class("section-note")) {
+                if let text = panel.labTimesFetchedText {
+                    "Lab times from UW's Schedule of Classes, last read "
+                    if let iso = panel.labTimesFetchedISO {
+                        span(.class("js-relative-time"), .data("iso", value: iso)) { text }
+                    } else {
+                        text
+                    }
+                    "."
+                } else {
+                    "Lab times have not been read from UW's Schedule of Classes."
+                }
+            }
+            if canFetch {
+                form(.method(.post), .action("/instructor/groups/lab-times"), .class("inline-form")) {
+                    CSRFField(token: csrfToken)
+                    button(.class("btn action-btn"), .type(.submit)) { "Fetch lab times" }
+                }
             }
         }
     }
@@ -131,6 +172,7 @@ private struct GroupSetSection: HTML {
     let learnLinked: Bool
     let readOnlyNote: String?
     let showsStudentNumbers: Bool
+    let canFetchLabTimes: Bool
 
     var body: some HTML {
         section(.class("page-section")) {
@@ -153,6 +195,7 @@ private struct GroupSetSection: HTML {
                 }
             }
             if !panel.isManual { LearnSourceNote(panel: panel) }
+            if !panel.groups.isEmpty { LabTimesNote(csrfToken: csrfToken, panel: panel, canFetch: canFetchLabTimes) }
             if let readOnlyNote { p(.class("section-note")) { readOnlyNote } }
             if canEdit {
                 addPanel
@@ -376,6 +419,7 @@ private struct GroupRowsTable: HTML {
                         }
                         td(.class("item-main")) {
                             div(.class("item-title")) { group.name }
+                            if let labTimes = group.labTimes { div(.class("item-details")) { labTimes } }
                             GroupRosterDisclosure(group: group, showsStudentNumbers: showsStudentNumbers)
                         }
                         td(.class("item-actions-td")) {
@@ -405,6 +449,7 @@ private struct GroupRosterDisclosure: HTML {
                     group.countText
                     span(.class("visually-hidden")) { " in \(group.name)" }
                 }
+                if let labDates = group.labDates { div(.class("card-meta")) { "Meets \(labDates)." } }
                 GroupRosterTable(group: group, showsStudentNumbers: showsStudentNumbers)
             }
         }

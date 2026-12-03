@@ -1719,6 +1719,29 @@ coordination, and each must see every edit.
     version restore, the clone and the draft publish copy a whole manifest
     and run no coherence rule, so an existing pair passes through them.
 
+### Lab meeting times: `course_group_meetings`, `course_groups.class_number`, `course_group_sets.schedule_*`
+
+- **Writer:** `LabScheduleService.store`, after a read of UW's Schedule of
+  Classes (docs/lab-groups.md, "Lab times"). Two triggers: the Groups tab's
+  "Fetch lab times" button (`POST /instructor/groups/lab-times`, TA+) and the
+  hourly sweep, which re-reads a LEARN-synced set when `schedule_checked_at`
+  is older than 23 hours. It replaces every active group's meetings in one
+  transaction, under a row lock on the set.
+- **Also writes:** `LearnGroupSyncService` sets `schedule_checked_at` to nil
+  when a sync adds or renames a group, so the next sweep tick reads the times.
+- **Readers:** the Groups tab (each lab row and its roster) and the student's
+  group chip on the leaderboard. Staff and the board's poll fragment skip the
+  read.
+- **Rules:**
+  - The group's name is the match key ("Lab 101"). Renaming a group drops its
+    times at the next read; a group with no matching section shows none.
+  - A failed read writes only `schedule_error` and `schedule_checked_at`. It
+    never clears stored times.
+  - There is no room column and must never be one: UW removed rooms from
+    public data for campus safety.
+  - The meetings of a soft-removed group stay in the table and nothing reads
+    them.
+
 ### Lab groups and per-group sessions: `runsPerGroup`, `activity_sessions`
 
 - **Writers:**
@@ -2254,7 +2277,10 @@ coordination, and each must see every edit.
   - A new outbound call uses the shared client and gets the timeout. A call
     that needs a shorter limit sets `ClientRequest.timeout` itself.
   - A source that builds its own `HTTPClient` sets its own read timeout and
-    is named in `OutboundHTTPClientSetupTests`.
+    is named in `OutboundHTTPClientSetupTests`. Two do:
+    `SupportFileURLFetcher` and `UWScheduleFetcher`. The second needs its own
+    trust root for the Schedule of Classes host, and it applies the outbound
+    proxy itself.
   - A longer read timeout cannot be set per call. The read timeout equals the
     GitHub tarball download's 60 s budget, so that download cannot hit it
     first.
