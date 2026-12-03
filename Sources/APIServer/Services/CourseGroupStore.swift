@@ -10,7 +10,11 @@
 //     with the unique key (set, user); `setMembership` replaces the row.
 //   * Only a manual set is written by hand (`CourseGroupError.setNotEditable`),
 //     and only a synced set is written by the LEARN sync (`setNotSynced`).
-//   * A removed group keeps its row and loses its members.
+//   * A removed group keeps its row and loses its members, and its pending
+//     placements.
+//   * A pending student (a pre-enrolment) is never a member. The LEARN sync
+//     records their lab as a pending placement (`CourseGroupStore+Pending`),
+//     and their first sign-in turns it into a membership.
 //   * A membership names a person enrolled in the set's course when it is
 //     written. A membership of a person who later leaves the course stays,
 //     and every read that counts members counts enrolled students only.
@@ -230,7 +234,12 @@ enum CourseGroupStore {
         func apply(_ set: APICourseGroupSet) async throws -> APICourseGroupSet {
             set.sourceRaw = source.rawValue
             set.externalID = externalID
-            try await set.save(on: db)
+            try await db.transaction { tx in
+                try await set.save(on: tx)
+                // A pending placement is LEARN's word for the old source; the
+                // next sync of a synced source writes them again.
+                try await APIPendingGroupPlacement.query(on: tx).filter(\.$setID == set.requireID()).delete()
+            }
             return set
         }
         if let existing = try await sets(courseID: courseID, on: db).first { return try await apply(existing) }
@@ -268,6 +277,8 @@ enum CourseGroupStore {
     struct SyncResult: Equatable, Sendable {
         /// Students placed in a group.
         var placed = 0
+        /// Pending students (pre-enrolments) whose LEARN group was recorded.
+        var pendingPlaced = 0
         /// Groups made, and removed groups that LEARN lists again.
         var added = 0
         var renamed = 0
@@ -288,9 +299,13 @@ enum CourseGroupStore {
     /// held a session keeps its row active, so its joins, its rankings and
     /// its students' class-goal bonus still count (`LabGoalGroups` reads
     /// active groups only).
+    ///
+    /// `pending` (pre-enrolment id to the external id of a group) replaces
+    /// every pending placement of the set in the same transaction
+    /// (`replacePendingPlacements`). A pending student is never a member.
     static func applySync(
-        _ remote: [SyncedGroup], members: [UUID: String], to set: APICourseGroupSet, now: Date,
-        on db: any Database
+        _ remote: [SyncedGroup], members: [UUID: String], pending: [UUID: String] = [:],
+        to set: APICourseGroupSet, now: Date, on db: any Database
     ) async throws -> SyncResult {
         guard set.source == .learnGroups || set.source == .learnSections else {
             throw CourseGroupError.setNotSynced
@@ -377,6 +392,8 @@ enum CourseGroupStore {
             }
             let assignments = members.compactMapValues { groupIDByExternalID[$0] }
             try await replaceMemberships(in: set, assignments: assignments, on: tx)
+            result.pendingPlaced = try await replacePendingPlacements(
+                inSet: setID, placements: pending.compactMapValues { groupIDByExternalID[$0] }, on: tx)
             set.lastSyncedAt = now
             try await set.save(on: tx)
             result.placed = assignments.count
@@ -420,6 +437,7 @@ enum CourseGroupStore {
     private static func markRemoved(_ group: APICourseGroup, now: Date, on db: any Database) async throws {
         let groupID = try group.requireID()
         try await APICourseGroupMembership.query(on: db).filter(\.$groupID == groupID).delete()
+        try await APIPendingGroupPlacement.query(on: db).filter(\.$groupID == groupID).delete()
         try await APIActivitySession.query(on: db)
             .filter(\.$groupID == groupID)
             .filter(\.$closedAt == nil)

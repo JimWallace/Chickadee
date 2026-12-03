@@ -124,11 +124,12 @@ extension InstructorDashboardRoutes {
             InstructorGroupsPage(
                 page: page, flash: flash, hasActiveCourse: course != nil, courseCode: course?.code ?? "",
                 canEdit: readOnlyNote == nil, readOnlyNote: readOnlyNote, groupSet: panel, learnLinked: learnLinked,
-                learnChoices: learnChoices)
+                learnChoices: learnChoices, showsStudentNumbers: isInstructor)
         }.encodeResponse(for: req)
     }
 
-    /// The set's groups, each with its enrolled students counted.
+    /// The set's groups, each with its enrolled students counted and listed,
+    /// and its pending students (docs/lab-groups.md, "Pending students").
     static func groupSetPanel(
         for set: APICourseGroupSet, courseID: UUID, on db: any Database
     ) async throws -> GroupSetPanel {
@@ -136,18 +137,62 @@ extension InstructorDashboardRoutes {
         let groups = try await CourseGroupStore.groups(inSet: setID, on: db)
         let students = try await CourseRoster.studentIDs(in: courseID, on: db)
         let groupByUser = try await CourseGroupStore.groupIDsByUser(inSet: setID, on: db)
-        var counts: [UUID: Int] = [:]
-        for student in students {
-            if let groupID = groupByUser[student] { counts[groupID, default: 0] += 1 }
+        let pendingByPre = try await CourseGroupStore.pendingGroupIDsByPreEnrollment(inSet: setID, on: db)
+        var rosters = try await memberRosters(
+            groupByUser: groupByUser.filter { students.contains($0.key) }, on: db)
+        if !pendingByPre.isEmpty {
+            let preEnrollments = try await APIPreEnrollment.query(on: db)
+                .filter(\.$id ~~ Array(pendingByPre.keys))
+                .filter(\.$course.$id == courseID)
+                .all()
+            for row in preEnrollments {
+                guard let id = row.id, let groupID = pendingByPre[id] else { continue }
+                rosters[groupID, default: []].append(
+                    GroupSetPanel.RosterEntry(name: row.username, username: row.username, isPending: true))
+            }
         }
-        let rows = groups.compactMap { group in
-            group.id.map { GroupSetPanel.Row(id: $0.uuidString, name: group.name, memberCount: counts[$0] ?? 0) }
+        var memberTotal = 0
+        var pendingTotal = 0
+        let rows = groups.compactMap { group -> GroupSetPanel.Row? in
+            guard let id = group.id else { return nil }
+            let roster = (rosters[id] ?? []).sorted(by: rosterOrder)
+            let pending = roster.count(where: \.isPending)
+            memberTotal += roster.count - pending
+            pendingTotal += pending
+            return GroupSetPanel.Row(
+                id: id.uuidString, name: group.name, memberCount: roster.count - pending, pendingCount: pending,
+                roster: roster)
         }
         return GroupSetPanel(
             id: setID.uuidString, name: set.name, isManual: set.acceptsManualEdits, source: set.source,
             lastSyncedText: set.lastSyncedAt.map(waterlooDateTimeText),
             lastSyncedISO: set.lastSyncedAt.map { iso8601String($0) }, groups: rows,
-            studentCount: students.count, ungroupedCount: students.count - counts.values.reduce(0, +))
+            studentCount: students.count, ungroupedCount: students.count - memberTotal,
+            pendingPlacedCount: pendingTotal)
+    }
+
+    /// Each group's enrolled members, read in one query, by group id.
+    private static func memberRosters(
+        groupByUser: [UUID: UUID], on db: any Database
+    ) async throws -> [UUID: [GroupSetPanel.RosterEntry]] {
+        guard !groupByUser.isEmpty else { return [:] }
+        let users = try await APIUser.query(on: db).filter(\.$id ~~ Array(groupByUser.keys)).all()
+        var rosters: [UUID: [GroupSetPanel.RosterEntry]] = [:]
+        for user in users {
+            guard let id = user.id, let groupID = groupByUser[id] else { continue }
+            let number = user.studentID?.trimmingCharacters(in: .whitespacesAndNewlines)
+            rosters[groupID, default: []].append(
+                GroupSetPanel.RosterEntry(
+                    name: user.displayName ?? user.username, username: user.username,
+                    studentNumber: number?.isEmpty == false ? number : nil))
+        }
+        return rosters
+    }
+
+    /// Enrolled members before pending students, each by name.
+    private static func rosterOrder(_ lhs: GroupSetPanel.RosterEntry, _ rhs: GroupSetPanel.RosterEntry) -> Bool {
+        if lhs.isPending != rhs.isPending { return !lhs.isPending }
+        return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
     }
 
     // MARK: - Writes
@@ -264,6 +309,14 @@ extension InstructorDashboardRoutes {
         let groupByUser = try await CourseGroupStore.groupIDsByUser(inSet: setID, on: db)
         let options = groups.compactMap { group in group.id.map { GroupOption(id: $0.uuidString, name: group.name) } }
         let nameByID = Dictionary(groups.compactMap { group in group.id.map { ($0, group.name) } }) { first, _ in first
+        }
+        // A pending row's group is the LEARN lab the sync recorded; the view
+        // marks it pending, and it has no select (docs/lab-groups.md,
+        // "Pending students").
+        let pendingByPre = try await CourseGroupStore.pendingGroupIDsByPreEnrollment(inSet: setID, on: db)
+        for index in rows.indices where rows[index].isPending {
+            guard let preID = UUID(uuidString: rows[index].id), let groupID = pendingByPre[preID] else { continue }
+            rows[index].groupName = nameByID[groupID]
         }
         for index in rows.indices where !rows[index].isPending && rows[index].role == CourseRole.student.rawValue {
             guard let userID = UUID(uuidString: rows[index].id) else { continue }

@@ -557,6 +557,11 @@ private func registerLateSchemaMigrations(on app: Application) {
     // backing test setup. Adds a nullable column with a foreign key to
     // `test_setups`; both tables are created far above.
     app.migrations.add(AddContentItemLectureSetup())
+    // The LEARN lab of each student who has not signed in yet
+    // (docs/lab-groups.md, "Pending students"). New table with foreign keys
+    // to `pre_enrollments`, `course_group_sets` and `course_groups`, all
+    // created far above.
+    app.migrations.add(CreatePendingGroupPlacements())
 }
 
 /// The data migrations, registered after every schema migration (#1805).

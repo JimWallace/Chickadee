@@ -42,6 +42,7 @@ slice N". This table gives the section that describes each slice now.
 | 5c | Lab goals for the corpus | Lab goals: the corpus |
 | 6a | The LEARN Sections sync | The LEARN sync |
 | 6b | The source picker on the Groups tab | The source picker |
+| 6c | Pending students' LEARN labs, the lab rosters | Pending students |
 
 ## The problem
 
@@ -325,7 +326,12 @@ each slice to its section.
   `GroupSourceRoutesTests` are their authorization check.
 - The Students tab has a sortable Group column when the course has a set: a
   select per student for an instructor, the group's name for a TA. The Filter
-  box matches it.
+  box matches it. A pending row shows its LEARN lab, muted ("Pending
+  students").
+- Each group's count on the Groups tab opens its roster: enrolled members by
+  name and username (and student number, for an instructor; a TA does not see
+  it), then pending students, marked. A manual set lists members only. Staff
+  read it; it is part of the tab, so it takes no route of its own.
 - Each change is audited as `enrollment.groups_changed` and shows on the
   course's Activity tab.
 - A student's personal data export lists their group in each set.
@@ -843,6 +849,41 @@ The maintainer chose best effort on 2026-10-18.
   - The migration makes a set with no groups until the first sync, and a
     course that has a set already gets no synced set. Both need a course that
     had the old category field set, which no form set.
+
+### Pending students
+
+A student imported from the LEARN classlist ("Import students from LEARN")
+or a CSV is a pre-enrolment (`APIPreEnrollment`) until their first sign-in.
+They have no account, so they cannot be a member, and before term the Groups
+tab showed labs that were almost empty.
+
+- **The table.** `pending_group_placements` (`APIPendingGroupPlacement`,
+  `CreatePendingGroupPlacements`): pre-enrolment, set, group. Unique on (set,
+  pre-enrolment), so one lab per pending student per set. Every key cascades:
+  a sign-in or a removed pre-enrolment, a deleted set and a deleted group
+  leave no row. A group that the sync removes (`markRemoved`) drops its rows
+  too, and a change of source (`setSource`) drops the set's rows; the next
+  sync writes them again.
+- **The sync writes them.** `syncLearnGroupSet` matches each pre-enrolment of
+  the course to the classlist by username, read as a LEARN cell is
+  (`learnUsername(fromCell:)`) and normalised as every classlist match is
+  (`BrightSpaceIdentityIndex`). A pre-enrolment holds no student number, so
+  the username is the only key. `applySync` replaces the set's placements in
+  the same transaction as the memberships (`replacePendingPlacements`),
+  leaving out a pre-enrolment that a sign-in deleted while LEARN was read
+  and locking the rest (`FOR KEY SHARE`) until it commits.
+  Nothing writes a pending student into `course_group_memberships`.
+- **The first sign-in places them.** `resolvePendingPreEnrollments`, and the
+  Students tab's Register button, call `CourseGroupStore.placeClaimedStudent`
+  after the enrolment and before the pre-enrolment is deleted: the student
+  joins the stored lab, in a set that LEARN still syncs and a group that is
+  not removed, unless they are already in a group of that set. The claim-time
+  sync (`startLearnGroupSyncAfterClaim`) and the sweep then correct any drift
+  from LEARN.
+- **The tabs show them.** The Groups tab counts each lab as "12 students · 30
+  pending" and its roster lists pending students after members, marked
+  Pending. The Students tab's Group column shows a pending row's lab muted,
+  beside the row's Pending badge, with no select.
 
 ### The source picker
 

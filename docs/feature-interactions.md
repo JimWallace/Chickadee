@@ -1742,7 +1742,19 @@ coordination, and each must see every edit.
     nothing. It re-reads the set in its transaction and refuses
     (`setNotSynced`) a set whose source or category changed during the LEARN
     reads. Nothing serialises two syncs of one set: the second can fail on a
-    unique key, roll back and be logged.
+    unique key, roll back and be logged. In the same transaction it replaces
+    the set's `pending_group_placements`: the LEARN lab of each pending
+    pre-enrolment, never a membership (`docs/lab-groups.md`, "Pending
+    students"). A removed group, a change of source, a sign-in and a removed
+    pre-enrolment drop those rows.
+  - `CourseGroupStore.placeClaimedStudent`, from `resolvePendingPreEnrollments`
+    (sign-in) and the Students tab's Register, writes one membership per
+    pending placement of the claimed pre-enrolment, in a synced set where the
+    student is in no group yet.
+  - Readers of `pending_group_placements`: the Groups tab (counts and lab
+    rosters) and the Students tab's Group column, for pending rows only. No
+    count of members, no ranking, lab goal or session reads them: a pending
+    student is never a member.
   - `ActivitySessionStore.open` and `close`, from the present page's Start
     and End (`WebRoutes+Sessions.swift`).
   - `ActivitySessionStore.join` (`/join`) writes attendance, and places a

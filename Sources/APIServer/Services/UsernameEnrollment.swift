@@ -241,6 +241,19 @@ func resolvePendingPreEnrollments(
                     continue
                 }
             }
+            // The LEARN lab the sync recorded while the student was pending
+            // (docs/lab-groups.md, "Pending students"). Best-effort: the
+            // claim-time sync and the sweep place them anyway.
+            if let preEnrollmentID = row.id {
+                do {
+                    try await CourseGroupStore.placeClaimedStudent(
+                        userID: userID, preEnrollmentID: preEnrollmentID, on: db)
+                } catch {
+                    logger.warning(
+                        "Pre-enrollment resolve: pending lab placement failed in course \(courseID): \(error)",
+                        metadata: ["username": .string(username)])
+                }
+            }
             do {
                 try await row.delete(on: db)
             } catch {
