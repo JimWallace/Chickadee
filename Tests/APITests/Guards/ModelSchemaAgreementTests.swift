@@ -67,7 +67,7 @@ struct ModelSchemaAgreementTests {
         APIGroupActivityChampion.self, APIGroupClassItemCoverage.self, APIGroupCompositeSlot.self,
         APIGroupCompositeSpare.self, APIGroupLeaderboardEntry.self, APILTIDeepLinkRequest.self,
         APILTIGradeSync.self, APILTIIdentity.self, APILTILoginState.self, APILTIPlatform.self,
-        APILeaderboardEntry.self, APIMatchResult.self, APIPreEnrollment.self,
+        APILeaderboardEntry.self, APIMatchResult.self, APIPendingGroupPlacement.self, APIPreEnrollment.self,
         APIReflectionFeedback.self, APIRequestMetric.self, APIResult.self, APIResultCollection.self,
         APISecretRevealUnlock.self, APISlipDaySpend.self, APISubmission.self,
         APISubmissionDiagnostics.self, APITestSetup.self, APITournamentMatch.self,

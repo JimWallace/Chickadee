@@ -7,6 +7,8 @@
 // can read its groups from LEARN instead (slice 6b): the source picker offers
 // the Sections and each LEARN group category, and a synced set shows where
 // its groups come from, "Stop syncing", "Change source" and "Sync now".
+// Each group's count opens the list of its students, with the pending
+// students whom LEARN puts there ("Pending students").
 
 import Elementary
 
@@ -26,6 +28,9 @@ struct InstructorGroupsPage: HTML {
     /// The LEARN sources to choose from, read when the instructor pressed
     /// "Read from LEARN"; nil otherwise.
     var learnChoices: LearnSourceChoices?
+    /// The lab rosters show each member's student number: an instructor or
+    /// an admin. A TA reads the rosters without them.
+    var showsStudentNumbers = false
 
     var body: some HTML {
         BaseLayout(title: "Groups", page: page, flash: flash) {
@@ -41,7 +46,7 @@ struct InstructorGroupsPage: HTML {
                 GroupSetSection(
                     csrfToken: page.csrfToken, panel: groupSet, canEdit: canEdit && groupSet.isManual,
                     canChangeSource: canEdit, learnLinked: learnLinked,
-                    readOnlyNote: groupSet.isManual ? readOnlyNote : nil)
+                    readOnlyNote: groupSet.isManual ? readOnlyNote : nil, showsStudentNumbers: showsStudentNumbers)
             } else {
                 NoGroupSetSection(
                     csrfToken: page.csrfToken, courseCode: courseCode, canEdit: canEdit, learnLinked: learnLinked,
@@ -125,6 +130,7 @@ private struct GroupSetSection: HTML {
     let canChangeSource: Bool
     let learnLinked: Bool
     let readOnlyNote: String?
+    let showsStudentNumbers: Bool
 
     var body: some HTML {
         section(.class("page-section")) {
@@ -133,6 +139,7 @@ private struct GroupSetSection: HTML {
                     "\(panel.name) "
                     span(.class("text-muted")) {
                         "\(panel.studentCount) \(panel.studentCount == 1 ? "student" : "students") · \(panel.ungroupedCount) in no group"
+                        if panel.pendingPlacedCount > 0 { " · \(panel.pendingPlacedCount) pending" }
                     }
                 }
                 if canEdit {
@@ -155,7 +162,9 @@ private struct GroupSetSection: HTML {
                 p(.class("empty")) { "No groups yet." }
                 if canEdit { p(.class("section-note")) { "Add a group, or import a CSV file." } }
             } else {
-                GroupRowsTable(csrfToken: csrfToken, groups: panel.groups, canEdit: canEdit)
+                GroupRowsTable(
+                    csrfToken: csrfToken, groups: panel.groups, canEdit: canEdit,
+                    showsStudentNumbers: showsStudentNumbers)
             }
             if canEdit {
                 p(.class("section-note")) {
@@ -348,6 +357,7 @@ private struct GroupRowsTable: HTML {
     let csrfToken: String
     let groups: [GroupSetPanel.Row]
     let canEdit: Bool
+    let showsStudentNumbers: Bool
 
     var body: some HTML {
         table(.class("results-table section-items section-items--manage")) {
@@ -366,10 +376,74 @@ private struct GroupRowsTable: HTML {
                         }
                         td(.class("item-main")) {
                             div(.class("item-title")) { group.name }
-                            div(.class("item-details")) { group.countText }
+                            GroupRosterDisclosure(group: group, showsStudentNumbers: showsStudentNumbers)
                         }
                         td(.class("item-actions-td")) {
                             if canEdit { GroupRemoveMenu(csrfToken: csrfToken, group: group) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A group's count, which opens the list of its students: enrolled members,
+/// then pending students, marked as such (docs/lab-groups.md, "Pending
+/// students"). Closed by default: staff open one lab at a time.
+private struct GroupRosterDisclosure: HTML {
+    let group: GroupSetPanel.Row
+    let showsStudentNumbers: Bool
+
+    var body: some HTML {
+        if group.memberCount + group.pendingCount == 0 {
+            div(.class("item-details")) { group.countText }
+        } else {
+            details {
+                summary(.class("disclosure-summary")) {
+                    span(.class("accordion-caret"), .ariaHidden) { Icon("i-chevron-right") }
+                    group.countText
+                    span(.class("visually-hidden")) { " in \(group.name)" }
+                }
+                GroupRosterTable(group: group, showsStudentNumbers: showsStudentNumbers)
+            }
+        }
+    }
+}
+
+/// The students of one group, as the Students tab names them, with the
+/// student number for an instructor.
+private struct GroupRosterTable: HTML {
+    let group: GroupSetPanel.Row
+    let showsStudentNumbers: Bool
+
+    var body: some HTML {
+        table(.class("results-table")) {
+            caption(.class("visually-hidden")) { "Students in \(group.name)" }
+            thead {
+                tr {
+                    th(.custom(name: "scope", value: "col")) { "Name" }
+                    th(.custom(name: "scope", value: "col")) { "Username" }
+                    if showsStudentNumbers {
+                        th(.custom(name: "scope", value: "col"), .class("col-hide-phone")) { "Student number" }
+                    }
+                }
+            }
+            tbody {
+                for entry in group.roster {
+                    tr {
+                        td {
+                            if entry.isPending {
+                                em(.class("text-muted")) { entry.name }
+                                " "
+                                span(.class("tier tier-preview")) { "Pending" }
+                            } else {
+                                entry.name
+                            }
+                        }
+                        td { code { entry.username } }
+                        if showsStudentNumbers {
+                            td(.class("col-hide-phone")) { entry.studentNumber ?? "—" }
                         }
                     }
                 }

@@ -1,16 +1,38 @@
 // APIServer/Routes/Web/GroupSetPanel.swift
 //
-// The Groups tab's view of one group set (docs/lab-groups.md, slice 1).
+// The Groups tab's view of one group set (docs/lab-groups.md, slice 1), with
+// each group's roster and its pending students ("Pending students").
 
 struct GroupSetPanel: Sendable {
+    /// One person on a group's roster: an enrolled member, or a pending
+    /// student whose LEARN group the sync recorded.
+    struct RosterEntry: Sendable {
+        /// The name the Students tab shows: the display name, or the username
+        /// for a pending student.
+        let name: String
+        let username: String
+        /// The student number, when the account has one. Nil for a pending
+        /// student, whose pre-enrolment holds only a username.
+        var studentNumber: String?
+        /// True for a pre-enrolment that has not signed in yet.
+        var isPending = false
+    }
+
     /// One group with its number of enrolled students.
     struct Row: Sendable {
         let id: String
         let name: String
         let memberCount: Int
+        /// Pending students whom LEARN puts in this group.
+        var pendingCount = 0
+        /// Enrolled members first, then pending students, each by name.
+        var roster: [RosterEntry] = []
 
-        /// "1 student" or "24 students".
-        var countText: String { memberCount == 1 ? "1 student" : "\(memberCount) students" }
+        /// "24 students", or "12 students · 30 pending".
+        var countText: String {
+            let members = memberCount == 1 ? "1 student" : "\(memberCount) students"
+            return pendingCount > 0 ? "\(members) · \(pendingCount) pending" : members
+        }
     }
 
     let id: String
@@ -28,4 +50,6 @@ struct GroupSetPanel: Sendable {
     /// Enrolled students, and those of them in no group of the set.
     let studentCount: Int
     let ungroupedCount: Int
+    /// Pending students whom LEARN puts in a group of the set.
+    var pendingPlacedCount = 0
 }

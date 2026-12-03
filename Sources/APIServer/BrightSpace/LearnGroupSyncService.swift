@@ -5,7 +5,10 @@
 // of the course offering, the source the UW labs come from; a `learnGroups`
 // set reads the D2L group category its external ID names. The classlist maps
 // each member's D2L user ID to a student of the course, and
-// `CourseGroupStore.applySync` writes the groups and the memberships.
+// `CourseGroupStore.applySync` writes the groups and the memberships. It also
+// maps each pending student (a pre-enrolment) by username and records their
+// LEARN group as a pending placement, never as a membership
+// (docs/lab-groups.md, "Pending students").
 //
 // The sweep only reads a course that is not archived and is bound to a LEARN
 // org unit. Nothing here touches grades or roster readiness.
@@ -64,9 +67,35 @@ func syncLearnGroupSet(
         else { continue }
         members[userID] = groupID
     }
+    let pending = try await pendingLearnGroups(
+        courseID: set.courseID, identityIndex: identityIndex, groupByD2LUserID: groupByD2LUserID, on: db)
     return try await CourseGroupStore.applySync(
         remote.map { CourseGroupStore.SyncedGroup(externalID: $0.groupID, name: $0.name) },
-        members: members, to: set, now: now, on: db)
+        members: members, pending: pending, to: set, now: now, on: db)
+}
+
+/// The LEARN group of each pending student of the course (a pre-enrolment,
+/// who has not signed in), by pre-enrolment id: the external id of their
+/// group. A pre-enrolment holds only a username, so it matches the classlist
+/// by username, read as a LEARN export cell is (`learnUsername(fromCell:)`)
+/// and normalised as every classlist match is (`BrightSpaceIdentityIndex`).
+/// A pending student is never a member (docs/lab-groups.md, "Pending
+/// students").
+func pendingLearnGroups(
+    courseID: UUID, identityIndex: BrightSpaceIdentityIndex, groupByD2LUserID: [String: String],
+    on db: any Database
+) async throws -> [UUID: String] {
+    let preEnrollments = try await APIPreEnrollment.query(on: db).filter(\.$course.$id == courseID).all()
+    var pending: [UUID: String] = [:]
+    for row in preEnrollments {
+        guard let id = row.id,
+            let username = learnUsername(fromCell: row.username.trimmingCharacters(in: .whitespacesAndNewlines)),
+            let d2lUserID = identityIndex.d2lUserID(username: username, studentID: nil),
+            let groupID = groupByD2LUserID[d2lUserID]
+        else { continue }
+        pending[id] = groupID
+    }
+    return pending
 }
 
 // MARK: - Sweep (all courses)
