@@ -153,6 +153,9 @@ async function main() {
     await waitFor("the edit is seen", async () => (await pills())[0] === "Not submitted yet");
     await submit();
     await toast.waitFor({ state: "visible", timeout: GRADE_MS });
+    // The toast shows first and gets its text one frame later
+    // (notebook-graded.js, show), so wait for the caption, not only the box.
+    await waitFor("toast 1 text", async () => ((await toastSays()).caption || "") !== "");
     const first = await toastSays();
     console.log(`toast 1: ${JSON.stringify(first)}`);
     if (first.caption !== "Attempt 1 graded" || first.grade !== "100%" || first.summary !== "1 of 1 check passed.") {
