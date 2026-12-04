@@ -31,20 +31,6 @@
       "subdir": "emscripten-wasm32"
     },
     {
-      "name": "plotly",
-      "version": "7.1.0",
-      "build": "pyhd8ed1ab_0",
-      "filename_stem": "plotly-7.1.0-pyhd8ed1ab_0",
-      "filename": "plotly-7.1.0-pyhd8ed1ab_0.tar.gz",
-      "channel": "https://repo.prefix.dev/conda-forge",
-      "depends": [
-        "narwhals >=1.15.1",
-        "packaging",
-        "python >=3.11"
-      ],
-      "subdir": "noarch"
-    },
-    {
       "name": "nlohmann_json-abi",
       "version": "3.12.0",
       "build": "h0f90c79_2",
@@ -69,26 +55,13 @@
     },
     {
       "name": "packaging",
-      "version": "26.3",
+      "version": "26.4",
       "build": "pyhc364b38_0",
-      "filename_stem": "packaging-26.3-pyhc364b38_0",
-      "filename": "packaging-26.3-pyhc364b38_0.tar.gz",
+      "filename_stem": "packaging-26.4-pyhc364b38_0",
+      "filename": "packaging-26.4-pyhc364b38_0.tar.gz",
       "channel": "https://repo.prefix.dev/conda-forge",
       "depends": [
-        "python >=3.9",
-        "python"
-      ],
-      "subdir": "noarch"
-    },
-    {
-      "name": "narwhals",
-      "version": "2.29.0",
-      "build": "pyh5ded981_0",
-      "filename_stem": "narwhals-2.29.0-pyh5ded981_0",
-      "filename": "narwhals-2.29.0-pyh5ded981_0.tar.gz",
-      "channel": "https://repo.prefix.dev/conda-forge",
-      "depends": [
-        "python >=3.11",
+        "python >=3.10",
         "python"
       ],
       "subdir": "noarch"
@@ -104,6 +77,20 @@
       "subdir": "noarch"
     },
     {
+      "name": "plotly",
+      "version": "7.2.0",
+      "build": "pyhd8ed1ab_0",
+      "filename_stem": "plotly-7.2.0-pyhd8ed1ab_0",
+      "filename": "plotly-7.2.0-pyhd8ed1ab_0.tar.gz",
+      "channel": "https://repo.prefix.dev/conda-forge",
+      "depends": [
+        "narwhals >=1.15.1",
+        "packaging",
+        "python >=3.11"
+      ],
+      "subdir": "noarch"
+    },
+    {
       "name": "emscripten-abi",
       "version": "4.0.9",
       "build": "h267e887_9",
@@ -111,6 +98,19 @@
       "filename": "emscripten-abi-4.0.9-h267e887_9.tar.gz",
       "channel": "https://repo.prefix.dev/emscripten-forge-4x",
       "depends": [],
+      "subdir": "noarch"
+    },
+    {
+      "name": "narwhals",
+      "version": "2.30.0",
+      "build": "pyh5ded981_0",
+      "filename_stem": "narwhals-2.30.0-pyh5ded981_0",
+      "filename": "narwhals-2.30.0-pyh5ded981_0.tar.gz",
+      "channel": "https://repo.prefix.dev/conda-forge",
+      "depends": [
+        "python >=3.11",
+        "python"
+      ],
       "subdir": "noarch"
     },
     {
