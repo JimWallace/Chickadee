@@ -38,6 +38,22 @@ final class APICourseGroupSet: Model, Content, @unchecked Sendable {
     @OptionalField(key: "last_synced_at")
     var lastSyncedAt: Date?
 
+    /// When the lab times were last read from UW's Schedule of Classes. Nil
+    /// before the first fetch that succeeded (docs/lab-groups.md, "Lab
+    /// times").
+    @OptionalField(key: "schedule_fetched_at")
+    var scheduleFetchedAt: Date?
+
+    /// When a fetch of the lab times was last tried, whether or not it
+    /// succeeded. The daily refresh waits a day from here.
+    @OptionalField(key: "schedule_checked_at")
+    var scheduleCheckedAt: Date?
+
+    /// Why the last fetch failed, for the Groups tab; nil after a fetch that
+    /// succeeded. A failure keeps the stored times.
+    @OptionalField(key: "schedule_error")
+    var scheduleError: String?
+
     init() {}
 
     init(id: UUID? = nil, courseID: UUID, name: String, source: CourseGroupSource, externalID: String? = nil) {

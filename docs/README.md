@@ -89,7 +89,7 @@ not exist.
 - [class-activities.md](class-activities.md) — shipped: leaderboards, bots, round robins, hills and brackets (#1508)
 - [class-composite.md](class-composite.md) — shipped: each student renders one slot of a shared image, composed live on the projector
 - [bug-hunt-code-map.md](bug-hunt-code-map.md) — shipped: a bug hunt's reference code on the projector, lit part by part as the class covers it
-- [lab-groups.md](lab-groups.md) — shipped: lab groups and in-lab sessions: a session per (activity, group), a join code for the room, every class activity run once per group
+- [lab-groups.md](lab-groups.md) — shipped: lab groups and in-lab sessions: a session per (activity, group), a join code for the room, every class activity run once per group, each lab's meeting times from UW's Schedule of Classes
 
 ## Achievements and avatars
 

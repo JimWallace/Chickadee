@@ -58,6 +58,8 @@ import VaporTesting
         "POST /instructor/datasets/delete": .ta,
         "POST /instructor/datasets/dictionary": .ta,
         "POST /instructor/datasets/metadata": .ta,
+        // Reads public lab times; it changes no membership (docs/lab-groups.md).
+        "POST /instructor/groups/lab-times": .ta,
         "POST /instructor/datasets/publish": .ta,
         "POST /instructor/datasets/versions": .ta,
         "POST /instructor/mcp/attestation": .ta,

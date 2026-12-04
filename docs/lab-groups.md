@@ -43,6 +43,7 @@ slice N". This table gives the section that describes each slice now.
 | 6a | The LEARN Sections sync | The LEARN sync |
 | 6b | The source picker on the Groups tab | The source picker |
 | 6c | Pending students' LEARN labs, the lab rosters | Pending students |
+| 6d | Lab meeting times from UW's Schedule of Classes | Lab times |
 
 ## The problem
 
@@ -943,6 +944,111 @@ choice offered the Sections only; UW's labs turned out to be a group category
   - When a manual set becomes a LEARN set, a manual group whose name no LEARN
     group has, and that held a session, stays with no members.
 
+### Lab times
+
+Each lab shows when it meets, read from UW's public Schedule of Classes. It
+never shows where. UW removed rooms from public data on purpose, for campus
+safety, so Chickadee reads no room, stores no room and has no field for one,
+not even a manual one. The UW Open Data API was not used: its key
+registration failed (HTTP 500), and it drops rooms too.
+
+- **The page.** `GET https://classes.uwaterloo.ca/cgi-bin/cgiwrap/infocour/salook.pl?level=under&sess=1271&subject=HLTH&cournum=230`
+  needs no key and returns an HTML table (`UWScheduleQuery`). The subject
+  and catalog number come from the course code (HLTH230 is HLTH and 230). The
+  term code is Quest's: 1, the year counted from 1900, and the start month,
+  from the course's term (Winter 2027 is 1271). A course with no term, or a
+  code that is not a subject and a number, gets a clear error and no fetch.
+  The undergraduate listing is read first and the graduate one when the first
+  lists no such course.
+- **The parser.** `UWScheduleParser` reads the section table under the course
+  whose subject and catalog match exactly (a query for 221 also lists 221L).
+  It finds the Class, Comp Sec and Time Days/Date columns by their headings
+  and counts each cell's COLSPAN, so a continuation row (an extra meeting or
+  date) and a "Reserve:" row that carries a meeting line up with their
+  section. A blank cell, TBA, "Closed Section" or "Cancelled Section" is no
+  meeting. Times carry no AM or PM: an hour before 8 is afternoon, and an end
+  before its start is twelve hours later (UW classes run from about 08:30 to
+  22:00). An evening class that starts at 8 or later would read as morning;
+  none was seen. The day letters are M, T, W, Th, F, S and U.
+  `UWScheduleParserTests` runs it against saved real pages in
+  `Tests/Fixtures/uw-schedule/`.
+- **A changed page fails loudly.** No heading, no course table, a missing
+  column or a time cell in an unknown form is an error
+  (`UWScheduleError.isPageChange`), logged as an error. It never reads as
+  "no labs".
+- **The match.** A group named as its section ("Lab 103", or Quest's full
+  `1271-HLTH.230.103.1.LAB`) is that section (`UWSectionKey`); a full name of
+  another course (a cross-listed HLTH 630) is not. The group stores the class
+  number (`course_groups.class_number`) and one `course_group_meetings` row
+  per meeting: day letters, start and end in minutes after midnight, and the
+  first and last date of a meeting listed by date, as ISO text so no time
+  zone moves it. A group that matches no section stores no time and shows
+  none.
+- **One transaction.** `LabScheduleService.store` holds the set's row (`FOR
+  UPDATE`), replaces the meetings of every active group of the set, and sets
+  `schedule_fetched_at`, `schedule_checked_at` and clears `schedule_error`. A
+  fetch or parse that fails writes only `schedule_checked_at` and
+  `schedule_error`, so the stored times stay and the tab shows why.
+- **The triggers.** "Fetch lab times" on the Groups tab (`POST
+  /instructor/groups/lab-times`, course staff from TA up, a course that is not
+  archived) reads at once. `labScheduleRefreshMonitor` ticks every hour and
+  reads each LEARN-synced set again when its last try is a day old, in a
+  course that is not archived and records a term. A manual set is read only
+  by the button. A LEARN sync that adds or renames a group clears
+  `schedule_checked_at`, so the next hourly tick reads the times for it.
+- **Where it shows.** Each lab row on the Groups tab, under its name ("Fri
+  2:30–4:20 PM", or "Mon 2:30–5:20 PM, 6 dates"); the lab roster lists the
+  dates of a lab that meets on some weeks only; and the student's lab chip on
+  a per-group board. The tab says when the times were last read, or, in one
+  sentence (`UWScheduleError.summary`), why the last read failed; the log
+  carries the detail. Staff and the board's poll fragment skip the read.
+- **TLS.** The host sends an incomplete chain: its leaf is issued by
+  "GlobalSign GCC R46 OV TLS CA 2025", but it sends another intermediate, so
+  curl and NIOSSL fail with "unable to get local issuer certificate" (Safari
+  fetches the missing one from the leaf's AIA address). Verification stays
+  on. `UWScheduleFetcher` adds the one bundled intermediate
+  (`UWScheduleTrustAnchor`) to the system trust roots for its own client,
+  which reaches only this host and follows no redirect. It goes through the
+  deployment's outbound proxy when one is set, and sets its own timeouts
+  (`OutboundHTTPClientSetupTests` names it). It runs on NIOPosix,
+  so NIOSSL verifies on macOS and Linux alike; the chain must still end in
+  GlobalSign Root R46 from the system store.
+- **Refreshing the intermediate.** When fetches fail with a certificate error,
+  or before 2029-06-23 when the bundled one expires, read the leaf's issuer
+  address, download it and convert it to PEM. Run these one at a time. The
+  first prints the "CA Issuers" address; use it in the second if it is not
+  the one shown. The third prints the details for the header, and the fourth
+  writes the PEM:
+
+  ```bash
+  openssl s_client -connect classes.uwaterloo.ca:443 -servername classes.uwaterloo.ca < /dev/null 2>/dev/null | openssl x509 -noout -ext authorityInfoAccess
+  ```
+
+  ```bash
+  curl -sS -o issuer.crt http://secure.globalsign.com/cacert/gsgccr46ovtlsca2025.crt
+  ```
+
+  ```bash
+  openssl x509 -inform DER -in issuer.crt -noout -subject -issuer -enddate -fingerprint -sha256
+  ```
+
+  ```bash
+  openssl x509 -inform DER -in issuer.crt -out issuer.pem
+  ```
+
+  Paste `issuer.pem` into `UWScheduleTrustAnchor.pem` and update the subject,
+  issuer, expiry and fingerprint in its header. `UWScheduleParserTests`
+  checks that it loads. Then check a fetch with the system roots plus the new
+  certificate:
+
+  ```bash
+  cat /etc/ssl/cert.pem issuer.pem > bundle.pem
+  ```
+
+  ```bash
+  curl -sS -o /dev/null -w "%{http_code}\n" --cacert bundle.pem https://classes.uwaterloo.ca/
+  ```
+
 ## Deferred: what the same model can carry later
 
 These are not needed for a session in a room. They are listed so the model is
@@ -968,6 +1074,8 @@ not redesigned when one of them is wanted.
   <https://community.d2l.com/brightspace/kb/articles/23660-lti-advantage-v1-3>
 - D2L, creating and updating sections through the API:
   <https://community.d2l.com/brightspace/kb/articles/1171-creating-updating-sections>
+- University of Waterloo, Schedule of Classes (the page "Lab times" reads):
+  <https://classes.uwaterloo.ca/under.html>
 - D2L Valence, groups reference:
   <https://docs.valence.desire2learn.com/res/groups.html>
 - Minnesota State, what the Groups tool export contains:

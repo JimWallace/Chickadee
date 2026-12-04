@@ -27,6 +27,12 @@ enum QuestGroupName {
         "WRK": "Workshop",
     ]
 
+    /// "LAB" for "Lab" or "lab": the component a short name's word stands
+    /// for, or nil for a word that `componentWords` does not list.
+    static func componentCode(forWord word: String) -> String? {
+        componentWords.first { $0.value.caseInsensitiveCompare(word) == .orderedSame }?.key
+    }
+
     /// "Lab 101" for `1271-HLTH.230.101.1.LAB`, or nil for a name that is
     /// not a Quest class-section name (a three-digit section) with a known
     /// component. The sync decides whether to use it (`CourseGroupStore`),
