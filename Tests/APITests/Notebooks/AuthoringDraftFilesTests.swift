@@ -136,4 +136,25 @@ import Testing
             try Set(backups().map { try read(root + "/files/users/u/setup_a/" + $0) })
                 == [notebook("edit one"), notebook("edit two")])
     }
+
+    /// The exact backup names, and the newest backup that the page links. A
+    /// mutation run (2026-12-05) found five survivors here: the counter's
+    /// ternary and its test flipped (so the first name carried " 1" or a
+    /// UUID), the age check flipped (so a backup newer than `since` was not
+    /// found), and the newest-first comparison flipped (so the oldest backup
+    /// was linked). The test above compares only the contents of the backups.
+    @Test func backupsTakeTheMinuteAndACounterAndTheNewestIsLinked() throws {
+        try write(notebook("edit"), draftPath)
+        let first = try #require(try AuthoringDraftFiles.backUp(draftPath: draftPath, now: now))
+        let second = try #require(try AuthoringDraftFiles.backUp(draftPath: draftPath, now: now))
+        #expect(first == "assignment (unsaved draft 2026-11-06 1620).ipynb")
+        #expect(second == "assignment (unsaved draft 2026-11-06 1620 2).ipynb")
+
+        let folder = root + "/files/users/u/setup_a/"
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-60)], ofItemAtPath: folder + second)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: folder + first)
+        #expect(AuthoringDraftFiles.newestBackup(draftPath: draftPath, since: now.addingTimeInterval(-3600)) == first)
+        #expect(AuthoringDraftFiles.newestBackup(draftPath: draftPath, since: now.addingTimeInterval(1)) == nil)
+    }
 }

@@ -18,7 +18,8 @@ import Testing
 
 @testable import APIServer
 
-@Suite struct SupportFileDatasetRowTests {
+/// A time limit, because the row-builder tests zip a setup and read it back.
+@Suite(.timeLimit(.minutes(2))) struct SupportFileDatasetRowTests {
 
     /// A setup bundling one marked dataset (`cases.csv`, 25 rows), one plain
     /// support file, and one graded script.
@@ -136,6 +137,52 @@ import Testing
             name: "cases.csv", url: "#", isTest: false, tier: "support", order: 1,
             dependsOn: [], points: 1, displayName: nil,
             isDataset: true, datasetSampleSize: 25, datasetTransforms: transforms)
+    }
+
+    /// The draft rows leave out both notebooks, mark only manifest scripts as
+    /// tests, and sort by order and then by name. A support file takes its
+    /// zip position as its order, so `data.csv` ties with `a_test.py` at 2. A
+    /// mutation run (2026-12-05) found four survivors here, one for each of
+    /// these rules: no test had two notebooks, a support file beside a test,
+    /// or two rows with the same order.
+    @Test func draftRowsHideTheNotebooksAndSortByOrderThenName() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("draft-row-order-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let zipPath = root.appendingPathComponent("setup.zip").path
+        try await writeZipFixture(
+            at: zipPath,
+            entries: [
+                ("assignment.ipynb", "{}"), ("solution.ipynb", "{}"), ("a_test.py", "pass"),
+                ("data.csv", "id\n1\n"), ("z_test.py", "pass"),
+            ])
+        let setup = APITestSetup(
+            id: "setup_order",
+            manifest: """
+                {
+                  "schemaVersion": 1,
+                  "gradingMode": "worker",
+                  "requiredFiles": [],
+                  "testSuites": [{"tier":"public","script":"z_test.py"}, {"tier":"public","script":"a_test.py"}],
+                  "timeLimitSeconds": 10,
+                  "makefile": null
+                }
+                """,
+            zipPath: zipPath,
+            courseID: UUID())
+
+        let rows = await editableSuiteRowsForSetup(setup)
+        #expect(rows.map(\.name) == ["z_test.py", "a_test.py", "data.csv"])
+        #expect(rows.map(\.isTest) == [true, true, false])
+        #expect(rows.map(\.order) == [1, 2, 2])
+    }
+
+    /// With no display name, the name field shows the filename without its
+    /// extension. A mutation run (2026-12-05) swapped the ternary that falls
+    /// back to the whole name, so the field showed `cases.csv`.
+    @Test func aRowWithNoDisplayNameShowsTheFilenameStem() {
+        #expect(row([]).displayNameOrStem == "cases")
     }
 
     @Test func aSingleMissingValuesStepIsEditableAndRendersItsFields() throws {

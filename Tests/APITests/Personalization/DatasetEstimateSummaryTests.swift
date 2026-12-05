@@ -13,7 +13,9 @@ import Testing
 @testable import APIServer
 @testable import Core
 
-@Suite struct DatasetEstimateSummaryTests {
+/// A time limit, because `datasetDiagnosticsReports` reads a zip through an
+/// `unzip` subprocess.
+@Suite(.timeLimit(.minutes(2))) struct DatasetEstimateSummaryTests {
 
     /// 200 unique rows: `id` 0–199, `ward` A×120 / B×60 / C×15 / D×5 (a
     /// deliberately rare stratum), `score` a spread of integers — the same
@@ -161,6 +163,51 @@ import Testing
         #expect(
             summary.similarityDisplay == "similarity 20%",
             "overlap is closed form and stays reported")
+    }
+
+    /// The drift chip names the column whose typical distance is the largest.
+    /// A mutation run (2026-12-05) flipped the comparison in `max(by:)`, so the
+    /// chip named the closest column, and no test named the column.
+    @Test func theDriftChipNamesTheColumnWithTheLargestTypicalDistance() throws {
+        let spec = DatasetSpec(file: "cases.csv", sampleSize: 40)
+        let columns = DatasetDiagnostics.divergence(spec: spec, sourceCSV: pool)
+        let worst = try #require(columns.max(by: { $0.median < $1.median }))
+        let closest = try #require(columns.min(by: { $0.median < $1.median }))
+        try #require(closest.median < worst.median)
+        let summary = try #require(
+            datasetEstimateSummary(for: spec, sourceCSV: pool, divergenceMeasurable: true))
+        #expect(summary.driftTitle.hasPrefix("Worst column \"\(hoverName(worst.column))\""))
+    }
+
+    /// The panel reads each file from the setup zip. A mutation run
+    /// (2026-12-05) removed the append of each report, and flipped the size
+    /// check so that a small file read as too large to measure. No test read
+    /// a zip.
+    @Test func aZippedSampleGetsOneMeasuredReport() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("dataset-reports-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let zipPath = root.appendingPathComponent("setup.zip").path
+        try await writeZipFixture(at: zipPath, entries: [("cases.csv", pool)])
+
+        let reports = await datasetDiagnosticsReports(
+            zipPath: zipPath, datasets: [DatasetSpec(file: "cases.csv", sampleSize: 40)])
+        #expect(reports.map(\.file) == ["cases.csv"])
+        #expect(reports.first?.driftDisplay.hasPrefix("drift —") == false)
+    }
+
+    /// The panel's delivery note is for a sampled file only: a partition has
+    /// none. A mutation run (2026-12-05) flipped `kind == .partition` to `!=`,
+    /// which swapped the two, and no test built the panel response.
+    @Test func theResponseCarriesADeliveryNoteForASampleAndNoneForAPartition() {
+        let response = DatasetsResponse(
+            datasets: [
+                DatasetSpec(file: "parts.csv", kind: .partition, partCount: 4),
+                DatasetSpec(file: "cases.csv", sampleSize: 40),
+            ],
+            diagnostics: [])
+        #expect(response.deliveryNotes == ["cases.csv": "One copy per student."])
     }
 
     @Test func aHeaderOnlyPoolHasNoChips() {
