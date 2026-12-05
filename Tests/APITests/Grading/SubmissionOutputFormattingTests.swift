@@ -138,6 +138,14 @@ import Testing
         #expect(formattedPassingDetailedOutput(primary: "  just text ") == "just text")
     }
 
+    /// A section that another section follows ends at that section. A mutation
+    /// run (2026-12-05) swapped the ternary on that return, so a non-empty
+    /// section before another read as nil. The other passing case puts
+    /// `stdout` last, where a second return reads it, so it did not fail.
+    @Test func aSectionFollowedByAnotherIsRead() {
+        #expect(formattedPassingDetailedOutput(primary: "stdout:\nout\n\nstderr:\nwarn") == "out")
+    }
+
     // MARK: - inferredRawSubmissionExtension
 
     @Test func theUploadFilenameExtensionWinsAndIsLowercased() {

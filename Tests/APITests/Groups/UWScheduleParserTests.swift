@@ -231,6 +231,18 @@ import Testing
         #expect(LabMeetingText.dates([friday]) == nil)
     }
 
+    /// Rows join one pattern only when the days, the start and the end all
+    /// match. A mutation run (2026-12-05) changed either `&&` to `||`, which
+    /// joined a row that shares only the days, or only the end, with the row
+    /// before it, and no test had two weekly rows.
+    @Test func rowsThatDifferInTimeOrDaysAreSeparatePatterns() {
+        let afternoon = UWClassMeeting(days: [.monday], startMinute: 870, endMinute: 980)
+        let morning = UWClassMeeting(days: [.monday], startMinute: 630, endMinute: 740)
+        #expect(LabMeetingText.summary([afternoon, morning]) == "Mon 2:30–4:20 PM; Mon 10:30 AM–12:20 PM")
+        let wednesday = UWClassMeeting(days: [.wednesday], startMinute: 750, endMinute: 980)
+        #expect(LabMeetingText.summary([afternoon, wednesday]) == "Mon 2:30–4:20 PM; Wed 12:30–4:20 PM")
+    }
+
     @Test func datedMeetingsCountTheirDates() {
         let dated = ["2027-01-11", "2027-01-25", "2027-02-08"].map {
             UWClassMeeting(days: [.monday], startMinute: 870, endMinute: 1040, firstDate: $0, lastDate: $0)
