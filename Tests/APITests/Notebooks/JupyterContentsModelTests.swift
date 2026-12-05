@@ -57,6 +57,14 @@ import Testing
         #expect(cells.first?["source"] as? [String] == ["x = 1\n"])
     }
 
+    /// The first-byte shortcut lets both `{` and `[` through. A mutation run
+    /// (2026-12-05) flipped `!= "["` to `==`, which rejected every JSON array,
+    /// and no test passed one.
+    @Test func aJSONArrayIsJSONContent() throws {
+        let content = try #require(JupyterContentsModel.jsonContent(Data(" [1, 2]".utf8)))
+        #expect(try object(model(content))["content"] as? [Int] == [1, 2])
+    }
+
     @Test(arguments: ["plain text", "42", #""a string""#, "{ broken", ""])
     func onlyAJSONObjectOrArrayIsJSONContent(_ text: String) {
         #expect(JupyterContentsModel.jsonContent(Data(text.utf8)) == nil)
