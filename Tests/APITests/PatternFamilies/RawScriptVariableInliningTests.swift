@@ -27,7 +27,9 @@ import Testing
 
 @testable import APIServer
 
-@Suite struct RawScriptVariableInliningTests {
+/// A time limit, because the overlay test reads a zip through an `unzip`
+/// subprocess.
+@Suite(.timeLimit(.minutes(2))) struct RawScriptVariableInliningTests {
 
     private static let manifest = TestProperties(
         requiredFiles: [], testSuites: [], timeLimitSeconds: 10,
@@ -116,6 +118,31 @@ import Testing
         #expect(script.contains("18.5"), "\(language.displayName) got no inlined value")
         #expect(script.contains("threshold"))
         #expect(script.contains("body"), "the instructor's own content must survive")
+    }
+
+    /// A script saved with no new content keeps its zip copy, and the overlay
+    /// writes it again only when the inputs change it. A mutation run
+    /// (2026-12-05) flipped `updated != existing` to `==`, so a script whose
+    /// inputs changed was not rewritten and one whose inputs had not changed
+    /// was. No test ran the overlay on a zip.
+    @Test func theOverlayRewritesAZippedScriptOnlyWhenItsInputsChangeIt() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("raw-script-overlay-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let zipPath = root.appendingPathComponent("setup.zip").path
+        let inlined = TestScriptVariablePrepender.prependToRawScript(
+            "body\n", variables: Self.manifest.globalVariables, language: .python)
+        try await writeZipFixture(at: zipPath, entries: [("fresh.py", "body\n"), ("current.py", inlined)])
+        let items = ["fresh.py", "current.py"].map { name in
+            AuthoredSuiteItem.script(
+                AuthoredRawScript(script: name, tier: .pub, points: 1, displayName: nil, dependsOn: []))
+        }
+
+        let writes = await rawScriptOverlayWrites(
+            items: items, generatedFilenames: [], zipPath: zipPath,
+            globalVariables: Self.manifest.globalVariables, sectionVarsByID: [:])
+        #expect(writes == ["fresh.py": inlined])
     }
 
     /// C++ is the one language that declines, and not as a limitation: its

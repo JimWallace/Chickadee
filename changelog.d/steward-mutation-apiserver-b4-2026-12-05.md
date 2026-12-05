@@ -1,0 +1,3 @@
+### Changed
+
+- **New tests for six more APIServer helpers.** A mutation run on more APIServer helpers found 20 survivors, and new tests now kill 18 of them. The tests check the names of unsaved-draft backups and which backup the page links, a pending deploy-mode request, the draft suite rows (both notebooks hidden, tests marked, rows sorted by order and then name), the dataset delivery notes, the drift chip's worst column, the diagnostics read from a setup zip, and the raw-script overlay on a zipped script. The other two survivors sit behind a database write, which these tests do not reach. No product code changed.
