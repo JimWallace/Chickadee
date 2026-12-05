@@ -132,6 +132,26 @@ import Vapor
         try validate("switch_", .octave)
     }
 
+    /// A C++ name starts with a letter or an underscore. Every character of
+    /// `2fast` is an ASCII letter or digit, so only the first-character rule
+    /// refuses it, and `_private` passes only through the underscore arm of
+    /// that rule. A mutation run (2026-12-05) found both mutants of that rule
+    /// alive: `isASCII && isLetter` to `||` accepted `2fast`, and `== "_"` to
+    /// `!=` accepted `2fast` and refused `_private`.
+    @Test func aCppTargetStartsWithALetterOrAnUnderscore() throws {
+        #expect(throws: (any Error).self) { try validate("2fast", .cpp) }
+        try validate("_private", .cpp)
+    }
+
+    /// Racket reads these four as numbers, not names, and Swift's `Double`
+    /// does not parse them, so the validator's explicit list is their only
+    /// refusal. A mutation run (2026-12-05) changed each `||` of that list to
+    /// `&&` in turn, which let a pair of them through, and no test noticed.
+    @Test(arguments: ["+inf.0", "-inf.0", "+nan.0", "-nan.0"])
+    func racketRefusesTheSpecialFloatLiterals(name: String) {
+        #expect(throws: (any Error).self) { try validate(name, .racket) }
+    }
+
     /// Every language must answer, so a language added later cannot quietly
     /// inherit Python's rule by omission — the failure mode this whole suite
     /// exists to prevent.
