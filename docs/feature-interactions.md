@@ -1227,6 +1227,9 @@ coordination, and each must see every edit.
   - Publishing a dataset controls only the Data page and the links to it. A
     download for an assignment follows the gate of that assignment
     (`isAssignmentEffectivelyOpen` or `studentMayViewClosedAssignment`).
+  - The only link to the Data page is on the upload page (`SubmitPage`, set
+    in `WebRoutes+Submission.swift`). The dashboard has none, so a change to
+    that link decides whether students can reach the page at all.
   - A web Datasets tab write records a `dataset.*` audit row with `courseID`,
     so it shows in the course activity view (`CourseTimelineService`). That
     view reads the target from the `assignment`, `title` or
