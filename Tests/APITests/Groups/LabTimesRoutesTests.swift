@@ -241,6 +241,37 @@ import VaporTesting
         }
     }
 
+    @Test func aCourseCodeWithNoCatalogNumberIsRefusedBeforeAnyFetch() async throws {
+        try await withApp(app) { _ in
+            let course = APICourse(
+                code: "LEARN-SANDBOX", name: "Sandbox", term: AcademicTerm(year: 2027, season: .winter))
+            let asked = FetchLog()
+            let fetch: LabScheduleService.PageFetch = { url in
+                asked.urls.withLock { $0.append(url) }
+                return ""
+            }
+            await #expect(throws: UWScheduleError.unreadableCourseCode("LEARN-SANDBOX")) {
+                _ = try await LabScheduleService.read(course: course, fetch: fetch)
+            }
+            #expect(asked.urls.withLock { $0 }.isEmpty, "nothing is fetched")
+        }
+    }
+
+    /// An error that is not a `UWScheduleError`, as a transport throws.
+    private enum StubTransportError: Error {
+        case offline
+    }
+
+    @Test func aFetchErrorOfAnotherTypeIsReportedAsAFailedFetch() async throws {
+        try await withApp(app) { _ in
+            let course = APICourse(code: "HLTH230", name: "Health", term: AcademicTerm(year: 2027, season: .winter))
+            let fetch: LabScheduleService.PageFetch = { _ in throw StubTransportError.offline }
+            await #expect(throws: UWScheduleError.fetchFailed(String(describing: StubTransportError.offline))) {
+                _ = try await LabScheduleService.read(course: course, fetch: fetch)
+            }
+        }
+    }
+
     @Test func aStudentAndAnArchivedCourseAreRefused() async throws {
         try await withApp(app) { app in
             let course = try await course()
