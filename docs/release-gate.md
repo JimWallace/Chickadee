@@ -187,8 +187,8 @@ Host commands through `command.json` keep working, and keep `rollback` and
 **How it reaches production.** The daemon brings its own scripts to the commit
 of each release it deploys and restarts on them. So the gate ships as an
 ordinary patch: the old daemon deploys it as usual, then restarts as the new
-one, in `gated-minors`. It must land before the 0.6.0 cut, so that 0.6.0 is the
-first minor the gate holds.
+one, in `gated-minors`. It landed before the 0.6.0 cut, so 0.6.0 was the first
+minor the gate held.
 
 ## Pre-release channel
 
