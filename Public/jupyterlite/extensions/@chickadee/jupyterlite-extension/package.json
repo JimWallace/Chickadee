@@ -39,7 +39,7 @@
     "extension": true,
     "outputDir": "chickadee_jupyterlite_extension/labextension",
     "_build": {
-      "load": "static/remoteEntry.ab4730ff2bc3893bc5ec.js",
+      "load": "static/remoteEntry.3b18ca0db6db286f132e.js",
       "extension": "./extension",
       "style": "./style"
     }
