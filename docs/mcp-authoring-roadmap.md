@@ -20,8 +20,8 @@ added in the `mcp-course-scoping-and-hardening` work, PR #704).
 The original vertical slice (two tools, proving the auth/transport/dispatch
 pipeline) has grown into the full feature. The live tool catalog
 (`MCPToolCatalog.live` in
-`Sources/APIServer/MCP/Transport/MCPServerRegistration.swift`) ships
-73 tools after `begin_upload`, all `content:read` / `content:write` scoped and
+`Sources/APIServer/MCP/Transport/MCPServerRegistration.swift`) holds
+the tools, all `content:read` / `content:write` scoped and
 course-scoped. `MCPToolCatalog.live` is the source of truth for the count —
 prefer it over any prose figure, which can drift.
 
