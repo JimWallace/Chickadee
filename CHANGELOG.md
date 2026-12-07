@@ -11,6 +11,85 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.49] - 2026-12-07
+
+### Removed
+
+- **The "Course data" link on the course dashboard.** Notebook students already have each dataset in the editor, so the link was noise. The Data page stays at its URL, and the upload page still links to it.
+
+### Changed
+
+- **New tests for the Schedule of Classes refusals and the student board choice.** The coverage report showed four refusals in `UWScheduleParser` that no test reached: a table with no Class column, a class row before its headings, a class row with no component and section, and a second time line that is not a valid date range. New tests check each one. A test also checks that a stored date that is not an ISO date shows as stored. A last test checks that, on a per-group leaderboard, a student with no session attendance sees the group they ranked in before their own group. No product code changed.
+
+### Changed
+
+- **New tests for two error paths of the lab-times read.** The coverage report showed two branches of `LabScheduleService.read` that no test reached. One test checks that a course code with no catalog number (for example "LEARN-SANDBOX") is refused before any page is fetched. The other checks that a fetch error of another type is reported as a failed fetch. No product code changed.
+
+### Changed
+
+- **Docs drift from the 2026-12 docs audit.** The manifest v2 note now says that it is implemented, the MCP roadmap no longer gives a tool count that drifts, and the release-gate note says in the past tense that the gate shipped before 0.6.0.
+
+### Changed
+
+- **New tests for three identifier and file rules.** A mutation run on more APIServer helpers found six survivors, and new tests now kill all six. The tests check that a C++ name starts with a letter or an underscore, that Racket refuses `+inf.0`, `-inf.0`, `+nan.0` and `-nan.0` as names, and that a dataset write to an empty path makes a real file. No product code changed.
+
+### Changed
+
+- **New tests for six APIServer helpers.** A mutation run on more APIServer helpers found 24 survivors, and new tests now kill all of them. The tests check the Java identifier rule and the generated Java class name at each end of each character range, the runner-requirement fields of the assignment form, JSON arrays as Jupyter JSON content, lab meeting rows that differ in time or days, and an output section that another section follows. No product code changed.
+
+### Changed
+
+- **New tests for six more APIServer helpers.** A mutation run on more APIServer helpers found 20 survivors, and new tests now kill 18 of them. The tests check the names of unsaved-draft backups and which backup the page links, a pending deploy-mode request, the draft suite rows (both notebooks hidden, tests marked, rows sorted by order and then name), the dataset delivery notes, the drift chip's worst column, the diagnostics read from a setup zip, and the raw-script overlay on a zipped script. The other two survivors sit behind a database write, which these tests do not reach. No product code changed.
+
+### Changed
+
+- **New tests for four more APIServer helpers.** A mutation run, this time with a database, on seven more APIServer helpers found 15 survivors. New tests kill 13 of them, and one existing test kills one more. The tests check the fallback search for a validation solution, the two fields that each mean an assignment has a solution, the public ID format, a second assignment that gets its own ID and slug, the natural order of the runner table, the order of suite entries with and without a config, and an unknown shebang. The last survivor needs a random public ID to collide, which no test can cause. No product code changed.
+
+### Changed
+
+- **New tests for four more APIServer helpers.** A mutation run on eight more APIServer helpers found four survivors. New tests kill all four. The tests check that only a staff extension with no slip-day spend ends the claim window, the "failed tiles" label on the class-composite edit page, the fix text for a whole-file sample, and the dataset parts that a sweep keeps. No product code changed.
+
+### Changed
+
+- **Mutation run on 18 more APIServer service files (batch 7).** Two new tests kill the three real survivors: the singular and plural word (two mutants) in the `courseKeyShadowed` alert summary, and the size cap below which the activity-event throttle evicts no entry. No product code changes.
+
+### Changed
+
+- **A new test for the wardrobe grant cache.** A mutation run on eleven more APIServer helpers found one survivor. A new test kills it: below its capacity, the cache of complete wardrobe grants keeps every entry. No product code changed.
+
+### Fixed
+
+- **A test now pins the retention period of a superseded dataset part.** A mutation run found that no test failed when the dataset part sweep removed a superseded fingerprint directory before its 24-hour retention ended. `DatasetPartStoreTests` now sweeps one minute before retention ends and checks that the directory and its mark are still there.
+
+### Changed
+
+- **The mutation triage procedure reads single-shard re-runs.** A `mutation-weekly.yml` run dispatched with `only_shard` files no issue, so its survivors had no reader. Step 1 of `Tools/maintenance/mutation-survivors.md` now tells the steward to download the report of each such run after the sweep and triage its survivors.
+
+### Changed
+
+- **A test for the end of script output capture, from the shard 9 re-run of the 2026-12-01 mutation sweep.** The sweep found that `ScriptCapture` could signal completion at the first stream's EOF in place of the last, and no test failed; the later stream's output would then be cut short. `ScriptCaptureStreamTests` now runs a script whose background child writes to stderr two seconds after stdout closes and the main process exits, and checks that the line arrives. No product code changes.
+
+### Fixed
+
+- **A timed-out mutant no longer leaves test processes running.** SwiftPM starts `swift-test` and `swiftpm-testing-helper` each in a new process group, so the mutation wrapper's group signal reached only the `swift` driver. `Tools/mutation/run-in-group.py` now records every descendant of the command by process tree and stops those too. Concurrent `scripts/mutation-run.sh` runs also no longer share one warning-probe directory.
+
+### Fixed
+
+- **A mutation run no longer removes a `guard let`.** The patched Muter removed a whole `guard let` statement as a side effect. The next use of the bound name then did not compile, and the run could not mutate the file at all. `Tools/mutation/0003-keep-named-bindings.patch` now keeps a `guard` statement that has an optional binding or a pattern in its conditions, as it already kept a named `let`.
+
+### Security
+
+- **minimatch 11.0.10 in the frontend lint tooling.** The root lockfile moves minimatch from 11.0.9 to 11.0.10, inside the existing override range, to close a low-severity advisory on the shared matcher cache. It is a dev dependency of ESLint only; nothing that the server serves changes.
+
+### Changed
+
+- **The dead-code scan skips accepted results.** `.periphery.yml` reads a checked-in baseline of the results that the weekly review keeps on purpose (Fluent properties, `CodingKeys`, required parameters). The weekly report now shows only new results. Each scan also writes a fresh `baseline.json` in its artifact.
+
+### Changed
+
+- **The student dashboard statement budget is 19.** #3370 removed the Course data link and the query behind it, so the page sends one statement less. The budget now catches a return of that statement.
+
+
 ## [0.6.48] - 2026-12-04
 
 ### Added
