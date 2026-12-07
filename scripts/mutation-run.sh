@@ -43,7 +43,10 @@ set -euo pipefail
 # the name then fails to compile, and schemata put every mutant in one binary,
 # so shard 10 of the 2026-11-10 sweep produced no outcomes at all (#2970).
 # Tools/mutation/0003-keep-named-bindings.patch skips a declaration that names a
-# binding. `let _ = f()` stays a mutant, because removing it still compiles.
+# binding, and a `guard` with an optional-binding or pattern condition, which
+# binds names for the rest of its scope in the same way (`guard let since = ...`
+# in DatasetPartStore.swift, 2026-12-06). `let _ = f()` stays a mutant, because
+# removing it still compiles.
 #
 # Every `Tools/mutation/*.patch` is applied, in name order. Adding one means
 # re-verifying with the probe, exactly as for a new MUTER_REF.

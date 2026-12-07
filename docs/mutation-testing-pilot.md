@@ -63,8 +63,9 @@ finish, and every mutant in its shard times out. See "Why the guards read the
 environment once" below.
 
 A third patch, `0003-keep-named-bindings.patch`, stops RemoveSideEffects from
-deleting a declaration whose name a later line uses. That mutant never compiles,
-and it cost a whole shard (see the operational notes below).
+deleting a declaration whose name a later line uses, or a `guard` that binds
+one. That mutant never compiles, and it cost a whole shard (see the operational
+notes below).
 `scripts/mutation-run.sh` applies every `Tools/mutation/*.patch` in name order.
 
 ## What was run
@@ -306,7 +307,11 @@ occur.** It is a list of questions, and some of the answers are "correctly, no".
     `Tools/mutation/0003-keep-named-bindings.patch` skips a declaration that
     names a binding. Such a mutant can never compile, so the patch loses no
     real mutant. `let _ = f()` stays a mutant, because its removal still
-    compiles.
+    compiles. The same patch also skips a `guard` whose conditions hold an
+    optional binding or a pattern: on 2026-12-06 the operator removed
+    `guard let since = ... else { _ = fm.createFile(...) }` in
+    `DatasetPartStore.swift`, and the next line did not compile. An `if let`
+    binds only inside its own body, so its removal still compiles.
 
   The shard's job log has the compiler error; the report says only
   `error: Build failed`. Shard membership moves with line counts, so the shard

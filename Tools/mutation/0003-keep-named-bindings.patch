@@ -1,7 +1,7 @@
 diff --git a/Sources/muterCore/MutationOperators/RemoveSideEffectsOperator.swift b/Sources/muterCore/MutationOperators/RemoveSideEffectsOperator.swift
 --- a/Sources/muterCore/MutationOperators/RemoveSideEffectsOperator.swift
 +++ b/Sources/muterCore/MutationOperators/RemoveSideEffectsOperator.swift
-@@ -112,6 +112,20 @@
+@@ -112,6 +112,20 @@ enum RemoveSideEffectsOperator {
          }
  
          private func statementContainsMutableToken(_ statement: CodeBlockItemListSyntax.Element) -> Bool {
@@ -22,11 +22,28 @@ diff --git a/Sources/muterCore/MutationOperators/RemoveSideEffectsOperator.swift
              let doesntContainVariableAssignment = doesntContainVariableAssignment(statement.allChildren)
              let containsDiscardedResult = statement.description.contains("_ = ")
  
-@@ -129,6 +143,16 @@
+@@ -129,6 +143,33 @@ enum RemoveSideEffectsOperator {
                  && (containsDiscardedResult || containsFunctionCall)
          }
  
 +        private func declaresNamedBinding(_ statement: CodeBlockItemListSyntax.Element) -> Bool {
++            // A `guard let` or `guard case let` binds its names for the rest
++            // of the enclosing scope, exactly as a `let` does, so removing it
++            // breaks every later use. (An `if let` binding is scoped to its
++            // own body, so removing the whole `if` still compiles.) Any
++            // optional-binding or pattern condition keeps the guard: some of
++            // those bind nothing, but telling them apart is not worth a rule.
++            if let guardStatement = statement.item.as(GuardStmtSyntax.self) {
++                return guardStatement.conditions.contains { element in
++                    switch element.condition {
++                    case .optionalBinding, .matchingPattern:
++                        return true
++                    default:
++                        return false
++                    }
++                }
++            }
++
 +            guard let declaration = statement.item.as(VariableDeclSyntax.self) else {
 +                return false
 +            }
