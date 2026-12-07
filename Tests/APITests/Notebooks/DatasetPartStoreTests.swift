@@ -112,6 +112,26 @@ import Testing
         #expect(fm.fileExists(atPath: current))
     }
 
+    @Test("A superseded fingerprint stays while its mark is within retention")
+    func sweepKeepsFingerprintsMarkedWithinRetention() throws {
+        let fm = FileManager.default
+        let old = try ensure(spec(2))
+        _ = try ensure(spec(3))
+        // The publish of spec(3) marked spec(2) superseded just now.
+        #expect(fm.fileExists(atPath: old + DatasetPartStore.supersededMarkerName))
+        let keeping: Set<String> = [
+            try #require(DatasetPartStore.fingerprint(spec: spec(3), sourcePath: source))
+        ]
+
+        // A student still linked to the old part is relinked on their next
+        // visit; until retention ends, the part they link to must still be there.
+        let almostDue = Date().addingTimeInterval(DatasetPartStore.staleRetention - 60)
+        DatasetPartStore.sweep(setupDirectory: partsRoot + "setup/", keeping: keeping, now: almostDue)
+
+        #expect(fm.fileExists(atPath: old + DatasetPartStore.partFileName(0)))
+        #expect(fm.fileExists(atPath: old + DatasetPartStore.supersededMarkerName))
+    }
+
     @Test("A fingerprint that is current again loses its mark")
     func currentAgainClearsTheMark() throws {
         let fm = FileManager.default
