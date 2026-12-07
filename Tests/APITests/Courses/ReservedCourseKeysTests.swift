@@ -219,4 +219,14 @@ import VaporTesting
         #expect(result.details["courses"] == "data-F26, lab")
         #expect(!decideCourseKeyShadowed(courses: [courses[1]], reserved: reserved).isFiring)
     }
+
+    @Test func theSummaryUsesTheSingularForOneCourseAndThePluralForMore() {
+        let reserved = ReservedCourseKeys(segments: ["data", "lab"])
+        let lab = APICourse(code: "lab", name: "A")
+        let data = APICourse(code: "data", name: "C")
+        let one = decideCourseKeyShadowed(courses: [lab], reserved: reserved)
+        #expect(one.summary.hasPrefix("Vanity links do not reach course lab: "))
+        let two = decideCourseKeyShadowed(courses: [lab, data], reserved: reserved)
+        #expect(two.summary.hasPrefix("Vanity links do not reach courses data, lab: "))
+    }
 }

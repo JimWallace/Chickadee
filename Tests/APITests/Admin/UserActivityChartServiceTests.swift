@@ -181,4 +181,18 @@ import VaporTesting
         // A different user is independent even within the same instant.
         #expect(await throttle.shouldRecord(userID: UUID(), now: now) == true)
     }
+
+    /// The eviction runs only above 2048 users. Below that cap no entry is
+    /// dropped, so a user stays throttled even when the clock steps back by
+    /// more than two windows between two calls.
+    @Test func belowTheCapNoEntryIsEvicted() async {
+        let throttle = UserActivityEventThrottle(window: 300)
+        let user = UUID()
+        let t0 = Date()
+        #expect(await throttle.shouldRecord(userID: user, now: t0) == true)
+        // Another user, more than two windows later: the cutoff would drop `user`.
+        #expect(await throttle.shouldRecord(userID: UUID(), now: t0.addingTimeInterval(1000)) == true)
+        // The clock steps back into `user`'s window: the entry is still there.
+        #expect(await throttle.shouldRecord(userID: user, now: t0.addingTimeInterval(60)) == false)
+    }
 }
