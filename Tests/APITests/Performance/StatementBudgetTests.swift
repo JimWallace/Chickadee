@@ -55,7 +55,7 @@ struct StatementBudgetTests {
     /// count). When a count must go up, raise it with the reason in the pull
     /// request.
     static let budgets: [Page: Int] = [
-        .studentDashboard: 20,
+        .studentDashboard: 19,
         .studentSubmission: 15,
         .studentHistory: 8,
         .statusPoll: 2,
