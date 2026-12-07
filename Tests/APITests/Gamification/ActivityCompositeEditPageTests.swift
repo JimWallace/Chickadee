@@ -82,6 +82,19 @@ import VaporTesting
         #expect(CompositeEditFacts.rosterLine(slots: 48, enrolledStudents: 0) == "Roster: 0. Slots: 48.")
     }
 
+    @Test func theDetailGridSaysWhetherFailedTilesAreShown() {
+        let shape = CompositeContributionShape(width: 2, height: 1, frames: 1, format: .gray8)
+        func facts(showFailed: Bool) -> CompositeEditFacts {
+            CompositeEditFacts.make(
+                spec: CompositeSpec(
+                    compositor: .tile, layout: .grid(columns: 2, rows: 2), contribution: shape,
+                    dealOrder: .rowMajor, showFailed: showFailed),
+                enrolledStudents: 4, locked: false)
+        }
+        #expect(facts(showFailed: true).showFailedLabel == "Shown with a mark")
+        #expect(facts(showFailed: false).showFailedLabel == "Hidden")
+    }
+
     @Test func otherKindsShowNoCompositeSettings() async throws {
         try await withTestApp { app in
             let cookie = try await staff(on: app)

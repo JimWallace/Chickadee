@@ -87,6 +87,24 @@ import VaporTesting
         #expect(ceiling == due.addingTimeInterval(24 * 3600))
     }
 
+    /// `SlipDayClaimState` counts an extension as a staff grant only when no
+    /// spend is behind it. An extension that a slip day produced keeps the
+    /// window that the spend holds open.
+    @Test func aClaimStateEndsTheWindowOnlyForAnExtensionWithNoSpend() {
+        let due = Date(timeIntervalSinceNow: -3600)
+        let now = Date()
+        let firstWindowEnd = due.addingTimeInterval(24 * 3600)
+
+        let unspent = SlipDayClaimState(policy: slipPolicy, balance: 2, spentOnAssignment: 0)
+        #expect(unspent.claimWindowCeiling(dueAt: due, extensionDueAt: nil, now: now) == firstWindowEnd)
+        #expect(
+            unspent.claimWindowCeiling(dueAt: due, extensionDueAt: due.addingTimeInterval(48 * 3600), now: now)
+                == nil)
+
+        let spent = SlipDayClaimState(policy: slipPolicy, balance: 1, spentOnAssignment: 1)
+        #expect(spent.claimWindowCeiling(dueAt: due, extensionDueAt: firstWindowEnd, now: now) == firstWindowEnd)
+    }
+
     // MARK: - solutionVisibleToStudent (DB-backed)
 
     /// Seeds student1 (enrolled), the CS101 course with the given slip-day
