@@ -34,6 +34,101 @@ A number that could not be read says `not read:` and the reason.
 
 <!-- New sections go below this line. -->
 
+## Week of 2026-12-06 (v0.6.48)
+
+Measured on the same Mac as last week (Apple silicon, Postgres 16 in
+Docker). Docker Desktop and the benchmark database were already running.
+There is no section for the week of 2026-11-29: that run did not write one.
+Production stays on 0.6.48: #3350 (`minor-needed`) is open, so a merge
+makes a pre-release (`v0.7.0-rc.9` is the newest), not a patch.
+
+### Flagged
+- None that is real. No page statement or row count went up.
+- The student dashboard is 21 statements (last week 22). #3370 removed the
+  Course data link, and with it the query for the link. Budget to check:
+  `StatementBudgetTests` `.studentDashboard` (20) can possibly go down by one.
+- The instructor assignment list is 50–55 ms (last week 39 ms; same 14
+  statements and 652 rows). Two re-runs gave 49–57 ms. A release build of
+  last week's commit (`ac4290cfe`) on this machine tonight gave the same
+  49–57 ms. So the code did not cause it; the machine did (up 23 days, load
+  average 3 to 4 during the run). Its slowest statement is the per-assignment
+  `COUNT(DISTINCT user_id)` submitter count, about 17 ms of database time.
+- Claims at one assignment, 100 runners: p50 62 ms (last week 40 ms). Two
+  re-runs gave 55 and 47 ms. Last week's build on this machine tonight gave
+  53 ms. Claim rate at 200 runners is 194.8–195.7/s (last week
+  193.2–197.1/s). So this is the machine, not the code.
+- Improvement (week 1, RunnerCore and Worker): no code change. The runner
+  overhead outside the scripts (cache acquire, download, prep) is 50–200 ms
+  a job, under 10% of execution. The largest runner number is the queue
+  wait on the one-slot `Chickadee` runner: 14.2 s on average over its last
+  50 jobs (the other runners: 0.4–0.6 s). That is a production setting, so
+  it is a recommendation below, not a change.
+
+### Production
+| Number | Value | Last week |
+|---|---|---|
+| Runner poll p50 / p95 / p99 (last 60 min) | 10 / 25 / 25 ms (3,020 requests, peak 51/min) | 10 / 25 / 25 ms (3,037 requests) |
+| Status poll p50 / p95 / p99 | no requests since the process started | no requests |
+| Queue wait p50 / p95 (24 h) | not read: no jobs in 24 h (Sunday) | not read: no jobs |
+| Execution p50 / p95 (24 h) | not read: no jobs in 24 h | not read: no jobs |
+| Max queue depth (24 h) | 0 | 0 |
+| Peak utilization (24 h) | 0% | 0% |
+| Timeouts (24 h) | 0 of 0 jobs | 0 of 0 jobs |
+| Runners (id, version, max jobs, active) | Sparrow 0.6.48 6/0; Starling 0.6.48 6/0; Swift 0.6.48 4/0; Chickadee 0.6.48 1/0 | all four at 0.6.0-rc.96 |
+| Cache hit rate (last 50 jobs) | Sparrow 45% (47 samples), Starling 37% (41), Swift 43% (40), Chickadee 29% (48) | 32%, 24%, 46%, 26% |
+| Kernel boot funnel (7 days) | 2 → 2 → 2 → 2 | not read: no diagnostics |
+| Health alerts firing | none | none |
+| Free disk | 66.3 GB of 99.1 GB (67%) | 62.6 GB of 99.1 GB (63%) |
+
+### Benchmark (Tools/perf-bench/weekly.sh)
+| Page or scenario | Statements | Rows | Time | Last week |
+|---|---|---|---|---|
+| Student dashboard | 21 | 155 | 28 ms | 22 / 155, 26 ms |
+| Student submission | 22 | 28 | 22 ms | 22 / 28, 21 ms |
+| Student history | 9 | 19 | 9 ms | 9 / 19, 10 ms |
+| Status poll | 3 | 3 | 3 ms | 3 / 3, 3 ms |
+| Staff view of a submission | 18 | 15 | 14 ms | 18 / 15, 15 ms |
+| Instructor assignment submissions | 19 | 4,510 | 66 ms, 905,031 bytes | 19 / 4,510, 64–67 ms |
+| Grades CSV export | 12 | 4,232 | 60 ms | 12 / 4,232, 61 ms |
+| Instructor assignment list | 14 | 652 | 49–57 ms (last week's build: 49–57 ms) | 14 / 652, 39 ms |
+| Admin dashboard | 11 | 354 | 24 ms | 11 / 354, 22 ms |
+| Claims: twelve assignments, 100 runners | 96.4–97.5/s | p50 65–79 ms, p99 169–322 ms | CPU 115–120% | 96.2/s, p50 61 ms |
+| Claims: one assignment, 50 runners | 47.8–48.9/s | p50 40–43 ms, p99 71–244 ms | CPU 57–61% | 47.9/s, p50 25 ms |
+| Claims: one assignment, 100 runners | 96.2–96.8/s | p50 47–62 ms, p99 115–150 ms | CPU 89–94% | 96.6/s, p50 40 ms |
+| Claims: one assignment, 200 runners | 194.8–195.7/s | p50 66–68 ms, p99 208–344 ms | CPU 153–158% | 193.2–197.1/s, p50 63–84 ms |
+| Foreign keys with no leading index | 49 | | | 49 |
+
+Claim ranges are three runs on tonight's `main`. Last week's build on this
+machine tonight: twelve-100 p50 73 ms, one-50 43 ms, one-100 53 ms,
+one-200 82 ms.
+
+### Top statements by total time
+Since the statistics reset on 2026-11-22 04:02 UTC (about 15 days).
+
+| Calls | Mean ms | Statement (first 80 characters) |
+|---|---|---|
+| 205,811 | 0.43 | UPDATE "runner_profiles" SET "last_seen_at" = $1, "updated_at" = $2 WHERE "runne |
+| 1,101,447 | 0.07 | INSERT INTO "worker_nonces" ("nonce_key", "expires_at") VALUES ($1, $2) RETURNIN |
+| 1,297,036 | 0.03 | SELECT count(*) AS pending FROM ( SELECT $3 FROM submissions WHERE status = $1 O |
+| 2,201,864 | 0.02 | SELECT "id" FROM "submissions" WHERE "status" = $1 ORDER BY "kind" ASC LIMIT $2 |
+| 1,101,224 | 0.03 | SELECT "runner_profiles"."id" AS "runner_profiles_id", "runner_profiles"."runner |
+| 124,083 | 0.23 | INSERT INTO "runner_snapshots" ("id", "runner_id", "recorded_at", "active_jobs", |
+| 23,127 | 0.72 | UPDATE "runner_profiles" SET "display_name" = $1, "platform" = $2, "architecture |
+| 302,839 | 0.04 | UPDATE "course_enrollments" SET "brightspace_sync_status" = $1, "brightspace_che |
+| 81 | 120.97 | SELECT bucket_index, CAST(SUM(a) AS BIGINT) AS total_active, CAST(SUM(m) AS BIGI |
+| 165,389 | 0.05 | UPDATE "sweep_leases" SET "holder" = $1, "expires_at" = $2 WHERE "sweep_leases". |
+
+### Open items for the maintainer
+- Production setting: the `Chickadee` runner has `--max-jobs 1`, and its
+  last 50 jobs waited 14.2 s in the queue on average (the other three
+  runners: 0.4–0.6 s). Consider a higher `--max-jobs` on that host, or
+  fewer jobs routed to it.
+- Budget to check: `.studentDashboard` in `StatementBudgetTests`, after
+  #3370.
+- The benchmark machine drifted: claims and the instructor list are 25–55%
+  slower than last week for the same code. If next week is the same, take
+  a new baseline after a restart of the Mac and of `chickadee-postgres`.
+
 ## Week of 2026-11-22 (v0.6.0-rc.96)
 
 Measured on the same Mac as last week (Apple silicon, Postgres 16 in
