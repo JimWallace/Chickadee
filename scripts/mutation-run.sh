@@ -193,11 +193,15 @@ command -v swift >/dev/null || { echo "swift not on PATH" >&2; exit 1; }
 # the guard-self-tests job runs the PLAIN swift image, which carries no python3.
 # Re-check it by hand whenever you touch the demotion:
 #     scripts/mutation-run.sh --check-build-flags
+#
+# One probe directory PER RUN. A fixed path was shared by every run on the
+# machine, so two concurrent runs (two steward work items, say) deleted and
+# rewrote each other's probe, and one failed on that race (2026-12-06).
+probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/chickadee-mutation-flag-probe.XXXXXX")"
+trap 'rm -rf "$probe_dir"' EXIT
 check_warning_demotion() {
-    local probe
+    local probe="$probe_dir"
     local extra_args line
-    probe="${TMPDIR:-/tmp}/chickadee-mutation-flag-probe"
-    rm -rf "$probe"
     mkdir -p "$probe/Sources/Probe"
 
     # `test`, and each `--skip <suite>` or `--filter <suite>`, select tests
@@ -256,7 +260,6 @@ if check_warning_demotion; then
     echo "    ok"
     [ "$check_flags_only" -eq 0 ] || exit 0
 else
-    probe_dir="${TMPDIR:-/tmp}/chickadee-mutation-flag-probe"
     echo "::error::The mutation run's warning demotion no longer works." >&2
     cat >&2 <<'EXPLAIN'
 An unused binding still compiles as an ERROR under the arguments in
@@ -271,6 +274,8 @@ EXPLAIN
     sed -n '1,40p' "$probe_dir/log.txt" >&2 || true
     exit 1
 fi
+rm -rf "$probe_dir"
+trap - EXIT
 
 if [ "${#EXPLICIT_FILES[@]}" -gt 0 ]; then
     shard_files=("${EXPLICIT_FILES[@]}")

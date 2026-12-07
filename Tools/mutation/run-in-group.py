@@ -19,6 +19,19 @@ SIGINT, SIGTERM or SIGHUP it sends SIGTERM to the whole group, waits up to
 GRACE_SECONDS for the group to empty, then sends SIGKILL. After a normal exit
 it sends SIGKILL to the group too, in case the command left a background
 child. The exit status is the command's, or 128 + the signal number.
+
+THE GROUP ALONE IS NOT ENOUGH. SwiftPM starts each child in a NEW process
+group: the `swift` driver (swiftly's proxy, too) starts `swift-test` in one,
+and `swift-test` starts `swiftpm-testing-helper` in another. A signal to the
+leader's group reached only the driver. The driver stopped, `swift-test` was
+reparented to PID 1, and both ran on (the 2026-12-06 steward run). So the
+wrapper also records the descendants of the leader, by process tree, every
+TRACK_SECONDS while the leader lives, and once more just before it signals
+anything: a descendant that is reparented to PID 1 is no longer linked to the
+tree, and only the record can find it. A recorded process is signalled only
+while its start time still matches, so a reused PID is not signalled. Where
+`ps` cannot report a start time (BusyBox), the record stays empty and the
+wrapper stops the group alone, as before.
 """
 
 from __future__ import annotations
@@ -27,10 +40,75 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 
 GRACE_SECONDS = 5.0
 POLL_SECONDS = 0.1
+TRACK_SECONDS = 0.25
+
+# pid -> start time, for every descendant of the leader seen so far.
+recorded: dict[int, str] = {}
+# leader pid -> start time, from the first table that showed it.
+leader_start: dict[int, str] = {}
+
+
+def process_table() -> dict[int, tuple[int, str]]:
+    """pid -> (ppid, start time) for every live process. Zombies are left out:
+    they are already dead and only wait for their parent. `ps -A -o` is the
+    same on macOS and Linux (procps)."""
+    try:
+        out = subprocess.run(
+            ["ps", "-A", "-o", "pid=,ppid=,stat=,lstart="],
+            capture_output=True, text=True, check=False,
+        ).stdout
+    except OSError:
+        return {}
+    table: dict[int, tuple[int, str]] = {}
+    for line in out.splitlines():
+        fields = line.split(None, 3)
+        if len(fields) < 4 or fields[2].startswith("Z"):
+            continue
+        try:
+            table[int(fields[0])] = (int(fields[1]), fields[3].strip())
+        except ValueError:
+            continue
+    return table
+
+
+def record_descendants(leader: int) -> dict[int, tuple[int, str]]:
+    """Add the leader's live descendants to `recorded`; return the table.
+
+    The walk starts at the leader only while the leader is the process first
+    seen with that PID: after it is reaped, the PID can belong to an unrelated
+    process, whose tree must not be recorded."""
+    table = process_table()
+    if leader not in table:
+        return table
+    start = leader_start.setdefault(leader, table[leader][1])
+    if table[leader][1] != start:
+        return table
+    children: dict[int, list[int]] = {}
+    for pid, (ppid, _start) in table.items():
+        children.setdefault(ppid, []).append(pid)
+    stack = list(children.get(leader, []))
+    while stack:
+        pid = stack.pop()
+        recorded[pid] = table[pid][1]
+        stack.extend(children.get(pid, []))
+    return table
+
+
+def tracked_alive(leader: int) -> list[int]:
+    """Recorded descendants that still run as the same process."""
+    table = record_descendants(leader)
+    return [pid for pid, start in list(recorded.items()) if pid in table and table[pid][1] == start]
+
+
+def track(leader: int) -> None:
+    while True:
+        time.sleep(TRACK_SECONDS)
+        record_descendants(leader)
 
 
 def group_alive(pgid: int) -> bool:
@@ -52,16 +130,28 @@ def signal_group(pgid: int, signum: int) -> None:
         pass
 
 
+def signal_tracked(pids: list[int], signum: int) -> None:
+    for pid in pids:
+        try:
+            os.kill(pid, signum)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
 def stop_group(pgid: int, child: subprocess.Popen[bytes]) -> None:
-    """SIGTERM the group, then SIGKILL whatever is left after the grace period."""
+    """SIGTERM the group and every recorded descendant, then SIGKILL whatever
+    is left after the grace period."""
+    # Before any signal: the tree is still whole, so this sees all of it.
+    signal_tracked(tracked_alive(pgid), signal.SIGTERM)
     signal_group(pgid, signal.SIGTERM)
     deadline = time.monotonic() + GRACE_SECONDS
     while time.monotonic() < deadline:
         child.poll()  # reap the leader so it does not count as alive
-        if not group_alive(pgid):
+        if not group_alive(pgid) and not tracked_alive(pgid):
             return
         time.sleep(POLL_SECONDS)
     signal_group(pgid, signal.SIGKILL)
+    signal_tracked(tracked_alive(pgid), signal.SIGKILL)
     child.poll()
 
 
@@ -114,10 +204,15 @@ def main(argv: list[str]) -> int:
     if pending:
         stop(pending[0])
     pgid = child.pid
+    record_descendants(pgid)  # pins the leader's start time at once
+    # A daemon thread: a stop in the signal handler exits without joining it.
+    threading.Thread(target=track, args=(pgid,), daemon=True).start()
 
     status = child.wait()
-    # The leader is gone; a background child it left may not be.
+    # The leader is gone; a background child it left may not be, in the
+    # group or in a group of its own.
     signal_group(pgid, signal.SIGKILL)
+    signal_tracked(tracked_alive(pgid), signal.SIGKILL)
     return status if status >= 0 else 128 - status
 
 
