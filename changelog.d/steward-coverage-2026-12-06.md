@@ -1,0 +1,3 @@
+### Changed
+
+- **New tests for the Schedule of Classes refusals and the student board choice.** The coverage report showed four refusals in `UWScheduleParser` that no test reached: a table with no Class column, a class row before its headings, a class row with no component and section, and a second time line that is not a valid date range. New tests check each one. A test also checks that a stored date that is not an ISO date shows as stored. A last test checks that, on a per-group leaderboard, a student with no session attendance sees the group they ranked in before their own group. No product code changed.

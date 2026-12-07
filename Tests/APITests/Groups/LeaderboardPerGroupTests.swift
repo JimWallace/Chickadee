@@ -224,6 +224,38 @@ import VaporTesting
         }
     }
 
+    /// A student with no live attendance sees a group they ranked in before
+    /// the group they are a member of, and their own group when they ranked
+    /// in none (`LeaderboardGroupScope.studentGroup`).
+    @Test func aStudentWhoJoinedNoSessionSeesARankedGroupBeforeTheirOwn() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            // A session exists, so the attendance read runs and finds no row
+            // for alan.
+            try await f.join(f.ada, to: f.labA, on: app.db)
+
+            let alanCookie = try await loginUser(username: "lbg_alan", password: "pw", role: "student", on: app)
+            let member = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: alanCookie, on: app)
+            #expect(member.contains("Lab 102") && !member.contains("Lab 101"), "with no ranking, their own group")
+
+            // A row from an earlier run of Lab 101, which alan played.
+            _ = try await makeTestSubmission(on: app, id: "lbg_s13", setupID: setupID, userID: f.alan)
+            let ranked = APIGroupLeaderboardEntry()
+            ranked.testSetupID = setupID
+            ranked.groupID = f.labA
+            ranked.userID = f.alan
+            ranked.submissionID = "lbg_s13"
+            ranked.metric = 4
+            ranked.reachedAt = Date()
+            try await ranked.save(on: app.db)
+
+            let rankedPage = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: alanCookie, on: app)
+            #expect(
+                rankedPage.contains("Lab 101") && !rankedPage.contains("Lab 102"),
+                "a group they ranked in beats membership")
+        }
+    }
+
     // MARK: - Authoring
 
     @Test(arguments: [ActivityKind.testsVersusImplementations])

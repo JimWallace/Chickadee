@@ -131,6 +131,46 @@ import Testing
         }
     }
 
+    @Test func aMissingClassColumnIsAPageChange() throws {
+        let html = try Self.fixture("hlth230-1271-under.html").replacing("<TH>Class</TH>", with: "<TH>Number</TH>")
+        #expect(throws: UWScheduleError.unrecognizedPage("the class table has no Class column")) {
+            try UWScheduleParser.sections(in: html, subject: "HLTH", catalog: "230", year: 2027)
+        }
+    }
+
+    /// Without "Comp Sec" the header is not a class table's, so the class
+    /// rows under it have no columns to be read by.
+    @Test func aClassRowBeforeItsHeadingsIsAPageChange() throws {
+        let html = try Self.fixture("hlth230-1271-under.html").replacing("<TH>Comp Sec</TH>", with: "<TH>Section</TH>")
+        #expect(throws: UWScheduleError.unrecognizedPage("a class row comes before its column headings")) {
+            try UWScheduleParser.sections(in: html, subject: "HLTH", catalog: "230", year: 2027)
+        }
+    }
+
+    @Test func aClassRowWithNoComponentAndSectionIsAPageChange() throws {
+        let html = try Self.fixture("hlth230-1271-under.html").replacing("LAB 103 ", with: "Lab103 ")
+        #expect(throws: UWScheduleError.unrecognizedPage("class 3020 has no component and section")) {
+            try UWScheduleParser.sections(in: html, subject: "HLTH", catalog: "230", year: 2027)
+        }
+    }
+
+    /// The second line of a time cell is a date range, and each date is a
+    /// real month and day. Anything else is a page change, not a weekly
+    /// meeting with no dates.
+    @Test(arguments: ["01/11-04/06x", "weekly", "13/11-04/06", "01/11-04/32", "00/11-04/06"])
+    func aSecondLineThatIsNotADateRangeIsAPageChange(dates: String) {
+        #expect(throws: UWScheduleError.unrecognizedTime(cell: "02:30-05:20M \(dates)", section: "LAB 001")) {
+            try UWScheduleParser.meeting(in: "02:30-05:20M\n\(dates)", section: "LAB 001", year: 2027)
+        }
+    }
+
+    @Test func aDatedTimeCellReadsBothDates() throws {
+        let meeting = try #require(
+            try UWScheduleParser.meeting(in: "02:30-05:20M\n01/11-04/06", section: "LAB 001", year: 2027))
+        #expect(meeting.firstDate == "2027-01-11")
+        #expect(meeting.lastDate == "2027-04-06")
+    }
+
     @Test func aPageWithNoCourseTableIsAPageChange() {
         let html = "<html><h1>Schedule of Classes</h1><table><tr><td>nothing</td></tr></table></html>"
         #expect(throws: UWScheduleError.unrecognizedPage("no course table")) {
@@ -253,6 +293,15 @@ import Testing
         let range = UWClassMeeting(
             days: [.monday], startMinute: 870, endMinute: 1040, firstDate: "2027-01-05", lastDate: "2027-04-06")
         #expect(LabMeetingText.dates([range]) == "Jan 5 to Apr 6")
+    }
+
+    /// A stored date that is not "YYYY-MM-DD" with a real month shows as
+    /// stored, and never traps on the month name table.
+    @Test func aDateThatIsNotISOShowsAsStored() {
+        let odd = ["TBA", "2027-13-05", "2027-00-05"].map {
+            UWClassMeeting(days: [.monday], startMinute: 870, endMinute: 1040, firstDate: $0, lastDate: $0)
+        }
+        #expect(LabMeetingText.dates(odd) == "2027-00-05, 2027-13-05, TBA")
     }
 
     // MARK: - The fetcher
