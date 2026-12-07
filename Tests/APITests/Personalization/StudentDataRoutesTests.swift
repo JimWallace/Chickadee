@@ -5,8 +5,8 @@
 // datasets to a student and unpublished ones to staff only. A student's
 // download is the bytes the grader resolves for that student. A student
 // cannot download from an assignment they cannot open, and someone outside
-// the course reaches neither route. The dashboard links to the Data page,
-// and the upload page links to the student's rows.
+// the course reaches neither route. The upload page links to the Data page
+// and to the student's rows; the dashboard does not link to the Data page.
 
 import Core
 import Fluent
@@ -273,12 +273,12 @@ import VaporTesting
 
     // MARK: - Links
 
-    @Test func theDashboardAndTheUploadPageLinkToTheData() async throws {
+    @Test func theUploadPageLinksToTheDataAndTheDashboardDoesNot() async throws {
         try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app)
             let (_, dashboard) = try await get("/", cookie: cookie, on: app)
-            #expect(dashboard.contains("/data/\(fx.courseKey)"))
+            #expect(!dashboard.contains("/data/\(fx.courseKey)"))
 
             let (status, submit) = try await get("/testsetups/\(fx.setupID)/submit", cookie: cookie, on: app)
             #expect(status == .ok)
