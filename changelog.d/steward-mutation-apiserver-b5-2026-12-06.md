@@ -1,0 +1,3 @@
+### Changed
+
+- **New tests for four more APIServer helpers.** A mutation run, this time with a database, on seven more APIServer helpers found 15 survivors. New tests kill 13 of them, and one existing test kills one more. The tests check the fallback search for a validation solution, the two fields that each mean an assignment has a solution, the public ID format, a second assignment that gets its own ID and slug, the natural order of the runner table, the order of suite entries with and without a config, and an unknown shebang. The last survivor needs a random public ID to collide, which no test can cause. No product code changed.

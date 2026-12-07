@@ -284,6 +284,28 @@ import VaporTesting
         }
     }
 
+    /// A second assignment in a course that already holds one gets its own
+    /// public ID and its own slug.
+    @Test func createAssignmentWithUniquePublicID_givesASecondAssignmentItsOwnIDAndSlug() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "HLTH230")
+            let courseID = try course.requireID()
+            var created: [APIAssignment] = []
+            for setupID in ["setup_van_unique1", "setup_van_unique2"] {
+                _ = try await makeTestSetup(on: app, id: setupID, courseID: courseID)
+                created.append(
+                    try await createAssignmentWithUniquePublicID(
+                        NewAssignmentFields(
+                            testSetupID: setupID, title: "Lab 1", courseID: courseID, assignmentType: .lab),
+                        on: app.db))
+            }
+
+            #expect(created.map(\.slug) == ["lab-1", "lab-1-2"])
+            #expect(created[0].publicID != created[1].publicID)
+            #expect(created.allSatisfy { isValidAssignmentPublicID($0.publicID) })
+        }
+    }
+
     // MARK: - Enrollment gate (issue #561)
 
     @Test func vanityURL_unenrolledStudent_returns404() async throws {
@@ -398,5 +420,20 @@ import VaporTesting
 
     @Test func slugify_emptyString() {
         #expect(assignmentSlug(fromTitle: "").isEmpty)
+    }
+
+    /// A public ID has exactly the ID length and only ASCII letters and
+    /// digits. Each condition alone is not enough.
+    @Test(arguments: [
+        ("abc123", true),
+        ("AbC9z0", true),
+        ("abc12", false),
+        ("abc1234", false),
+        ("abc-12", false),
+        ("abc 12", false),
+        ("abcdé1", false),
+    ])
+    func publicIDValidation_needsTheLengthAndTheAlphabet(value: String, valid: Bool) {
+        #expect(isValidAssignmentPublicID(value) == valid)
     }
 }

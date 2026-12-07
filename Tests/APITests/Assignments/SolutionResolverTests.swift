@@ -89,4 +89,58 @@ import Vapor
             #expect(found.filename == "validated.ipynb")
         }
     }
+
+    /// `existingSolutionFilename` with no linked run takes a validation
+    /// submission of this setup. A validation run of another setup
+    /// and a student submission of this setup are not solutions.
+    @Test func theFallbackFilenameIsAValidationRunOfThisSetupOnly() async throws {
+        try await withTestApp { app in
+            let (assignment, _) = try await draftOnlyAssignment(on: app)
+            _ = try await makeTestSetup(on: app, id: "setup_other_sol", courseID: assignment.courseID)
+            try await APISubmission(
+                id: "sub_other_setup", testSetupID: "setup_other_sol", zipPath: "", attemptNumber: 1,
+                filename: "other.ipynb", userID: nil, kind: APISubmission.Kind.validation
+            ).save(on: app.db)
+            try await APISubmission(
+                id: "sub_student", testSetupID: "setup_draft_sol", zipPath: "", attemptNumber: 1,
+                filename: "student.ipynb", userID: nil, kind: APISubmission.Kind.student
+            ).save(on: app.db)
+
+            #expect(try await existingSolutionFilename(assignment: assignment, on: app.db) == nil)
+
+            try await APISubmission(
+                id: "sub_own_validation", testSetupID: "setup_draft_sol", zipPath: "", attemptNumber: 1,
+                filename: "mine.ipynb", userID: nil, kind: APISubmission.Kind.validation
+            ).save(on: app.db)
+            #expect(try await existingSolutionFilename(assignment: assignment, on: app.db) == "mine.ipynb")
+        }
+    }
+
+    /// Either field that records a validation run is enough to say there is a
+    /// solution. With neither, and nothing on file, there is none.
+    @Test func eitherValidationFieldAloneMeansThereIsASolution() async throws {
+        try await withTestApp { app in
+            let course = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
+            let courseID = try course.requireID()
+            _ = try await makeTestSetup(on: app, id: "setup_no_sol", courseID: courseID)
+            let assignment = try await makeTestAssignment(
+                on: app, testSetupID: "setup_no_sol", courseID: courseID, title: "Lab")
+            let directory = app.testSetupsDirectory
+
+            #expect(
+                try await !assignmentHasSolution(
+                    assignment: assignment, db: app.db, testSetupsDirectory: directory))
+
+            assignment.validationStatus = "passed"
+            #expect(
+                try await assignmentHasSolution(
+                    assignment: assignment, db: app.db, testSetupsDirectory: directory))
+
+            assignment.validationStatus = nil
+            assignment.validationSubmissionID = "sub_not_on_file"
+            #expect(
+                try await assignmentHasSolution(
+                    assignment: assignment, db: app.db, testSetupsDirectory: directory))
+        }
+    }
 }

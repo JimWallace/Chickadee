@@ -263,4 +263,35 @@ import VaporTesting
                 })
         }
     }
+
+    // The runner table lists runners by ID in natural order (runner-2 before
+    // runner-10), whatever order they were last active in.
+    @Test func adminRunnersListsRunnersByIDInNaturalOrder() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsAdmin("admin_routes", on: app)
+            let now = Date()
+            for (offset, worker) in ["runner-1", "runner-10", "runner-2"].enumerated() {
+                await app.workerActivityStore.markActive(
+                    workerID: worker,
+                    hostname: "runner-host",
+                    runnerVersion: "runner/1.0",
+                    maxConcurrentJobs: 2,
+                    activeJobs: 0,
+                    lastHeartbeatAt: now.addingTimeInterval(Double(offset))
+                )
+            }
+
+            try await app.asyncTest(
+                .GET, "/admin/runners",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: cookie)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    let json = try JSONSerialization.jsonObject(with: Data(buffer: res.body)) as? [[String: Any]]
+                    let ids = try #require(json).compactMap { $0["workerID"] as? String }
+                    #expect(ids == ["runner-1", "runner-2", "runner-10"])
+                })
+        }
+    }
 }
