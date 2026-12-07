@@ -109,4 +109,15 @@ import Vapor
         await checks.recordComplete(UUID(), fingerprint)
         #expect(await !checks.isUnchanged(first, fingerprint), "reaching the capacity clears the map")
     }
+
+    @Test func belowTheCapacityEveryFingerprintIsKept() async {
+        let checks = WardrobeGrantChecks(capacity: 3)
+        let fingerprint = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
+        let first = UUID()
+        let second = UUID()
+        await checks.recordComplete(first, fingerprint)
+        await checks.recordComplete(second, fingerprint)
+        #expect(await checks.isUnchanged(first, fingerprint), "below the capacity no entry is cleared")
+        #expect(await checks.isUnchanged(second, fingerprint))
+    }
 }
