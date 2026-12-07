@@ -247,8 +247,7 @@ import VaporTesting
         }
     }
 
-    /// The dashboard and the upload page link to the Data page only when
-    /// this is true.
+    /// The upload page links to the Data page only when this is true.
     @Test func hasPublishedSeesOnlyPublishedDatasetsOfTheNamedSlugs() async throws {
         try await withApp(app) { app in
             let courseID = try await course("CDS30")
