@@ -120,7 +120,10 @@ jobs:
               --disable-update-check --quiet "$@"
           }
           scan --format agent-prompt > "$REPORT_DIR/agent-prompt.md"
-          scan --format json > "$REPORT_DIR/results.json"
+          # baseline.json holds every result of this scan, in the form that
+          # `baseline:` in .periphery.yml reads (docs/dead-code-scan.md,
+          # "Baselines").
+          scan --format json --write-baseline "$REPORT_DIR/baseline.json" > "$REPORT_DIR/results.json"
           scan --format github-markdown > "$REPORT_DIR/results.md"
           # The same scan with the test targets left out. A result here that
           # is not in results.json is used only by tests. The

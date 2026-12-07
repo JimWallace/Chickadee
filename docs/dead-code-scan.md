@@ -82,8 +82,22 @@ seams to keep and code to remove. Then it files the list as one issue labelled
 
 A baseline records accepted results, so that later scans do not report them
 again. Periphery matches an entry by module, enclosing type and name, not by
-file or line. A rename makes a new result. The job does not use a baseline yet.
-See https://periphery.pro/docs/baselines.
+file or line (the file stores each declaration's USR). A rename makes a new
+result. See https://periphery.pro/docs/baselines.
+
+The baseline is `.periphery-baseline.json`, and `baseline:` in `.periphery.yml`
+points at it, so every scan in the job, the one without tests included, leaves
+those results out. It holds the 83 results of the 2026-12-06 scan that the
+review kept: Fluent properties, `CodingKeys` enums, parameters that a protocol
+or a route signature requires, the pattern-family renderer parameters (#3279)
+and four test declarations.
+
+Do not write the file by hand. Each scan writes `baseline.json` into the
+`dead-code-report` artifact, from the same scan as `results.json`. To accept a
+new result, run the job, check that the artifact's `baseline.json` adds only
+the results you accept, and commit it as `.periphery-baseline.json`. A local
+scan cannot write it: it needs a Periphery Pro sign-in, and a macOS scan does
+not compile the Linux-only code.
 
 ## Updating Periphery
 
