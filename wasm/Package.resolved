@@ -6,8 +6,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/swiftwasm/JavaScriptKit.git",
       "state" : {
-        "revision" : "3f1087cef530810433807cee73a132546c62dc98",
-        "version" : "0.63.0"
+        "revision" : "0628da70ac182ec34adfa8731195c9c5a82ef83a",
+        "version" : "0.64.0"
       }
     },
     {
