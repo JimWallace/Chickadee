@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.52] - 2026-12-08
+
+### Changed
+
+- **New tests for runner and dataset paths that no test reached.** The coverage report showed branches in the runner, in RunnerCore and in the dataset estimates that no test ran. New tests check that a retry policy of zero attempts still runs the operation once, that a shebang with an unknown interpreter passes the decision to the content check, and that a script name with no extension stays whole as the test name. Tests check that a notebook whose cells are not objects is refused, that a student notebook that cannot be read is refused with its file name, and that a helper notebook that cannot be read is skipped. A test checks that a failed scratch copy of a test setup throws, leaves nothing behind and keeps the cache entry. Tests check that a partition that does not split the file gives total overlap, that one preflight seed makes the median equal to the worst value, and that a FHIR coding with no usable code is not listed. No product code changed.
+
+
 ## [0.6.51] - 2026-12-08
 
 ### Changed
