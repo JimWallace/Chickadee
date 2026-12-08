@@ -276,6 +276,47 @@ import Testing
         #expect(allRetryable)
     }
 
+    /// A policy of zero (or fewer) attempts still runs the operation once and
+    /// rethrows its own error. The loop floors the count at one, so a
+    /// misconfigured retry count can never turn a stage into a no-op that
+    /// throws a `CancellationError` nobody raised.
+    @Test(arguments: [0, -1])
+    func withRunnerRetryRunsOnceWhenThePolicyAllowsNoAttempts(maxAttempts: Int) async {
+        actor Counter {
+            var n = 0
+            func incr() { n += 1 }
+        }
+        let calls = Counter()
+        let retries = Counter()
+
+        await #expect(throws: StubError.self) {
+            let _: Int = try await withRunnerRetry(
+                stage: .downloadSubmission,
+                policy: fastPolicy(maxAttempts: maxAttempts),
+                shouldRetry: { _ in .retryable("transient") },
+                onRetry: { _ in await retries.incr() },
+                operation: {
+                    await calls.incr()
+                    throw StubError()
+                }
+            )
+        }
+
+        #expect(await calls.n == 1)
+        #expect(await retries.n == 0)
+    }
+
+    /// The same floor on success: zero attempts still returns the value.
+    @Test func withRunnerRetryReturnsTheValueWhenThePolicyAllowsNoAttempts() async throws {
+        let value: Int = try await withRunnerRetry(
+            stage: .heartbeat,
+            policy: fastPolicy(maxAttempts: 0),
+            shouldRetry: { _ in .retryable("transient") },
+            operation: { 42 }
+        )
+        #expect(value == 42)
+    }
+
     // MARK: - ExponentialBackoff
 
     // Note: there is no "monotonic non-decreasing" test for ExponentialBackoff.
