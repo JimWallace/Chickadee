@@ -88,4 +88,24 @@ import Testing
             #expect(await datasetFormatRefusal(DatasetSpec(file: "rows.txt", sampleSize: 1), zipPath: zip) == nil)
         }
     }
+
+    /// Not read at all: a CSV spec on another name is not even looked up, so
+    /// a file the zip does not have gets no refusal here. (The bundled-file
+    /// check of `datasetSpecRefusal` is the one that names it.)
+    @Test func aCSVSpecOnAnyOtherNameIsNotLookedUp() async throws {
+        try await withZip([("other.txt", "x")]) { zip in
+            #expect(await datasetFormatRefusal(DatasetSpec(file: "rows.txt", sampleSize: 1), zipPath: zip) == nil)
+        }
+    }
+
+    /// The FHIR format is checked whatever the file's name: a FHIR spec on a
+    /// file that is not named `.ndjson` is refused.
+    @Test func aFHIRSpecOnAFileNotNamedNDJSONIsChecked() async throws {
+        try await withZip([("ed_feed.txt", Self.feed)]) { zip in
+            let spec = DatasetSpec(
+                file: "ed_feed.txt", source: DatasetSource(slug: "ed-feed", version: 1), format: .fhirNdjson)
+            let refusal = try #require(await datasetFormatRefusal(spec, zipPath: zip))
+            #expect(refusal.contains("needs a name ending in '.ndjson'"))
+        }
+    }
 }
