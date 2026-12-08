@@ -130,6 +130,22 @@ import VaporTesting
         }
     }
 
+    @Test func aGroupNameOverTheLimitIsRefusedWithTheLimit() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let limit = CourseGroupStore.nameLimit
+            let atLimit = String(repeating: "x", count: limit)
+            let kept = try await CourseGroupStore.addGroup(named: atLimit, to: f.set, on: app.db)
+            #expect(kept.name == atLimit)
+            await #expect(throws: CourseGroupError.nameTooLong(limit: limit)) {
+                _ = try await CourseGroupStore.addGroup(named: atLimit + "y", to: f.set, on: app.db)
+            }
+            #expect(
+                CourseGroupError.nameTooLong(limit: limit).description
+                    == "Use a name of at most \(limit) characters.")
+        }
+    }
+
     @Test func aPersonNotInTheCourseIsRefused() async throws {
         try await withTestApp { app in
             let f = try await fixture(on: app)
