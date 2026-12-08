@@ -146,6 +146,18 @@ private func describe(_ event: SuiteRunEvent) -> String {
         #expect(outcomes[1].testName == "y")
     }
 
+    /// The stem rule for the names that have no extension to strip: a bare
+    /// name and a dotfile keep their whole name, and only the last extension
+    /// goes. A display name of tabs and spaces is blank, like one of spaces.
+    @Test func outcomeNameKeepsAWholeNameThatHasNoExtension() {
+        #expect(runnerScriptStem("Makefile") == "Makefile")
+        #expect(runnerScriptStem(".hidden") == ".hidden")
+        #expect(runnerScriptStem("check.test.sh") == "check.test")
+        #expect(runnerOutcomeTestName(displayName: nil, script: "run_tests") == "run_tests")
+        #expect(runnerOutcomeTestName(displayName: " \t ", script: ".hidden") == ".hidden")
+        #expect(runnerOutcomeTestName(displayName: "\t", script: "t.py") == "t")
+    }
+
     @Test func laterAttemptNeverCountsAsFirstPass() async {
         let executor = FakeExecutor(outputs: ["t.py": pass()])
         let outcomes = await executeSuites(

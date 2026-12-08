@@ -191,6 +191,43 @@ private func makeTestStagingDir(name: String = "test_script.sh") throws -> URL {
         #expect(retryCount.value == 1, "after a failed population the next acquire must re-populate")
     }
 
+    // MARK: - A failed scratch copy keeps the committed entry
+
+    /// When the per-job scratch copy cannot be made (here the scratch root
+    /// does not exist), `acquire` throws and leaves no `chickadee_ts_`
+    /// directory. The prepared entry is committed before the copy, so it
+    /// stays: once the scratch root exists, the next acquire is a hit and
+    /// does not populate again.
+    @Test func aFailedScratchCopyThrowsAndKeepsTheEntry() async throws {
+        let base = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chickadee-scratch-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let cacheRoot = base.appendingPathComponent("cache", isDirectory: true)
+        let scratchRoot = base.appendingPathComponent("scratch", isDirectory: true)
+        let cache = TestSetupCache(cacheRoot: cacheRoot, scratchRoot: scratchRoot)
+        let populateCalls = Counter()
+
+        await #expect(throws: (any Error).self) {
+            _ = try await cache.acquire(testSetupID: "setup-scratch") {
+                populateCalls.increment()
+                return try makeTestStagingDir()
+            }
+        }
+        #expect(populateCalls.value == 1)
+        #expect(!FileManager.default.fileExists(atPath: scratchRoot.path), "a failed copy must leave nothing behind")
+
+        try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
+        let result = try await cache.acquire(testSetupID: "setup-scratch") {
+            populateCalls.increment()
+            return try makeTestStagingDir()
+        }
+        #expect(result.didHit, "the entry committed before the failed copy must serve the next acquire")
+        #expect(populateCalls.value == 1)
+        #expect(
+            FileManager.default.fileExists(atPath: result.directory.appendingPathComponent("test_script.sh").path))
+        #expect(result.directory.deletingLastPathComponent().standardizedFileURL == scratchRoot.standardizedFileURL)
+    }
+
     // MARK: - LRU eviction bounds the cache
 
     @Test func lRUEvictionBoundsCache() async throws {

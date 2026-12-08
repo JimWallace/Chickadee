@@ -360,6 +360,27 @@ import Testing
         #expect(!result.source.contains("\\/"))
     }
 
+    /// `isNotebookJSONObject` accepts any `cells` array, so a notebook whose
+    /// cells are not all objects passes the shape check. Extraction refuses it
+    /// with the same message as a missing `cells`, naming the file and Python.
+    @Test(
+        arguments: [
+            ["cells": JSONValue.array([.string("x = 1")])],
+            ["cells": JSONValue.array([.object(["cell_type": .string("code")]), .int(1)])],
+            ["cells": JSONValue.string("x = 1")],
+            [:],
+        ] as [[String: JSONValue]])
+    func cellsThatAreNotObjectsAreAnInvalidSubmission(notebook: [String: JSONValue]) {
+        #expect {
+            try extractor.extractPythonSource(from: notebook, filename: "lab.ipynb")
+        } throws: { error in
+            guard case SubmissionNormalizationError.invalidSubmission(let filename, let language) = error else {
+                return false
+            }
+            return filename == "lab.ipynb" && language == .python
+        }
+    }
+
     // MARK: - Per-cell exec(compile()) isolation
 
     @Test func wrapEmitsExecCompile() {
