@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.54] - 2026-12-08
+
+### Changed
+
+- **New tests for alert deliveries, shebang scripts, round-robin matches and tournament seeding.** A mutation run on fourteen more APIServer files found survivors. New assertions in the suites that already test these types kill them. No product code changed.
+
+
 ## [0.6.53] - 2026-12-08
 
 ### Changed
