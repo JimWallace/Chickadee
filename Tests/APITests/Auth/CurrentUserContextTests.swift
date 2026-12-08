@@ -26,6 +26,7 @@ import Testing
         #expect(ctx.isStaffAnywhere == false)
         #expect(ctx.showStaffTabs == false)
         #expect(ctx.primaryStaffCourse == nil)
+        #expect(ctx.showCourseTabs, "two enrollments show the course tabs")
     }
 
     @Test func instructorInOneCourse_exposesSinglePrimaryLink() {
@@ -75,6 +76,27 @@ import Testing
         #expect(ctx.staffCourses.isEmpty)
         #expect(ctx.isStaffAnywhere == false)
         #expect(ctx.primaryStaffCourse == nil)
+        #expect(ctx.showCourseTabs == false, "no enrollment shows no course tabs")
+    }
+
+    /// The found-ring toast is for a student with a bird. A TA or an
+    /// instructor wears the ring already, so they get no toast.
+    @Test func foundRingToastIsForAStudentOnly() {
+        let bird = AvatarStore.encode(AvatarSpec.drawn(fromSeed: 3))
+
+        let student = user(role: "student")
+        student.avatarSpecJSON = bird
+        let asStudent = CurrentUserContext(
+            user: student, activeCourse: course("CS100", role: .student, isActive: true),
+            enrolledCourses: [course("CS100", role: .student)])
+        #expect(asStudent.foundRingToast != nil)
+
+        let teacher = user(role: "user")
+        teacher.avatarSpecJSON = bird
+        let asStaff = CurrentUserContext(
+            user: teacher, activeCourse: course("CS200", role: .ta, isActive: true),
+            enrolledCourses: [course("CS200", role: .ta)])
+        #expect(asStaff.foundRingToast == nil)
     }
 
     @Test func trimsProfileFields() {

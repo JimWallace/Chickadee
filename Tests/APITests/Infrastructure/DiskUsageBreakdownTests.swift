@@ -61,4 +61,18 @@ import Testing
         let sizes = topLevelFileSizesByID(inDirectory: NSTemporaryDirectory() + "does-not-exist-\(UUID().uuidString)/")
         #expect(sizes.isEmpty)
     }
+
+    /// The Storage tab's byte label: whole bytes below 1 KB, one decimal
+    /// from 1 KB up, a new unit at each 1024, and TB as the largest unit.
+    /// No count is negative, so zero and below read "0 B".
+    @Test func humanReadableBytesPicksTheUnit() {
+        #expect(humanReadableBytes(0) == "0 B")
+        #expect(humanReadableBytes(-5) == "0 B")
+        #expect(humanReadableBytes(1) == "1 B")
+        #expect(humanReadableBytes(1023) == "1023 B")
+        #expect(humanReadableBytes(1024) == "1.0 KB")
+        #expect(humanReadableBytes(1536) == "1.5 KB")
+        #expect(humanReadableBytes(3 * 1024 * 1024) == "3.0 MB")
+        #expect(humanReadableBytes(1024 * 1024 * 1024 * 1024 * 1024) == "1024.0 TB")
+    }
 }
