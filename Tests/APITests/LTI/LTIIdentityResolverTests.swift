@@ -112,6 +112,27 @@ import VaporTesting
         }
     }
 
+    /// An opaque account whose link row is gone (for example, removed by hand)
+    /// is the same person: the launch signs in to it and links it again,
+    /// rather than making a second account.
+    @Test func anOpaqueAccountWithoutItsLinkIsReusedAndLinkedAgain() async throws {
+        try await withApp(app) { _ in
+            let platform = try await makePlatform(trustUsername: false)
+            let first = try await resolve(try launch(subject: "subject-9"), platform)
+            #expect(first.created)
+            try await APILTIIdentity.query(on: app.db).filter(\.$subject == "subject-9").delete()
+
+            let again = try await resolve(try launch(subject: "subject-9"), platform)
+            #expect(!again.created)
+            #expect(again.user.id == first.user.id)
+            let link = try #require(
+                try await APILTIIdentity.query(on: app.db).filter(\.$subject == "subject-9").first())
+            #expect(link.userID == first.user.id)
+            let accounts = try await APIUser.query(on: app.db).filter(\.$username == first.user.username).count()
+            #expect(accounts == 1)
+        }
+    }
+
     @Test func twoConcurrentFirstLaunchesOfOneSubjectShareOneAccount() async throws {
         try await withApp(app) { app in
             let platform = try await makePlatform(trustUsername: false)

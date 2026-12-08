@@ -340,6 +340,88 @@ import VaporTesting
         }
     }
 
+    @Test func loginMatchingTwoRegistrationsWithoutAClientIDIsRefused() async throws {
+        try await withApp(app) { app in
+            try await platform.install(on: app)
+            try await APILTIPlatform(
+                issuer: LTITestPlatform.issuer, clientID: "second-client",
+                deploymentIDs: [LTITestPlatform.deploymentID],
+                authLoginURL: LTITestPlatform.authLoginURL, accessTokenURL: "https://lms.example.edu/token",
+                jwksURL: "https://lms.example.edu/jwks", displayName: "Second LMS", enabled: true
+            ).save(on: app.db)
+            let query = try #require(
+                "iss=\(LTITestPlatform.issuer)&login_hint=x&target_link_uri=http://localhost/lti/launch"
+                    .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed))
+            try await app.asyncTest(.GET, "/lti/login?\(query)") { res in
+                #expect(res.status == .badRequest)
+                #expect(res.body.string.contains(LTILaunchFailure.ambiguousPlatform.reason))
+            }
+            #expect(try await APILTILoginState.query(on: app.db).count() == 0)
+        }
+    }
+
+    @Test func loginPassesTheMessageHintBackToThePlatform() async throws {
+        try await withApp(app) { app in
+            try await platform.install(on: app)
+            let query = try #require(
+                ("iss=\(LTITestPlatform.issuer)&login_hint=x&lti_message_hint=deep-7"
+                    + "&target_link_uri=http://localhost/lti/launch")
+                    .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed))
+            try await app.asyncTest(.GET, "/lti/login?\(query)") { res in
+                #expect(res.status == .seeOther)
+                let location = try #require(res.headers.first(name: .location))
+                let items = try #require(URLComponents(string: location)?.queryItems)
+                #expect(items.first { $0.name == "lti_message_hint" }?.value == "deep-7")
+            }
+        }
+    }
+
+    @Test(arguments: [["state": "some-state"], ["id_token": "some-token"], [:]])
+    func launchWithoutAStateOrATokenIsRefused(form: [String: String]) async throws {
+        try await withApp(app) { app in
+            try await app.asyncTest(
+                .POST, "/lti/launch",
+                beforeRequest: { req in
+                    try req.content.encode(form, as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .badRequest)
+                    #expect(res.body.string.contains(LTILaunchFailure.missingLaunchParameters.reason))
+                })
+        }
+    }
+
+    @Test func platformDisabledBetweenLoginAndLaunchIsRefused() async throws {
+        try await withApp(app) { app in
+            let registered = try await platform.install(on: app)
+            let login = try await login()
+            registered.enabled = false
+            try await registered.save(on: app.db)
+            let token = try await platform.sign(LTITestPlatform.claims(nonce: login.nonce))
+            try await launch(idToken: token, state: login.state, cookie: login.cookie) { res in
+                #expect(res.status == .forbidden)
+                #expect(res.body.string.contains(LTILaunchFailure.platformDisabled.reason))
+            }
+            #expect(try await APILTIIdentity.query(on: app.db).count() == 0)
+        }
+    }
+
+    @Test func trustedUsernameOfAnAdminIsRefusedAtTheLaunch() async throws {
+        try await withApp(app) { app in
+            try await platform.install(on: app, trustUsername: true)
+            try await makeTestUser(on: app, username: "root", role: "admin")
+            let login = try await login()
+            let token = try await platform.sign(
+                LTITestPlatform.claims(nonce: login.nonce, custom: ["username": .string("root")]))
+            try await launch(idToken: token, state: login.state, cookie: login.cookie) { res in
+                #expect(res.status == .forbidden)
+                #expect(res.body.string.contains(LTILaunchFailure.linkRefused.reason))
+                #expect(res.headers.setCookie?["vapor-session"] == nil)
+            }
+            #expect(try await APILTIIdentity.query(on: app.db).count() == 0)
+        }
+    }
+
     @Test func bindPageWithoutAPendingLaunchIsNotFound() async throws {
         try await withApp(app) { app in
             let cookie = try await loginUser(username: "lti_teacher", password: "testpassword", role: "user", on: app)
