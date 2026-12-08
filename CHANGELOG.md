@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.51] - 2026-12-08
+
+### Changed
+
+- **New tests for LTI launch refusals, attached content items and group-name refusals.** The coverage report showed refusals that no test reached. New tests check that an LTI login that matches two registrations without a client ID is refused, that a launch with no state or token is refused, that a launch is refused when its platform was disabled after the login, and that a trusted username that names an admin account is refused at the launch, with the sentence that the error page shows. A test checks that the login passes the platform's message hint back. A test checks that an LTI account that lost its link is used again, not made twice. A test checks that a content item attached to an assignment cannot move to another section on its own. Tests check that a group name over the limit is refused and that each group-file refusal says what to fix. No product code changed.
+
+
 ## [0.6.50] - 2026-12-08
 
 ### Changed
