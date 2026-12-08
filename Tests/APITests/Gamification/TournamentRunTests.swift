@@ -124,6 +124,8 @@ import VaporTesting
             let first = try await slots(app, run)
             #expect(first.map(\.homeSeed) == [1, 4, 2, 3])
             #expect(first.map(\.winnerSeed) == [1, nil, 2, 3])
+            // A bye is stored already decided; the match waits for its result.
+            #expect(first.map { $0.completedAt != nil } == [true, false, true, true])
             #expect(first.filter { $0.matchSubmissionID != nil }.count == 1)
             let match = try await matchSubmission(app, first[1])
             #expect(match.kind == APISubmission.Kind.tournamentMatch)
@@ -138,6 +140,24 @@ import VaporTesting
             #expect(paired.slot.round == 1)
             // A student's own submission is not a match.
             #expect(try await pairedOpponent(for: original, on: app.db) == nil)
+        }
+    }
+
+    /// Seeds follow submission time, not the submission ID. Two entries
+    /// submitted at the same instant are ordered by their IDs.
+    @Test func seedsFollowSubmissionTimeThenTheSubmissionID() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "seedorder", students: 3)
+            let times: [(String, Double)] = [
+                ("seedorder_s1", 2_000_000), ("seedorder_s2", 2_000_000), ("seedorder_s3", 1_000_000),
+            ]
+            for (id, time) in times {
+                let sub = try #require(try await APISubmission.find(id, on: app.db))
+                sub.submittedAt = Date(timeIntervalSince1970: time)
+                try await sub.save(on: app.db)
+            }
+            let run = try await startTournament(setup: fx.setup, schedule: .bracket, startedBy: nil, on: app.db)
+            #expect(run.entrants.map(\.submissionID) == ["seedorder_s3", "seedorder_s1", "seedorder_s2"])
         }
     }
 

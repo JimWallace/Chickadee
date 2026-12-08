@@ -196,6 +196,33 @@ import VaporTesting
         }
     }
 
+    /// The lone row against nobody completes from the collection only when
+    /// the report has no per-match rows. A report with per-match rows that
+    /// do not name it leaves it open.
+    @Test func aReportWithMatchRowsLeavesAnUnnamedRowAgainstNobodyOpen() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "unnamed", manifest: try robinManifest())
+            let chosen = try await claim(app, fx: fx, user: fx.a, submissionID: "unnamed_a1")
+            #expect(chosen.isEmpty)
+            let nobody = ChosenOpponent(champion: nil, identity: JobOpponent.noOpponentIdentity)
+            try await openMatch(
+                testSetupID: fx.setupID, submissionID: "unnamed_a1", opponent: nobody,
+                seed: JobOpponent.matchSeed(submissionID: "unnamed_a1", opponentIdentity: nobody.identity),
+                on: app.db)
+
+            try await recordActivityMatch(
+                setup: try await requireTestSetup(fx.setupID, on: app.db), userID: try fx.a.requireID(),
+                submissionID: "unnamed_a1",
+                outcomes: [outcome("match", metric: 1)],
+                matches: [], on: app.db)
+
+            let row = try #require(
+                try await APIMatchResult.query(on: app.db).filter(\.$submissionID == "unnamed_a1").first())
+            #expect(row.completedAt == nil)
+            #expect(row.won == nil)
+        }
+    }
+
     /// A retest after a classmate resubmitted plays the classmate's newer
     /// entry; the old row against their earlier entry must not stay in the
     /// count (#1744). The claim voids the completed rows before it opens
@@ -502,6 +529,47 @@ import VaporTesting
             #expect(botRow.score == 0.9)
             #expect(botRow.metric == 3)
             #expect(try await standing(app, fx: fx, user: fx.b)?.wins == 1)
+        }
+    }
+
+    /// A re-claim through the batch path (`openMatches`) reopens the
+    /// submission's own row in place, with the new seed. Another
+    /// submission's row against the same opponent stays as it was.
+    @Test func aBatchReclaimReopensOnlyTheSubmissionsOwnRow() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "rebatch", manifest: try robinManifest())
+            _ = try await arInsertSubmission(
+                id: "rebatch_a1", testSetupID: fx.setupID, userID: try fx.a.requireID(), on: app)
+            _ = try await arInsertSubmission(
+                id: "rebatch_b1", testSetupID: fx.setupID, userID: try fx.b.requireID(), on: app)
+            let target = try await arInsertSubmission(
+                id: "rebatch_c1", testSetupID: fx.setupID, userID: try fx.c.requireID(), on: app)
+            let opponent = ChosenOpponent(
+                champion: target, identity: JobOpponent.submissionIdentity(try target.requireID()))
+            for submissionID in ["rebatch_a1", "rebatch_b1"] {
+                try await openMatches(
+                    testSetupID: fx.setupID, submissionID: submissionID,
+                    opponents: [(opponent, "first-\(submissionID)")], on: app.db)
+            }
+            for row in try await APIMatchResult.query(on: app.db).filter(\.$testSetupID == fx.setupID).all() {
+                row.won = true
+                row.completedAt = Date()
+                try await row.update(on: app.db)
+            }
+
+            try await openMatches(
+                testSetupID: fx.setupID, submissionID: "rebatch_a1",
+                opponents: [(opponent, "second-rebatch_a1")], on: app.db)
+
+            let own = try await APIMatchResult.query(on: app.db).filter(\.$submissionID == "rebatch_a1").all()
+            #expect(own.count == 1)
+            #expect(own.first?.seed == "second-rebatch_a1")
+            #expect(own.first?.completedAt == nil)
+            #expect(own.first?.won == nil)
+            let other = try await APIMatchResult.query(on: app.db).filter(\.$submissionID == "rebatch_b1").all()
+            #expect(other.count == 1)
+            #expect(other.first?.seed == "first-rebatch_b1")
+            #expect(other.first?.completedAt != nil)
         }
     }
 
