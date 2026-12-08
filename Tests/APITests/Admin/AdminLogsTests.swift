@@ -129,6 +129,23 @@ private struct StampedRow: Encodable, Sendable, Equatable {
         #expect(last?.result == "Delivered")
         #expect(AdminAlertsPresentation.lastDelivery([], records: []) == nil)
     }
+
+    /// Of two paged firings, the later one is the last delivery, whatever
+    /// the order of the list.
+    @Test func lastDeliveryIsTheLatestPagedFiring() {
+        let earlier = AlertFiringRecord(
+            rule: "runnerOffline", resolved: true, summary: "e", firedAt: "2026-09-30T12:00:00Z",
+            paged: true, delivered: true, deliveryError: nil)
+        let later = AlertFiringRecord(
+            rule: "runnerOffline", resolved: false, summary: "l", firedAt: "2026-09-30T14:00:00Z",
+            paged: true, delivered: false, deliveryError: "timed out")
+        for records in [[earlier, later], [later, earlier]] {
+            let rows = records.map(AdminAlertFiringRow.init)
+            let last = AdminAlertsPresentation.lastDelivery(rows, records: records)
+            #expect(last?.iso == "2026-09-30T14:00:00Z")
+            #expect(last?.result == "Failed")
+        }
+    }
 }
 
 @Suite struct AuditCategoryTileTests {
