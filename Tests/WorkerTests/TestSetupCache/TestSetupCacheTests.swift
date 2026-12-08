@@ -194,10 +194,12 @@ private func makeTestStagingDir(name: String = "test_script.sh") throws -> URL {
     // MARK: - A failed scratch copy keeps the committed entry
 
     /// When the per-job scratch copy cannot be made (here the scratch root
-    /// does not exist), `acquire` throws and leaves no `chickadee_ts_`
-    /// directory. The prepared entry is committed before the copy, so it
-    /// stays: once the scratch root exists, the next acquire is a hit and
-    /// does not populate again.
+    /// is a regular file, so no directory can be made inside it on any
+    /// platform or as any user), `acquire` throws and leaves no
+    /// `chickadee_ts_` directory. A missing scratch root is not enough: on
+    /// Linux, `copyItem` makes the missing parent. The prepared entry is
+    /// committed before the copy, so it stays: once the scratch root is a
+    /// directory, the next acquire is a hit and does not populate again.
     @Test func aFailedScratchCopyThrowsAndKeepsTheEntry() async throws {
         let base = FileManager.default.temporaryDirectory
             .appendingPathComponent("chickadee-scratch-test-\(UUID().uuidString)", isDirectory: true)
@@ -206,6 +208,8 @@ private func makeTestStagingDir(name: String = "test_script.sh") throws -> URL {
         let scratchRoot = base.appendingPathComponent("scratch", isDirectory: true)
         let cache = TestSetupCache(cacheRoot: cacheRoot, scratchRoot: scratchRoot)
         let populateCalls = Counter()
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        try Data("not a directory".utf8).write(to: scratchRoot)
 
         await #expect(throws: (any Error).self) {
             _ = try await cache.acquire(testSetupID: "setup-scratch") {
@@ -214,8 +218,10 @@ private func makeTestStagingDir(name: String = "test_script.sh") throws -> URL {
             }
         }
         #expect(populateCalls.value == 1)
-        #expect(!FileManager.default.fileExists(atPath: scratchRoot.path), "a failed copy must leave nothing behind")
+        let leftOver = try Data(contentsOf: scratchRoot)
+        #expect(leftOver == Data("not a directory".utf8), "a failed copy must leave nothing behind")
 
+        try FileManager.default.removeItem(at: scratchRoot)
         try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
         let result = try await cache.acquire(testSetupID: "setup-scratch") {
             populateCalls.increment()
