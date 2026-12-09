@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.61] - 2026-12-09
+
+### Changed
+
+- **New tests for the round-robin and union sorts, the zip entry cache, composite slot dealing, badge standings and a health-rule summary.** A mutation run on fifteen more APIServer files, and a hand application of the earlier run's sort phantoms, found survivors. New assertions in the suites that already test these types kill them, and two equivalent mutants are recorded with their argument. No product code changed.
+
+
 ## [0.6.60] - 2026-12-09
 
 ### Fixed
