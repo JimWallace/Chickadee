@@ -81,6 +81,34 @@ import Testing
         #expect(kernelspec?["name"] as? String == "xpython")
     }
 
+    private func languageInfoName(afterNormalizing metadataJSON: String) throws -> String? {
+        let json = #"{"nbformat":4,"metadata":\#(metadataJSON),"cells":[]}"#
+        let out = normalizeNotebookForJupyterLite(Data(json.utf8))
+        let obj = try #require((try? JSONSerialization.jsonObject(with: out)) as? [String: Any])
+        let metadata = try #require(obj["metadata"] as? [String: Any])
+        let languageInfo = try #require(metadata["language_info"] as? [String: Any])
+        return languageInfo["name"] as? String
+    }
+
+    // The normalizer fills `language_info.name` only when it is missing or
+    // empty, and keeps a name that the notebook already has. Mutations that
+    // inverted the `!= false` test on each arm (the matched-language arm and
+    // the Python arm) wrote over a present name and left a missing one empty,
+    // and no test read `language_info`.
+    @Test func theLanguageInfoNameIsFilledOnlyWhenItIsMissing() throws {
+        #expect(try languageInfoName(afterNormalizing: #"{"kernelspec":{"name":"ir"}}"#) == "r")
+        #expect(
+            try languageInfoName(
+                afterNormalizing: #"{"kernelspec":{"name":"ir"},"language_info":{"name":"R"}}"#) == "R")
+        #expect(try languageInfoName(afterNormalizing: #"{"kernelspec":{"name":"python3"}}"#) == "python")
+        #expect(
+            try languageInfoName(
+                afterNormalizing: #"{"kernelspec":{"name":"python3"},"language_info":{"name":"python3"}}"#)
+                == "python3")
+        #expect(
+            try languageInfoName(afterNormalizing: #"{"language_info":{"name":""}}"#) == "python")
+    }
+
     @Test func genuinelyUnknownKernelIsLeftUnchanged() throws {
         #expect(try kernelName(afterNormalizing: "julia-1.9") == "julia-1.9")
     }
