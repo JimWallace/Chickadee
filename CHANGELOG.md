@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.62] - 2026-12-09
+
+### Removed
+
+- **Dead code after the stratified-sampling coverage work.** The catch-up sweep in `DatasetMaterializer.apportion` could not run after the budget cap from #3393; the largest-remainder pass always spends the whole budget. The unused setter on `AssignmentRequirement.requirementSpec` is gone too; the getter stays. No change in behaviour, schema or JSON shape.
+
+
 ## [0.6.61] - 2026-12-09
 
 ### Changed
