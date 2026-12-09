@@ -6,16 +6,18 @@ name: Mutation testing (weekly)
 # construction, so chasing a percentage means writing tests for inputs that
 # cannot occur. See docs/mutation-testing-pilot.md.
 #
-# SCOPE: RUNNERCORE + CORE + WORKER -- the whole logic tier. ~15,900 LOC, ~2,650
-# mutants, 12 shards of ~70 minutes. Widened to Core after run 3 came back green
-# at 84%, and to Worker after the 2026-08-25 sweep emptied the survivor queue --
-# one target at a time, after a green run, as the original config planned.
+# SCOPE: RUNNERCORE + CORE + WORKER -- the whole logic tier. ~29,400 LOC by
+# `--plan` on 2026-12-08, ~1,200 inserted mutants (run 48117989506), 12 shards.
+# Widened to Core after run 3 came back green at 84%, and to Worker after the
+# 2026-08-25 sweep emptied the survivor queue -- one target at a time, after a
+# green run, as the original config planned.
 #
-# Twelve shards because the cost is FIXED, not marginal: ~29 minutes per shard
-# for a cold build plus the unmutated baseline (measured across run 3), then a
-# per-mutant cost of one suite run -- ~11-12s with the full suite, measured by
-# probe run 32916211705. ~220 mutants per shard keeps the wall-clock where the
-# 8-shard sweep had it.
+# Twelve shards because the cost is FIXED, not marginal. Measured in run
+# 48117989506 (2026-12-08): ~21-33 minutes per shard for a cold build plus the
+# unmutated baseline, then ~61s per mutant on average (42-99s by shard). The
+# shards are balanced by LOC, not by mutants, so one shard got 22 mutants and
+# another 183. The heaviest needs ~230 minutes. The older ~11-12s per mutant
+# (probe run 32916211705) no longer holds for the widened suite.
 #
 # A CORE SURVIVOR IS WEAKER EVIDENCE THAN A RUNNERCORE OR WORKER ONE. The suite
 # skips APITests, which dominates the runtime, and Core is exercised through it:
@@ -131,11 +133,16 @@ jobs:
     name: "Shard ${{ matrix.shard }}"
     needs: plan
     runs-on: ubuntu-latest
-    # Each shard measures ~70 minutes of mutant testing plus a cold build of the
-    # project inside Muter's copy. Generous, so a slow shard reports rather than
-    # being killed at a ceiling -- a job cancelled at its limit looks identical
-    # to a wedge from the outside.
-    timeout-minutes: 180
+    # Run 48117989506 (2026-12-08) measured ~32 minutes of cold build and
+    # baseline, then ~65s per mutant on the slow shards. Shard 10 holds 183
+    # mutants, so it needs ~230 minutes. The old 180-minute limit cancelled
+    # shards 5, 9 and 10 there, and shards 5, 8, 9 and 10 on 2026-12-02 (run
+    # 46780923670). 300 leaves ~30% margin under GitHub's 360 maximum.
+    # Generous, so a slow shard reports rather than being killed at a ceiling
+    # -- a job cancelled at its limit looks identical to a wedge from the
+    # outside. If a shard nears 300, add shards (shardCount in
+    # Tools/mutation/config.json) rather than raising this again.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:

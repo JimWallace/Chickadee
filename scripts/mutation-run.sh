@@ -142,18 +142,27 @@ for loc, path in files:
     shards[i].append(path)
     load[i] += loc
 if want == "plan":
-    # Constants MEASURED across run 3's three shards, not guessed. The estimate
-    # used to be `mutants * 16s` with no fixed term, which understated an
-    # eight-shard plan by a quarter: the per-mutant cost is lower than the pilot
-    # suggested, and the setup cost it omitted is the larger of the two.
-    FIXED_MIN, PER_MUTANT_S = 29, 9.8
+    # Constants MEASURED in run 48117989506 (2026-12-08), all twelve shards,
+    # from the "Inserting mutant N of M" lines. Fixed cost (cold build plus the
+    # unmutated baseline) was 21-33 min; 32 is the slow end. Per mutant it was
+    # 42-99 s by shard, 61 s on average; 65 s is the slow shards' figure. The
+    # real mutant count was 1,195 over 29,406 LOC, one per ~25 lines, so the
+    # pilot's one-per-6 overstated it fourfold. The old constants (29 min,
+    # 9.8 s, LOC//6, from run 3) printed ~96 min a shard when real shards
+    # needed up to ~230.
+    FIXED_MIN, PER_MUTANT_S, LOC_PER_MUTANT = 32, 65, 25
     total = sum(load)
-    est = lambda loc: FIXED_MIN + (loc // 6) * PER_MUTANT_S / 60
-    print(f"{len(files)} files, {total} LOC, ~{total // 6} mutants across {count} shards")
+    est = lambda loc: FIXED_MIN + (loc // LOC_PER_MUTANT) * PER_MUTANT_S / 60
+    print(f"{len(files)} files, {total} LOC, ~{total // LOC_PER_MUTANT} mutants across {count} shards")
     print(f"  (~{FIXED_MIN} min fixed per shard for the cold build + baseline, "
-          f"then ~{PER_MUTANT_S}s per mutant -- both measured)")
+          f"then ~{PER_MUTANT_S}s per mutant, one mutant per ~{LOC_PER_MUTANT} LOC -- all measured)")
     for i, s in enumerate(shards):
-        print(f"  shard {i}: {len(s):>3} files, {load[i]:>6} LOC, ~{load[i] // 6:>4} mutants, ~{est(load[i]):>4.0f} min")
+        print(f"  shard {i}: {len(s):>3} files, {load[i]:>6} LOC, ~{load[i] // LOC_PER_MUTANT:>4} mutants, ~{est(load[i]):>4.0f} min")
+    # Shards are balanced by LOC, and mutant density is not uniform: on
+    # 2026-12-08 equal-LOC shards held 22 to 183 mutants. Say so, so nobody
+    # sizes a timeout from the mean.
+    print("  note: mutants per LOC vary by file; the heaviest shard measured "
+          "~1.8x the mean (183 mutants, ~230 min)")
     print(f"  wall clock: ~{max(est(l) for l in load):.0f} min")
 else:
     for p in shards[int(want)]:
