@@ -17,7 +17,12 @@ Follow the rules in `Tools/maintenance/README.md`.
       `gh run download RUN_ID -n mutation-report-N -D SCRATCHPAD/shard-N`.
       Treat the survivors in its `report.md` like the survivors of the
       sweep. The workflow files no issue for such a run on purpose, so the
-      steward is the only reader of its report.
+      steward is the only reader of its report. If no such run exists,
+      dispatch one per lost shard with this command:
+      `gh workflow run mutation-weekly.yml --ref main -f only_shard=N`.
+      Each shard has its own concurrency group, so the runs do not cancel
+      each other. Before 2026-12-09 they shared one group, and GitHub
+      cancelled the older of two pending runs.
 2. Ignore the "Phantom mutants" sections. For each real survivor:
    1. Confirm it by hand: make the mutation and run the suite.
    2. Answer it one of three ways:
