@@ -186,10 +186,14 @@ import Testing
 //
 // Protocol: docs/mutation-triage.md -- SURVIVED confirmed before, KILLED after.
 
-// Serialized because every test runs a full `detect()`, and each one spawns
-// every probe at once. Four detections in parallel saturated the mutation
-// sweep's runner until `import pandas` timed out, and the suite compared that
-// timeout against an import that succeeded (2026-10-06 sweep, shards 2, 3, 10).
+// One `detect()` serves every test. A detection spawns every probe at once,
+// and four of them in parallel saturated the mutation sweep's runner until
+// `import pandas` timed out, and the suite compared that timeout against an
+// import that succeeded (2026-10-06 sweep, shards 2, 3, 10). Serialized for
+// the same reason: the host-side checks below spawn interpreters too. Four
+// serial detections also made this the longest suite in the sweep's test
+// command (about 17 s of the WorkerTests run), and the sweep runs that command
+// once per mutant.
 @Suite(.serialized, .timeLimit(.minutes(3))) struct RunnerProfileDetectorGapTests {
 
     /// True when `/usr/bin/env <command>` runs and exits 0 -- the same question
@@ -198,8 +202,13 @@ import Testing
         await toolIsAvailable("which", arguments: [command])
     }
 
+    /// The detection runs once, on first use, and every test reads its result.
+    /// The tests ask different questions of one profile, and none of them
+    /// changes the host between detections.
+    private static let detection = Task { await RunnerProfileDetector(discoveryEnabled: true).detect() }
+
     private static func detectProfile() async throws -> RunnerCapabilityProfile {
-        try #require(await RunnerProfileDetector(discoveryEnabled: true).detect())
+        try #require(await detection.value)
     }
 
     /// Survivor: `:99 RelationalOperatorReplacement` — the `<` ordering
