@@ -277,4 +277,80 @@ import Testing
                 """)
         }
     }
+
+    // MARK: - Loading from a directory
+
+    private static func temporaryPublicDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("kernel-env-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    @Test func aMissingIndexIsRefusedWithItsPathAndTheScriptThatMakesIt() throws {
+        let directory = try Self.temporaryPublicDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let expected = directory.appendingPathComponent(
+            "jupyterlite/xeus/chickadee-octave/importable-modules.json"
+        ).path
+        let error = try #require(throws: KernelEnvironment.LoadError.self) {
+            try KernelEnvironment.load(publicDirectory: directory.path, language: .octave)
+        }
+        let path: String
+        switch error {
+        case .missing(let missingPath): path = missingPath
+        }
+        #expect(path == expected)
+        #expect(error.description.contains("No importable-modules.json at \(expected)."))
+        #expect(error.description.contains("scripts/derive-kernel-modules.py"))
+    }
+
+    @Test func anIndexInTheLanguagesEnvironmentLoadsItsModules() throws {
+        let directory = try Self.temporaryPublicDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let envDirectory = directory.appendingPathComponent("jupyterlite/xeus/chickadee-python")
+        try FileManager.default.createDirectory(at: envDirectory, withIntermediateDirectories: true)
+        try Data(#"{"modules":["numpy"],"stdlibModules":["os"]}"#.utf8)
+            .write(to: envDirectory.appendingPathComponent("importable-modules.json"))
+
+        let environment = try KernelEnvironment.load(publicDirectory: directory.path, language: .python)
+        #expect(environment.language == .python)
+        #expect(environment.packageModules == ["numpy"])
+        #expect(environment.stdlibModules == ["os"])
+        #expect(environment.provides("numpy"))
+        #expect(environment.provides("os"))
+        #expect(!environment.provides("scipy"))
+
+        // The other languages have no index here, so the set loads Python only.
+        let all = KernelEnvironments.load(publicDirectory: directory.path)
+        for language in AssignmentLanguage.allCases {
+            #expect((all[language] != nil) == (language == .python), "\(language)")
+        }
+    }
+
+    @Test func anUnreadableIndexIsADecodingErrorNotAMissingOne() throws {
+        let directory = try Self.temporaryPublicDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let envDirectory = directory.appendingPathComponent("jupyterlite/xeus/chickadee-r")
+        try FileManager.default.createDirectory(at: envDirectory, withIntermediateDirectories: true)
+        try Data(#"{"modules":["dplyr"]}"#.utf8).write(
+            to: envDirectory.appendingPathComponent("importable-modules.json"))
+
+        #expect(throws: DecodingError.self) {
+            try KernelEnvironment.load(publicDirectory: directory.path, language: .r)
+        }
+        #expect(KernelEnvironments.load(publicDirectory: directory.path)[.r] == nil)
+    }
+
+    /// The upload-only languages name an environment that is never vendored,
+    /// so the real checkout loads no inventory for them and checks nothing.
+    @Test func theCheckoutLoadsAnInventoryForEachKernelLanguageOnly() {
+        let all = KernelEnvironments.load(publicDirectory: Self.publicDirectory)
+        for language in [AssignmentLanguage.python, .r, .lua, .octave] {
+            #expect(all[language]?.language == language, "\(language) has a vendored kernel")
+        }
+        for language in [AssignmentLanguage.cpp, .racket, .java] {
+            #expect(all[language] == nil, "\(language) has no vendored kernel")
+        }
+    }
 }
