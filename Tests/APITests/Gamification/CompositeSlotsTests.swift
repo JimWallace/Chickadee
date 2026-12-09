@@ -136,6 +136,25 @@ import VaporTesting
         }
     }
 
+    /// A constraint failure that a retry cannot clear ends the deal after the
+    /// retries, with the error. Here the user does not exist, so every insert
+    /// fails on the foreign key. A batch 11 mutation run left the catch
+    /// clause's `isInsertConflict(error) && attempt < 8` flipped to `||`
+    /// alive: the deal then retries a constraint failure forever, and the
+    /// page or the grading job that asked for the slot never ends.
+    @Test(.timeLimit(.minutes(1)))
+    func aConstraintFailureThatDoesNotClearEndsTheDeal() async throws {
+        try await withTestApp { app in
+            let spec = spec()
+            let f = try await fixture(spec, on: app)
+            await #expect(throws: (any Error).self) {
+                _ = try await CompositeSlots.slot(
+                    in: .course(assignmentID: f.assignmentID), userID: UUID(), spec: spec, on: app.db)
+            }
+            #expect(try await APICompositeSlot.query(on: app.db).count() == 0)
+        }
+    }
+
     // MARK: - The lock
 
     /// A dealt slot locks the structure before any student has submitted.
@@ -206,6 +225,44 @@ import VaporTesting
                 usesReferenceSlot: true, on: app.db)
             #expect(inputs?["composite_slot"] == "0")
             #expect(try await APICompositeSlot.query(on: app.db).count() == 0)
+        }
+    }
+
+    /// A grading job's kind picks its inputs: a student's own run gets their
+    /// dealt slot, and a validation or starter-validation run gets slot 0 and
+    /// deals nothing, whoever is stored as its user. A batch 11 mutation run
+    /// left four mutants in `jobInputs` alive, because no test called it:
+    /// the swapped student ternary, `== validation` to `!=`, and the
+    /// starter-validation `||` to `&&` and `==` to `!=`.
+    @Test func aJobsKindPicksItsCompositeInputs() async throws {
+        try await withTestApp { app in
+            let spec = spec(columns: 3, rows: 2)
+            let f = try await fixture(spec, on: app)
+            let ids = try await students(3, on: app)
+            _ = try await CompositeSlots.slot(
+                in: .course(assignmentID: f.assignmentID), userID: ids[0], spec: spec, on: app.db)
+            let manifest = try #require(f.setup.decodedManifest())
+            func inputs(_ submission: APISubmission) async -> [String: String]? {
+                await CompositeSlots.jobInputs(
+                    manifest: manifest, courseID: f.courseID, assignmentID: f.assignmentID,
+                    submission: submission, on: app.db)
+            }
+
+            let own = try await makeTestSubmission(
+                on: app, id: "job_student", setupID: f.setup.id ?? "", userID: ids[1])
+            #expect(await inputs(own)?["composite_slot"] == "1")
+
+            let validation = try await makeTestSubmission(
+                on: app, id: "job_validation", setupID: f.setup.id ?? "", userID: ids[2],
+                kind: APISubmission.Kind.validation)
+            #expect(await inputs(validation)?["composite_slot"] == "0")
+            let starter = try await makeTestSubmission(
+                on: app, id: "job_starter", setupID: f.setup.id ?? "", userID: ids[2],
+                kind: APISubmission.Kind.starterValidation)
+            #expect(await inputs(starter)?["composite_slot"] == "0")
+
+            let dealt = try await APICompositeSlot.query(on: app.db).all().map(\.userID)
+            #expect(Set(dealt) == [ids[0], ids[1]])
         }
     }
 

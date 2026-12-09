@@ -271,7 +271,7 @@ import VaporTesting
     }
 }
 
-/// The syntax rule on its own: no app.
+/// The syntax rule, and the health rule's decision from it, on their own: no app.
 @Suite struct CourseCodeSyntaxTests {
     @Test(arguments: ["CS135", "cs135", "CS135-F26", "MSCI_100", "STAT.230", "STAT 230", "CSé", "a+b", "a&b"])
     func acceptsASafeCode(code: String) {
@@ -281,5 +281,22 @@ import VaporTesting
     @Test(arguments: ["", ".", "..", "CS/135", "CS\\135", "a?b", "a#b", "50%", "a\tb", "a\nb"])
     func refusesACodeALinkCannotCarry(code: String) {
         #expect(!CourseCodeSyntax.isURLSafe(code))
+    }
+
+    /// The summary names one course in the singular and several in the
+    /// plural. A batch 11 mutation run left the swapped `course` / `courses`
+    /// ternary alive, because no test read the summary text.
+    @Test func theRuleSummaryAgreesInNumberWithTheCourses() {
+        let term = AcademicTerm(year: 2026, season: .fall)
+        let one = decideCourseCodeNotURLSafe(courses: [
+            APICourse(code: "CS/135", name: "One", term: term),
+            APICourse(code: "STAT 230", name: "Safe", term: term),
+        ])
+        #expect(one.summary.hasPrefix("Typed links do not reach course \"CS/135\": "))
+        let two = decideCourseCodeNotURLSafe(courses: [
+            APICourse(code: "CS?136", name: "Two", term: term),
+            APICourse(code: "CS/135", name: "One", term: term),
+        ])
+        #expect(two.summary.hasPrefix("Typed links do not reach courses \"CS/135\", \"CS?136\": "))
     }
 }

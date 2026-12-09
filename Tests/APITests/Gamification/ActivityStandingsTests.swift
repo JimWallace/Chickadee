@@ -598,6 +598,78 @@ import VaporTesting
         #expect(leader.map(\.id) == ["podium", "streak"])
     }
 
+    /// On an equal average score, more wins go first, and on equal wins too,
+    /// more matches played. The rows are written directly, because a played
+    /// round robin of three students cannot give two rows the same average
+    /// and the same wins with a different number of matches. A batch 11
+    /// hand application of the run-10 phantoms found that `a.wins > b.wins`
+    /// to `<` and `a.played > b.played` to `<` survived.
+    @Test func anEqualAverageRanksOnWinsThenOnMatchesPlayed() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "keys", manifest: try robinManifest())
+            let start = Date(timeIntervalSince1970: 1_700_000_000)
+            func row(_ user: APIUser, _ index: Int, played: Int, wins: Int, draws: Int) async throws {
+                try await APIActivityStanding(
+                    testSetupID: fx.setupID, userID: try user.requireID(),
+                    submissionID: "keys_\(index)", played: played, wins: wins, draws: draws,
+                    losses: played - wins - draws, scoreSum: Double(wins) + Double(draws) / 2,
+                    updatedAt: start.addingTimeInterval(Double(index)), groupID: nil
+                ).save(on: app.db)
+            }
+            // All three average 0.5. B: 1 win of 4. A: 1 win of 2. C: no win.
+            try await row(fx.a, 0, played: 2, wins: 1, draws: 0)
+            try await row(fx.b, 1, played: 4, wins: 1, draws: 2)
+            try await row(fx.c, 2, played: 2, wins: 0, draws: 2)
+            let order = try await activityStandings(testSetupID: fx.setupID, on: app.db).map(\.userID)
+            #expect(order == [try fx.b.requireID(), try fx.a.requireID(), try fx.c.requireID()])
+        }
+    }
+
+    /// The history page loads a place only for a standings activity that
+    /// authors an individual badge. The student has a standings row in each
+    /// case below, so only the two-part `where` decides the result. A batch
+    /// 11 mutation run left `== .standings` to `!=` (the badged activity
+    /// loses its place) and the `&&` to `||` (a place loads with no badge to
+    /// read it, or for a setup that is not a standings activity) alive.
+    @Test func aPlaceLoadsOnlyForAStandingsActivityWithAnIndividualBadge() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "place", manifest: try robinManifest())
+            _ = try await arInsertSubmission(
+                id: "place_b1", testSetupID: fx.setupID, userID: try fx.b.requireID(), on: app)
+            let chosen = try await claim(app, fx: fx, user: fx.a, submissionID: "place_a1")
+            try await recordActivityMatch(
+                setup: try await requireTestSetup(fx.setupID, on: app.db), userID: try fx.a.requireID(),
+                submissionID: "place_a1",
+                outcomes: [outcome("match", metric: 1)],
+                matches: chosen.map { report($0, submissionID: "place_a1", won: true, score: 1) },
+                on: app.db)
+            let aID = try fx.a.requireID()
+            #expect(try await standing(app, fx: fx, user: fx.a) != nil)
+
+            let podium = Achievement(
+                id: "podium", name: "Podium", scope: .individual,
+                conditions: [AchievementCondition(signal: .standing, comparator: .atMost, value: 3)],
+                reward: AchievementReward(type: .badge, label: "Podium"))
+            let unbadged = try #require(fx.setup.decodedManifest())
+            var badged = unbadged
+            badged.achievements.append(podium)
+            let notAnActivity = TestProperties(language: nil, achievements: [podium])
+
+            let loaded = try await standingsBySetupID(
+                propsBySetupID: [fx.setupID: badged], userID: aID, on: app.db)
+            #expect(loaded[fx.setupID]?.standing == 1)
+            #expect(loaded[fx.setupID]?.matchesWon == 1)
+            #expect(
+                try await standingsBySetupID(
+                    propsBySetupID: [fx.setupID: unbadged], userID: aID, on: app.db
+                ).isEmpty)
+            #expect(
+                try await standingsBySetupID(
+                    propsBySetupID: [fx.setupID: notAnActivity], userID: aID, on: app.db
+                ).isEmpty)
+        }
+    }
+
     /// Only a `.student` in the setup's course gets a standings row: a staff
     /// validation run completes its rows and stands nowhere.
     @Test func staffNeverStandInTheStandings() async throws {
