@@ -247,6 +247,27 @@ import Testing
         #expect(allocation == [1, 1, 1, 17])
     }
 
+    /// A budget at or past the file's size takes every row and no more. The
+    /// proportional pass once scaled each stratum past its size here
+    /// (`[2, 2]` with a budget of 10 gave `[5, 5]`); the callers guard
+    /// against such a budget, so no student received the wrong rows.
+    @Test(arguments: [
+        (10, [2, 2]),
+        (9, [3, 1, 2]),
+        (6, [3, 1, 2]),
+        (1_000, [40, 1, 7, 2]),
+    ])
+    func apportionOfABudgetPastTheFileTakesEveryRow(sampleSize: Int, sizes: [Int]) {
+        #expect(DatasetMaterializer.apportion(sampleSize: sampleSize, sizes: sizes) == sizes)
+    }
+
+    @Test func apportionOfABudgetOneShortOfTheFileLeavesOneRowOut() {
+        let sizes = [3, 1, 2]
+        let allocation = DatasetMaterializer.apportion(sampleSize: 5, sizes: sizes)
+        #expect(allocation.reduce(0, +) == 5)
+        #expect(zip(allocation, sizes).allSatisfy { $0 <= $1 })
+    }
+
     @Test func apportionWithMoreStrataThanBudgetTakesOneEachInFileOrder() {
         let allocation = DatasetMaterializer.apportion(sampleSize: 2, sizes: [5, 5, 5, 5])
         #expect(allocation == [1, 1, 0, 0])

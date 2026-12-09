@@ -239,11 +239,14 @@ public enum DatasetMaterializer {
         }
 
         var allocation = sizes.map { min(1, $0) }
+        // A budget larger than the file takes every row. Without this cap the
+        // proportional pass below scales each stratum past its size.
+        let budget = min(sampleSize, sizes.reduce(0, +))
         // Hamilton over the rows left after the floor, against each stratum's
         // remaining capacity.
         let spare = sizes.map { max(0, $0 - 1) }
         let spareTotal = spare.reduce(0, +)
-        let remaining = sampleSize - allocation.reduce(0, +)
+        let remaining = budget - allocation.reduce(0, +)
         if remaining > 0, spareTotal > 0 {
             var remainders: [(index: Int, remainder: Int)] = []
             for i in sizes.indices {
@@ -251,7 +254,7 @@ public enum DatasetMaterializer {
                 allocation[i] += exact / spareTotal
                 remainders.append((i, exact % spareTotal))
             }
-            var leftover = sampleSize - allocation.reduce(0, +)
+            var leftover = budget - allocation.reduce(0, +)
             // Largest remainder first; ties by position, so the split is a
             // function of the inputs alone. An `if`, not a ternary: Muter's
             // SwapTernary mangles a ternary whose else-branch is a bare
