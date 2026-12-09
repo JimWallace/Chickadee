@@ -148,4 +148,14 @@ import Testing
             requiredConstructs: ["for_loop", "!while_loop", "lambda", "import:numpy.linalg", "!import:os"])
         try Self.validate(check)
     }
+
+    // A module name may hold an underscore (`import:my_utils`). A mutation that
+    // changed the second `||` of the character test to `&&` made the underscore
+    // legal only in a character that is also a number, so the check refused a
+    // valid module name, and no test held an underscore.
+    @Test func anImportOfAModuleWithAnUnderscoreIsAccepted() throws {
+        let check = NotebookCheck(
+            id: "ast", kind: .astStructure, requiredConstructs: ["import:my_utils", "!import:_private"])
+        try Self.validate(check)
+    }
 }
