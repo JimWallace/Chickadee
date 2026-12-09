@@ -2589,6 +2589,10 @@ body:has(.notebook-header .nb-title-block) .nav {
    image digest, a log path) ran under the next cells. It wraps in its own
    column instead, at every width. */
 .section-items .item-main { overflow-wrap: anywhere; }
+/* A table nested in that cell (a lab roster) sizes its own columns: with
+   `anywhere` inherited, its min-content fell to one character and usernames
+   split mid-word. */
+.section-items .item-main .results-table { overflow-wrap: normal; }
 .section-items-tile { width: 3.25rem; }
 .section-items-status { width: 6.5rem; }
 .section-items-grade { width: 6rem; }

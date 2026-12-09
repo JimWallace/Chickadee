@@ -640,8 +640,11 @@ duplicate.
 - **`.section-items`** — the student dashboard's section list: one
   `.results-table`, five fixed tracks (`.section-items-tile`,
   `.section-items-status`, `.section-items-grade`, `.section-items-actions`,
-  and the flexible name track).  Rows stay in the instructor's order, so section
-  tables do not sort.  A graded row, a material row and a `.section-items-heading`
+  and the flexible name track).  The layout is fixed, so every `.section-items`
+  table opens with a `<colgroup>` naming its tracks; without one the browser
+  splits the row into equal columns (`ElementaryPageGuardTests`,
+  `everySectionListTableDeclaresItsColumns`).  Rows stay in the instructor's
+  order, so section tables do not sort.  A graded row, a material row and a `.section-items-heading`
   row each fill only the cells that apply.  The `thead` is `.visually-hidden`,
   not removed.  Each row leads with an `.item-tile` (in an `.item-tile-cell`),
   a square glyph coloured by `data-kind` (`slides`, `notebook`, `document`,

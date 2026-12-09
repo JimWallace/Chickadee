@@ -98,6 +98,16 @@ import Testing
         }
     }
 
+    @Test func everySectionListTableDeclaresItsColumns() {
+        #expect(
+            Self.renders.contains { $0.html.contains("section-items") },
+            "no fixture renders a section list, so this rule reads nothing")
+        for (page, html) in Self.renders {
+            let broken = RenderedMarkupRules.sectionItemsColgroupViolations(in: html)
+            #expect(broken.isEmpty, "\(page): \(broken)")
+        }
+    }
+
     @Test func scriptsCarryNoInlineCodeAndNoHandlers() {
         for (page, html) in Self.renders {
             let broken = RenderedMarkupRules.scriptViolations(in: html)
@@ -275,5 +285,13 @@ import Testing
         let wired = #"<th data-sort-type="text"><button class="sort-header" type="button">U</button></th>"#
         #expect(orphan(wired).isEmpty)
         #expect(orphan(#"<th class="col-hide-phone">Plain</th>"#).isEmpty)
+
+        let colgroup = RenderedMarkupRules.sectionItemsColgroupViolations
+        #expect(colgroup(#"<table class="results-table section-items"><thead></thead></table>"#).count == 1)
+        #expect(colgroup(#"<table class="section-items"><caption>C</caption><tbody></tbody></table>"#).count == 1)
+        #expect(colgroup(#"<table class="section-items"><colgroup><col></colgroup></table>"#).isEmpty)
+        #expect(colgroup(#"<table class="x"><caption>C</caption><colgroup><col></colgroup></table>"#).isEmpty)
+        #expect(colgroup(#"<table class="section-items--manage"><tbody></tbody></table>"#).isEmpty)
+        #expect(colgroup(#"<table class="results-table"><tbody></tbody></table>"#).isEmpty)
     }
 }

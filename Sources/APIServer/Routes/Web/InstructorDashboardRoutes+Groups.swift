@@ -128,7 +128,7 @@ extension InstructorDashboardRoutes {
             InstructorGroupsPage(
                 page: page, flash: flash, hasActiveCourse: course != nil, courseCode: course?.code ?? "",
                 canEdit: readOnlyNote == nil, readOnlyNote: readOnlyNote, groupSet: panel, learnLinked: learnLinked,
-                learnChoices: learnChoices, showsStudentNumbers: isInstructor,
+                learnChoices: learnChoices,
                 canFetchLabTimes: course != nil && !isArchived)
         }.encodeResponse(for: req)
     }
@@ -189,11 +189,8 @@ extension InstructorDashboardRoutes {
         var rosters: [UUID: [GroupSetPanel.RosterEntry]] = [:]
         for user in users {
             guard let id = user.id, let groupID = groupByUser[id] else { continue }
-            let number = user.studentID?.trimmingCharacters(in: .whitespacesAndNewlines)
             rosters[groupID, default: []].append(
-                GroupSetPanel.RosterEntry(
-                    name: user.displayName ?? user.username, username: user.username,
-                    studentNumber: number?.isEmpty == false ? number : nil))
+                GroupSetPanel.RosterEntry(name: user.displayName ?? user.username, username: user.username))
         }
         return rosters
     }

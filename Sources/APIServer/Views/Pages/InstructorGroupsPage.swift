@@ -30,9 +30,6 @@ struct InstructorGroupsPage: HTML {
     /// The LEARN sources to choose from, read when the instructor pressed
     /// "Read from LEARN"; nil otherwise.
     var learnChoices: LearnSourceChoices?
-    /// The lab rosters show each member's student number: an instructor or
-    /// an admin. A TA reads the rosters without them.
-    var showsStudentNumbers = false
     /// Course staff of a course that is not archived may read the lab times.
     var canFetchLabTimes = false
 
@@ -50,8 +47,7 @@ struct InstructorGroupsPage: HTML {
                 GroupSetSection(
                     csrfToken: page.csrfToken, panel: groupSet, canEdit: canEdit && groupSet.isManual,
                     canChangeSource: canEdit, learnLinked: learnLinked,
-                    readOnlyNote: groupSet.isManual ? readOnlyNote : nil, showsStudentNumbers: showsStudentNumbers,
-                    canFetchLabTimes: canFetchLabTimes)
+                    readOnlyNote: groupSet.isManual ? readOnlyNote : nil, canFetchLabTimes: canFetchLabTimes)
             } else {
                 NoGroupSetSection(
                     csrfToken: page.csrfToken, courseCode: courseCode, canEdit: canEdit, learnLinked: learnLinked,
@@ -171,7 +167,6 @@ private struct GroupSetSection: HTML {
     let canChangeSource: Bool
     let learnLinked: Bool
     let readOnlyNote: String?
-    let showsStudentNumbers: Bool
     let canFetchLabTimes: Bool
 
     var body: some HTML {
@@ -206,8 +201,7 @@ private struct GroupSetSection: HTML {
                 if canEdit { p(.class("section-note")) { "Add a group, or import a CSV file." } }
             } else {
                 GroupRowsTable(
-                    csrfToken: csrfToken, groups: panel.groups, canEdit: canEdit,
-                    showsStudentNumbers: showsStudentNumbers)
+                    csrfToken: csrfToken, groups: panel.groups, canEdit: canEdit)
             }
             if canEdit {
                 p(.class("section-note")) {
@@ -400,10 +394,14 @@ private struct GroupRowsTable: HTML {
     let csrfToken: String
     let groups: [GroupSetPanel.Row]
     let canEdit: Bool
-    let showsStudentNumbers: Bool
 
     var body: some HTML {
         table(.class("results-table section-items section-items--manage")) {
+            colgroup {
+                col(.class("section-items-tile"))
+                col()
+                col(.class("section-items-actions"))
+            }
             thead(.class("visually-hidden")) {
                 tr {
                     th(.custom(name: "scope", value: "col")) { "Type" }
@@ -420,7 +418,7 @@ private struct GroupRowsTable: HTML {
                         td(.class("item-main")) {
                             div(.class("item-title")) { group.name }
                             if let labTimes = group.labTimes { div(.class("item-details")) { labTimes } }
-                            GroupRosterDisclosure(group: group, showsStudentNumbers: showsStudentNumbers)
+                            GroupRosterDisclosure(group: group)
                         }
                         td(.class("item-actions-td")) {
                             if canEdit { GroupRemoveMenu(csrfToken: csrfToken, group: group) }
@@ -437,7 +435,6 @@ private struct GroupRowsTable: HTML {
 /// students"). Closed by default: staff open one lab at a time.
 private struct GroupRosterDisclosure: HTML {
     let group: GroupSetPanel.Row
-    let showsStudentNumbers: Bool
 
     var body: some HTML {
         if group.memberCount + group.pendingCount == 0 {
@@ -450,17 +447,15 @@ private struct GroupRosterDisclosure: HTML {
                     span(.class("visually-hidden")) { " in \(group.name)" }
                 }
                 if let labDates = group.labDates { div(.class("card-meta")) { "Meets \(labDates)." } }
-                GroupRosterTable(group: group, showsStudentNumbers: showsStudentNumbers)
+                GroupRosterTable(group: group)
             }
         }
     }
 }
 
-/// The students of one group, as the Students tab names them, with the
-/// student number for an instructor.
+/// The students of one group, as the Students tab names them.
 private struct GroupRosterTable: HTML {
     let group: GroupSetPanel.Row
-    let showsStudentNumbers: Bool
 
     var body: some HTML {
         table(.class("results-table")) {
@@ -469,9 +464,6 @@ private struct GroupRosterTable: HTML {
                 tr {
                     th(.custom(name: "scope", value: "col")) { "Name" }
                     th(.custom(name: "scope", value: "col")) { "Username" }
-                    if showsStudentNumbers {
-                        th(.custom(name: "scope", value: "col"), .class("col-hide-phone")) { "Student number" }
-                    }
                 }
             }
             tbody {
@@ -487,9 +479,6 @@ private struct GroupRosterTable: HTML {
                             }
                         }
                         td { code { entry.username } }
-                        if showsStudentNumbers {
-                            td(.class("col-hide-phone")) { entry.studentNumber ?? "—" }
-                        }
                     }
                 }
             }
