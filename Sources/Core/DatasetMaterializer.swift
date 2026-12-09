@@ -272,18 +272,13 @@ public enum DatasetMaterializer {
                 }
                 pass += 1
             }
-            // A stratum can be capped out while another still has room (the
-            // proportional pass does not know about caps), so sweep in file
-            // order until the budget is spent or nothing can absorb it.
-            var progressed = true
-            while leftover > 0, progressed {
-                progressed = false
-                for i in sizes.indices where leftover > 0 && allocation[i] < sizes[i] {
-                    allocation[i] += 1
-                    leftover -= 1
-                    progressed = true
-                }
-            }
+            // The loop above always spends the whole budget, so no catch-up
+            // sweep follows it.  `remaining <= spareTotal` (the budget is
+            // capped at the row count), so each floored share is at most its
+            // stratum's spare.  A stratum with a nonzero remainder sits
+            // strictly below its size, the sort puts all of them first, and
+            // `leftover` is a sum of remainders over `spareTotal`, so it is
+            // less than their count.
         }
         return allocation
     }
