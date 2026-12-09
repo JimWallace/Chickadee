@@ -12,10 +12,14 @@ import Testing
 
     private static let draws = 20_000
 
+    /// The draw is a pure function of the seed, so the suite draws seeds
+    /// `0..<draws` once and every share counts over the same specs. Drawing
+    /// them afresh for each share cost about 40 passes of 20,000 draws: 26 s,
+    /// the longest suite in the weekly mutation sweep's test command.
+    private static let drawn: [AvatarSpec] = (0..<UInt64(draws)).map { AvatarSpec.drawn(fromSeed: $0) }
+
     private static func share(_ matches: (AvatarSpec) -> Bool) -> Double {
-        var count = 0
-        for seed in 0..<UInt64(draws) where matches(AvatarSpec.drawn(fromSeed: seed)) { count += 1 }
-        return Double(count) / Double(draws)
+        Double(drawn.count(where: matches)) / Double(draws)
     }
 
     private static func expectedShare<T>(of option: T, among options: [T], weight: (T) -> Int) -> Double
@@ -83,8 +87,7 @@ import Testing
         for accent in AvatarAccent.allCases {
             #expect(abs(Self.share { $0.accent == accent } - 1.0 / accents) < 0.02, "\(accent)")
         }
-        let chickadees = (0..<UInt64(Self.draws)).map { AvatarSpec.drawn(fromSeed: $0) }
-            .filter { $0.species == .chickadee }
+        let chickadees = Self.drawn.filter { $0.species == .chickadee }
         #expect(chickadees.count > 1_000)
         func chickadeeShare(_ matches: (AvatarSpec) -> Bool) -> Double {
             Double(chickadees.count(where: matches)) / Double(chickadees.count)
