@@ -11,8 +11,9 @@ import Vapor
 import VaporTesting
 
 @testable import APIServer
+@testable import Core
 
-@Suite(.serialized) struct NotebookBytesCacheTests {
+@Suite(.serialized, .timeLimit(.minutes(2))) struct NotebookBytesCacheTests {
 
     private func makeFlatNotebookSource(
         dir: URL, name: String, cellText: String
@@ -152,5 +153,146 @@ extension NotebookBytesCacheTests {
         )
         let second = try await cache.notebookData(for: flipped)
         #expect(String(data: second, encoding: .utf8)?.contains("v2") == true)
+    }
+}
+
+// The tests below pin what a cache entry or a remembered miss is valid for:
+// the backing file's (size, mtime). A rewrite that keeps both is served from
+// the cache, as `repeatReadsHitTheCache` shows for a hit.
+extension NotebookBytesCacheTests {
+    /// A whole second, so the file system stores it without rounding and a
+    /// later stat reads back the same `Date`.
+    private static let pinnedMtime = Date(timeIntervalSince1970: 1_760_000_000)
+
+    private static let notebookJSON = """
+        {"cells":[{"cell_type":"code","source":["x = 1"],"metadata":{},"outputs":[],"execution_count":null}],\
+        "metadata":{},"nbformat":4,"nbformat_minor":5}
+        """
+
+    private func pin(_ path: String) throws {
+        try FileManager.default.setAttributes([.modificationDate: Self.pinnedMtime], ofItemAtPath: path)
+    }
+
+    /// Zips `entries` into `zipPath` in the order given, so `unzip -Z1` lists
+    /// them in that order. `writeZipFixture` zips a directory, whose order the
+    /// file system decides.
+    private func writeOrderedZip(at zipPath: String, in dir: URL, entries: [(String, String)]) async throws {
+        let root = dir.appendingPathComponent("ordered-\(UUID().uuidString)", isDirectory: true)
+        for (name, contents) in entries {
+            let fileURL = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try contents.write(to: fileURL, atomically: true, encoding: .utf8)
+        }
+        try await runZipProcessExpectingSuccess(
+            executablePath: "/usr/bin/zip", arguments: ["-q", zipPath] + entries.map(\.0), workingDirectory: root)
+    }
+
+    private func lookupThrows(_ cache: NotebookBytesCache, _ source: NotebookSourceRef) async -> Bool {
+        (try? await cache.notebookData(for: source)) == nil
+    }
+
+    // A remembered miss is valid while the zip's stat is unchanged. Three
+    // mutations broke that: `==` to `!=` on the zip-backed check (no miss was
+    // remembered), `==` to `!=` on the mtime or the size in `absentMatches`
+    // (no remembered miss matched), and `>=` to `<=` on the safety valve (each
+    // new miss dropped the others). Each made the lookup read the zip again.
+    // The second zip holds a notebook under a name of the same length and
+    // with the same bytes, so the zip keeps its size, and the mtime is pinned.
+    @Test func rememberedMissesHoldWhileTheZipStatIsUnchanged() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var sources: [NotebookSourceRef] = []
+        for name in ["miss_a", "miss_b"] {
+            let zipPath = dir.appendingPathComponent("\(name).zip").path
+            try await writeZipFixture(at: zipPath, entries: [("notebook.jsonx", Self.notebookJSON)])
+            try pin(zipPath)
+            sources.append(NotebookSourceRef(notebookPath: nil, zipPath: zipPath, starterNotebook: nil, setupID: name))
+        }
+        let cache = NotebookBytesCache()
+        for source in sources {
+            #expect(await lookupThrows(cache, source))
+        }
+
+        for source in sources {
+            let sizeBefore = try FileManager.default.attributesOfItem(atPath: source.zipPath)[.size] as? UInt64
+            let replacement = dir.appendingPathComponent("replacement.zip").path
+            try await writeZipFixture(at: replacement, entries: [("notebook.ipynb", Self.notebookJSON)])
+            _ = try FileManager.default.replaceItemAt(
+                URL(fileURLWithPath: source.zipPath), withItemAt: URL(fileURLWithPath: replacement))
+            try pin(source.zipPath)
+            let sizeAfter = try FileManager.default.attributesOfItem(atPath: source.zipPath)[.size] as? UInt64
+            try #require(sizeBefore == sizeAfter, "the replacement zip must keep the size")
+        }
+
+        for source in sources {
+            #expect(await lookupThrows(cache, source), "an unchanged stat serves the remembered miss")
+        }
+        // A new mtime ends the remembered miss: the zip now holds a notebook.
+        try FileManager.default.setAttributes(
+            [.modificationDate: Self.pinnedMtime.addingTimeInterval(60)], ofItemAtPath: sources[0].zipPath)
+        #expect(await lookupThrows(cache, sources[0]) == false)
+    }
+
+    // The byte budget evicts the least recently used entry. Removing the
+    // `append` in `touch` left the recency list empty, and `||` to `&&` in the
+    // eviction loop asked for both limits at once, so in both mutants nothing
+    // was evicted and an entry past the budget was still served.
+    @Test func theByteBudgetEvictsOnlyTheLeastRecentlyUsedEntry() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let padding = String(repeating: "# pad\\n", count: 100)
+        var sources: [String: NotebookSourceRef] = [:]
+        for name in ["lru_a", "lru_b", "lru_c"] {
+            let (source, path) = try makeFlatNotebookSource(dir: dir, name: name, cellText: padding + "old")
+            try pin(path)
+            sources[name] = source
+        }
+        let sourceA = try #require(sources["lru_a"])
+        let sourceB = try #require(sources["lru_b"])
+        let sourceC = try #require(sources["lru_c"])
+        let oneSize = try await NotebookBytesCache().notebookData(for: sourceA).count
+        let cache = NotebookBytesCache(maxEntries: 10, maxTotalBytes: oneSize * 2 + 10)
+        _ = try await cache.notebookData(for: sourceA)
+        _ = try await cache.notebookData(for: sourceB)
+        _ = try await cache.notebookData(for: sourceA)  // A is now the most recent
+        _ = try await cache.notebookData(for: sourceC)  // evicts B
+
+        // The same length of text and the pinned mtime: only an evicted
+        // entry reads the new text.
+        for name in ["lru_a", "lru_b"] {
+            let (_, path) = try makeFlatNotebookSource(dir: dir, name: name, cellText: padding + "new")
+            try pin(path)
+        }
+        let dataA = try await cache.notebookData(for: sourceA)
+        let dataB = try await cache.notebookData(for: sourceB)
+        #expect(String(data: dataA, encoding: .utf8)?.contains("old") == true, "A was used last and stays")
+        #expect(String(data: dataB, encoding: .utf8)?.contains("new") == true, "B was evicted and is read again")
+    }
+
+    // A setup with no starter name takes `assignment.ipynb` before any other
+    // notebook in its zip, and any `.ipynb` when there is no
+    // `assignment.ipynb`. Removing the `assignment.ipynb` step took the first
+    // notebook listed; removing the step that adds every `.ipynb` left a zip
+    // whose only notebook has another name without a notebook.
+    @Test func aZipNotebookIsChosenByAssignmentNameThenAnyNotebook() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let other = Self.notebookJSON.replacingOccurrences(of: "x = 1", with: "x = 9")
+
+        let preferred = dir.appendingPathComponent("preferred.zip").path
+        try await writeOrderedZip(
+            at: preferred, in: dir, entries: [("notes.ipynb", other), ("assignment.ipynb", Self.notebookJSON)])
+        try #require(await listZipEntries(zipPath: preferred) == ["notes.ipynb", "assignment.ipynb"])
+        let source = NotebookSourceRef(notebookPath: nil, zipPath: preferred, starterNotebook: nil, setupID: "pref")
+        let chosen = try await NotebookBytesCache().notebookData(for: source)
+        #expect(String(data: chosen, encoding: .utf8)?.contains("x = 1") == true)
+
+        let anyName = dir.appendingPathComponent("any-name.zip").path
+        try await writeOrderedZip(
+            at: anyName, in: dir, entries: [("README.md", "read me"), ("work.ipynb", Self.notebookJSON)])
+        let fallback = NotebookSourceRef(notebookPath: nil, zipPath: anyName, starterNotebook: nil, setupID: "any")
+        let data = try await NotebookBytesCache().notebookData(for: fallback)
+        #expect(String(data: data, encoding: .utf8)?.contains("x = 1") == true)
     }
 }

@@ -160,3 +160,100 @@ import Testing
         #expect(results.allSatisfy { $0 == expected })
     }
 }
+
+// The tests below tell a cached text from a fresh read as
+// `aZipWithADirectoryPastTheEndRecordWindowIsCached` does: they break the
+// entry's local header in place, with the size, the modification date and the
+// central directory kept. `unzip` then reads nothing, so a text that still
+// comes back came from the cache.
+extension ZipScriptTextCacheTests {
+    private static let pinned = Date(timeIntervalSince1970: 1_750_000_000)
+
+    /// Writes a zip of one `test_a.sh` with `text`, with the pinned date.
+    private func writePinnedZip(name: String, text: String, arguments: [String] = []) async throws -> String {
+        let sourceDir = tempDir.appendingPathComponent("\(name)-src")
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        try text.write(to: sourceDir.appendingPathComponent("test_a.sh"), atomically: true, encoding: .utf8)
+        let zipPath = tempDir.appendingPathComponent("\(name).zip").path
+        try await runZipProcessExpectingSuccess(
+            executablePath: "/usr/bin/zip", arguments: ["-q"] + arguments + [zipPath, "test_a.sh"],
+            workingDirectory: sourceDir)
+        try FileManager.default.setAttributes([.modificationDate: Self.pinned], ofItemAtPath: zipPath)
+        return zipPath
+    }
+
+    /// Breaks the local header of `test_a.sh` and puts the pinned date back.
+    private func breakLocalHeader(ofZipAt zipPath: String) throws {
+        var bytes = try Data(contentsOf: URL(fileURLWithPath: zipPath))
+        // The first `test_a.sh` in the file is in its local header, 30 bytes
+        // past that header's signature.
+        let nameRange = try #require(bytes.range(of: Data("test_a.sh".utf8)))
+        let signatureStart = nameRange.lowerBound - 30
+        try #require(bytes[signatureStart..<signatureStart + 4] == Data([0x50, 0x4B, 0x03, 0x04]))
+        bytes.replaceSubrange(signatureStart..<signatureStart + 4, with: Data([0, 0, 0, 0]))
+        try bytes.write(to: URL(fileURLWithPath: zipPath))
+        try FileManager.default.setAttributes([.modificationDate: Self.pinned], ofItemAtPath: zipPath)
+        try #require(
+            try Data(contentsOf: URL(fileURLWithPath: zipPath)).count == bytes.count, "the size must stay the same")
+    }
+
+    // The cache is dropped only when it holds `maxZips` zips or the new texts
+    // pass the byte budget. `>=` to `<=` on the zip count, and `>` to `<` on
+    // the bytes, dropped it on every store, so a second zip evicted the first.
+    @Test func aSecondZipDoesNotDropTheFirst() async throws {
+        let first = try await writePinnedZip(name: "first", text: "echo 1\n")
+        let second = try await writePinnedZip(name: "second", text: "echo 2\n")
+        let cache = ZipScriptTextCache()
+        #expect(await cache.texts(zipPath: first, filenames: ["test_a.sh"]) == ["test_a.sh": "echo 1\n"])
+        #expect(await cache.texts(zipPath: second, filenames: ["test_a.sh"]) == ["test_a.sh": "echo 2\n"])
+
+        try breakLocalHeader(ofZipAt: first)
+        #expect(await readOneByOne(zipPath: first, filenames: ["test_a.sh"]).isEmpty)
+        #expect(await cache.texts(zipPath: first, filenames: ["test_a.sh"]) == ["test_a.sh": "echo 1\n"])
+    }
+
+    // Texts that pass the byte budget drop the cache, whatever the zip count.
+    // `||` to `&&` asked for both valves at once, so a cache of one zip was
+    // never dropped and grew past the budget.
+    @Test func textsPastTheByteBudgetDropTheCache() async throws {
+        let small = try await writePinnedZip(name: "small", text: "echo 1\n")
+        // 32 MiB in all with the 7 bytes above, less 2: the large text alone
+        // fits the budget, and the two together do not.
+        let large = try await writePinnedZip(
+            name: "large", text: String(repeating: "x", count: 32 * 1024 * 1024 - 5))
+        let cache = ZipScriptTextCache()
+        #expect(await cache.texts(zipPath: small, filenames: ["test_a.sh"]) == ["test_a.sh": "echo 1\n"])
+        #expect(
+            await cache.texts(zipPath: large, filenames: ["test_a.sh"])["test_a.sh"]?.utf8.count == 32 * 1024 * 1024 - 5
+        )
+
+        try breakLocalHeader(ofZipAt: small)
+        #expect(await cache.texts(zipPath: small, filenames: ["test_a.sh"]).isEmpty, "the small zip is read again")
+    }
+
+    // A ZIP64 archive keeps its ZIP64 end records between the central
+    // directory and the end record. When the end record still holds the real
+    // offset and size, the directory ends before the end record, and the
+    // archive is fingerprinted and cached. `<=` to `>=` in the bounds check
+    // refused such a directory, so every request read the zip again.
+    @Test func aZipWithZip64EndRecordsAndRealOffsetsIsCached() async throws {
+        let zipPath = try await writePinnedZip(name: "zip64", text: "echo 1\n", arguments: ["-fz"])
+        var bytes = try Data(contentsOf: URL(fileURLWithPath: zipPath))
+        let endRecord = try #require(bytes.range(of: Data([0x50, 0x4B, 0x05, 0x06]), options: .backwards)).lowerBound
+        let zip64Record = try #require(bytes.range(of: Data([0x50, 0x4B, 0x06, 0x06]))).lowerBound
+        // `zip -fz` writes 0xFFFFFFFF as the offset; put the real one back, from
+        // the ZIP64 end record (8 bytes at offset 48), in the 4 bytes at 16.
+        let offsetBytes = bytes[(zip64Record + 48)..<(zip64Record + 52)]
+        try #require(bytes[(zip64Record + 52)..<(zip64Record + 56)] == Data([0, 0, 0, 0]))
+        bytes.replaceSubrange((endRecord + 16)..<(endRecord + 20), with: offsetBytes)
+        try bytes.write(to: URL(fileURLWithPath: zipPath))
+        try FileManager.default.setAttributes([.modificationDate: Self.pinned], ofItemAtPath: zipPath)
+        try #require(await readOneByOne(zipPath: zipPath, filenames: ["test_a.sh"]) == ["test_a.sh": "echo 1\n"])
+
+        let cache = ZipScriptTextCache()
+        #expect(await cache.texts(zipPath: zipPath, filenames: ["test_a.sh"]) == ["test_a.sh": "echo 1\n"])
+        try breakLocalHeader(ofZipAt: zipPath)
+        #expect(await readOneByOne(zipPath: zipPath, filenames: ["test_a.sh"]).isEmpty)
+        #expect(await cache.texts(zipPath: zipPath, filenames: ["test_a.sh"]) == ["test_a.sh": "echo 1\n"])
+    }
+}
