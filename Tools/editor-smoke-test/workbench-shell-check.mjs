@@ -26,6 +26,7 @@ import { chromium, webkit, firefox } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { seedInstructorAssignment } from "./seed.mjs";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 
 const BROWSERS = { chromium, webkit, firefox };
 const browserName = process.env.SMOKE_BROWSER || "chromium";
@@ -104,6 +105,7 @@ async function main() {
   // console of every frame, and a trace. Neither changes what the check does.
   const consoleLines = [];
   if (shots) await context.tracing.start({ screenshots: true, snapshots: true });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
   page.on("console", (m) => consoleLines.push(`[${new Date().toISOString()}] ${m.type()} ${m.text()}`));
   page.on("pageerror", (e) => consoleLines.push(`[${new Date().toISOString()}] pageerror ${(e && e.message) || e}`));
@@ -150,7 +152,7 @@ async function main() {
     await page.goto(`${baseURL}/instructor/${seeded.assignmentID}/workbench?file=assignment&view=personalized`, {
       waitUntil: "domcontentloaded",
     });
-    await waitFor("ck:kernel idle", async () => (await events("ck:kernel")).some((d) => d.status === "idle"), KERNEL_BOOT_MS);
+    await kernelBoot.guard(page, waitFor("ck:kernel idle", async () => (await events("ck:kernel")).some((d) => d.status === "idle"), KERNEL_BOOT_MS));
 
     // (1) The rail.
     const items = page.locator("#wb-rail .outline-row[data-item-id]");

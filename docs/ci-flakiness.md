@@ -556,11 +556,15 @@ never reaches idle), but on chromium, where Family 2 says a hang is rarer.
 Chromium legs of `smoke` have no retry, so one hit makes the gate red.
 
 **What is not known.** Why the kernel stops between the package unpack and
-idle. The probes do not keep the browser console of the editor frame, and
-the server does not log the body of the `client-diagnostics` beacons. The
-next step is to capture them: on a kernel-wait timeout, print the
-`kernel_phase` events (`window.__ckKernelDiag`) and the editor-frame console
-of the failed probe.
+idle. The two hits above have no browser console and no `kernel_phase`
+events, and the server does not log the body of the `client-diagnostics`
+beacons. Since 2026-12-09 each probe prints a "kernel-boot diagnostics"
+block on a kernel-wait timeout
+(`Tools/editor-smoke-test/kernel-boot-diagnostics.mjs`): the kernel-diag
+events that the editor posted (`window.__ckKernelDiag`) and the console of
+the page, its frames and the kernel worker. The next step is to read that
+block at the next hit: the last `kernel_phase` and any `kernel_error` show
+where the boot stopped, and the worker console shows why.
 
 **Handling.** Not your diff. Re-run the failed jobs once. Add the hit to the
 table. Do not add a chromium retry or a longer kernel wait to make it green:

@@ -27,6 +27,7 @@
 
 import { chromium, webkit, firefox } from "playwright";
 import { request as pwRequest } from "playwright";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 import JSZip from "jszip";
 
 const BROWSERS = { chromium, webkit, firefox };
@@ -231,6 +232,7 @@ async function main() {
       });
     } catch (_) { /* ignore */ }
   });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
 
   // Stray-tab guard. Notebook 7 opens each document in its own browser tab via
@@ -359,6 +361,7 @@ async function main() {
       await page.waitForTimeout(1000);
     }
     if (!sawIdle) {
+      await kernelBoot.report(page);
       const diag = await page.evaluate(() => window.__ckKernelDiag || []).catch(() => []);
       let smProbe = "(probe failed)";
       try {
