@@ -79,8 +79,18 @@ on:
 permissions:
   contents: read
 
+# One group per shard for an `only_shard` dispatch, and one group ("sweep") for
+# the full sweep, scheduled or dispatched. GitHub keeps at most ONE pending run
+# per group, and a newer pending run cancels the older one. With a single
+# group, three back-to-back dispatches for the shards that the 2026-12-08 sweep
+# lost went wrong: run 48234164216 (shard 5) started, run 48234167743 (shard 9)
+# was cancelled with no jobs when 48234171683 (shard 10) queued, and shard 10
+# waited ~4 h behind shard 5. A full sweep and a single-shard run may overlap:
+# each mutates its own copy on its own runner, and only the sweep runs
+# `file-issue` (the issue and the trend commit). Two full sweeps still never
+# run at once. On `schedule`, `inputs.only_shard` is empty, so it is "sweep".
 concurrency:
-  group: mutation-weekly
+  group: mutation-weekly-${{ inputs.only_shard || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
