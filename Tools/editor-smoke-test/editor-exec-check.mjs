@@ -55,6 +55,7 @@
 
 import { chromium, webkit, firefox } from "playwright";
 import { request as pwRequest } from "playwright";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 import JSZip from "jszip";
 
 const BROWSERS = { chromium, webkit, firefox };
@@ -207,6 +208,7 @@ async function probeOnce(browser, storageState, notebookURL) {
       });
     } catch (_) { /* ignore */ }
   });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
   const errors = [];
   // Console "Failed to load resource" messages don't carry the URL in their
@@ -273,6 +275,7 @@ async function probeOnce(browser, storageState, notebookURL) {
       result.note = "kernel never reported idle";
       result.bootStall = true;
       result.diag = await readDiag();
+      await kernelBoot.report(page, "boot-stall: kernel never reported idle");
       return result;
     }
 

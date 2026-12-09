@@ -26,6 +26,7 @@
 
 import { chromium, webkit, firefox } from "playwright";
 import { request as pwRequest } from "playwright";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 import { seedInstructorAssignment } from "./seed.mjs";
 
 const BROWSERS = { chromium, webkit, firefox };
@@ -135,6 +136,7 @@ async function main() {
       });
     } catch (_) { /* ignore */ }
   });
+  const kernelBoot = await recordKernelBoot(context);
   const log = { console: [], contents: [] };
   context.on("console", (m) => log.console.push(m.text()));
   const notebookSaves = [];
@@ -163,6 +165,7 @@ async function main() {
     }
     if (!(await page.locator("#wb-save").count())) return fail("no workbench Save: not the authoring page");
     if (!(await waitForKernelIdle(page, idleDeadline))) {
+      await kernelBoot.report(page);
       const phases = await page.evaluate(() => (window.__ckKernelDiag || [])
         .filter((d) => d.kind === "kernel_phase" || d.kind === "kernel_error").map((d) => d.source)).catch(() => []);
       return fail(`the kernel did not reach idle within ${KERNEL_BOOT_MS}ms as a non-admin instructor`,
