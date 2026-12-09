@@ -11,6 +11,17 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.58] - 2026-12-09
+
+### Changed
+
+- **The mutation sweep's test command runs about twice as fast.** `AvatarDrawWeightTests` drew the same 20,000 avatars again for each of about 40 shares; it now draws them once (26 s to 2 s alone). `RunnerProfileDetectorGapTests` ran a full capability detection in each of four tests; one detection now serves all four (16 s to 7 s alone). The assertions are unchanged. The sweep runs this command once per mutant.
+
+### Changed
+
+- **Editor smoke probes: kernel-boot report on a kernel-wait timeout.** When a probe in `Tools/editor-smoke-test/` waits for the kernel to reach idle and the wait expires, it now prints the `kernel_phase` and `kernel_error` events that the editor posted (`window.__ckKernelDiag`) and the console lines of the page, its frames and the kernel worker. The shared helper is `kernel-boot-diagnostics.mjs`. No timeout, retry or verdict changed. This collects the data that `docs/ci-flakiness.md` Family 11 needs, and the Family 11 entry now says where to read it.
+
+
 ## [0.6.57] - 2026-12-09
 
 ### Fixed
