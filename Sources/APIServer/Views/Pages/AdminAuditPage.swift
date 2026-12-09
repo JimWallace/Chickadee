@@ -50,6 +50,7 @@ struct AdminAuditPage: HTML {
                     // first, so a client-side re-sort would offer "oldest" rows
                     // that are only the oldest of that window.
                     table(.class("results-table section-items section-items--manage")) {
+                        colgroup { col() }
                         thead(.class("visually-hidden")) {
                             tr { th(.custom(name: "scope", value: "col")) { "Entries" } }
                         }

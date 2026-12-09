@@ -72,6 +72,17 @@ and whether the change's fixture holds one. A fixture with only short strings
 is a finding: a Deployment history digest ran under the Result pill because
 no fixture had one.
 
+For any table the change adds or edits, read its CSS, not only its classes.
+A `table-layout: fixed` table (every `.section-items` list) sizes its columns
+from the `<colgroup>` alone: with none, each column gets an equal share, and a
+three-column row puts its title in the middle third. A table nested inside a
+cell inherits that cell's text properties: `overflow-wrap: anywhere` on
+`.section-items .item-main` let a nested roster shrink each column to one
+character. For each column, say what width it gets and from which rule. The
+Groups tab's lab roster shipped through this review with usernames split
+mid-word ("a8my / ers"), because the review checked the vocabulary and never
+asked how wide the columns would be.
+
 Two things you do not review. Do not repeat what the guards enforce: token
 values, class resolution, inline styles, the ratchets. Do not review Swift
 logic, tests or JavaScript behaviour that has no rendering; a `-core.js`

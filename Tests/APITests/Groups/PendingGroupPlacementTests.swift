@@ -241,7 +241,7 @@ private struct PendingFakeLearn: BrightSpaceGrading {
             #expect(page.contains("0 students · 1 pending"), "Lab 102")
             #expect(page.contains("Students in Lab 101"), "each lab opens its roster")
             #expect(page.contains("PND6_ada"))
-            #expect(!page.contains("20000001"), "a TA does not see student numbers")
+            #expect(!page.contains("20000001"), "the lab roster shows no student number")
             #expect(page.contains("PND6_bea"))
             #expect(page.contains(">Pending<"), "a pending student is marked")
             #expect(!page.contains("PND6_dee"), "not on the classlist, so in no lab")
@@ -254,7 +254,7 @@ private struct PendingFakeLearn: BrightSpaceGrading {
         }
     }
 
-    @Test func aManualSetListsItsEnrolledMembersWithStudentNumbersForAnInstructor() async throws {
+    @Test func aManualSetListsItsEnrolledMembersWithoutStudentNumbers() async throws {
         try await withApp(app) { app in
             let courseID = try await makeTestCourse(on: app, code: "PND7", mode: .closed).requireID()
             let set = try await CourseGroupStore.createSet(courseID: courseID, name: "Teams", on: app.db)
@@ -270,7 +270,7 @@ private struct PendingFakeLearn: BrightSpaceGrading {
             let page = try await getHTML("/instructor/groups", cookie: instructor, on: app)
             #expect(page.contains("Students in Team A"))
             #expect(page.contains("pnd7_ada"))
-            #expect(page.contains("20000077"), "an instructor sees the student number")
+            #expect(!page.contains("20000077"), "the lab roster shows no student number")
             #expect(!page.contains(">Pending<"))
         }
     }

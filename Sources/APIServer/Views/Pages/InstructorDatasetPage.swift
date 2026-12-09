@@ -303,6 +303,10 @@ private struct DatasetUsageSection: HTML {
                 p(.class("empty")) { "No assignment attaches this dataset." }
             } else {
                 table(.class("results-table section-items")) {
+                    colgroup {
+                        col()
+                        col(.class("section-items-status"))
+                    }
                     thead(.class("visually-hidden")) {
                         tr {
                             th(.custom(name: "scope", value: "col")) { "Assignment" }

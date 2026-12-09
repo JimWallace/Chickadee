@@ -111,6 +111,11 @@ struct InstructorMCPPage: HTML {
 
     private var feedbackTable: some HTML {
         table(.class("results-table section-items")) {
+            colgroup {
+                col(.class("section-items-tile"))
+                col()
+                col(.class("section-items-status"))
+            }
             thead(.class("visually-hidden")) {
                 tr {
                     th(.custom(name: "scope", value: "col")) { "Type" }
