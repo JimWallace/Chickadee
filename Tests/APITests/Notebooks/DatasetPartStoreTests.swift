@@ -1,3 +1,4 @@
+import ChickadeeTestSupport
 import Core
 import Foundation
 import Testing
@@ -143,6 +144,30 @@ import Testing
         DatasetPartStore.sweep(setupDirectory: partsRoot + "setup/", keeping: [twoFingerprint], now: Date())
 
         #expect(!fm.fileExists(atPath: two + DatasetPartStore.supersededMarkerName))
+    }
+
+    /// A directory at the target without a header is not a published
+    /// fingerprint: the publish cannot move over it, and the error names the
+    /// target. The staging directory is removed.
+    @Test("A target that holds no header is not taken for a published fingerprint")
+    func aTargetWithoutAHeaderFailsThePublish() throws {
+        let spec = spec(2)
+        let fingerprint = try #require(DatasetPartStore.fingerprint(spec: spec, sourcePath: source))
+        let target = DatasetPartStore.directory(root: partsRoot, setupID: "setup", fingerprint: fingerprint)
+        try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true)
+        try "partial".write(toFile: target + "stray", atomically: true, encoding: .utf8)
+
+        let error = try #require(throws: DatasetPartStoreError.self) {
+            try DatasetPartStore.ensureParts(
+                spec: spec, sourcePath: source, root: partsRoot, setupID: "setup", fingerprint: fingerprint,
+                keeping: [])
+        }
+        guard case .writeFailed(let path, _) = error else {
+            throw IssueRecorded("expected writeFailed, got \(error)")
+        }
+        #expect(path == target)
+        let entries = try FileManager.default.contentsOfDirectory(atPath: partsRoot + "setup")
+        #expect(!entries.contains { $0.hasPrefix(".tmp-") })
     }
 
     @Test("A missing source has no fingerprint")

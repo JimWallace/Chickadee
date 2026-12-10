@@ -185,6 +185,21 @@ import Testing
         #expect(!UWScheduleError.notListed(course: "HLTH 230", termCode: 1271).isPageChange)
     }
 
+    /// The Groups tab shows the summary, and the log shows the description. A
+    /// fetch failure keeps its raw reason out of the summary and in the log.
+    @Test func aFetchFailureKeepsItsReasonForTheLog() {
+        let error = UWScheduleError.fetchFailed("HTTP 503")
+        #expect(!error.summary.contains("503"))
+        #expect(error.summary.contains("stored lab times are kept"))
+        #expect(error.description.contains("(HTTP 503)"))
+    }
+
+    @Test func anUnreadableCourseCodeNamesTheCodeInBothTexts() {
+        let error = UWScheduleError.unreadableCourseCode("LAB-1")
+        #expect(error.summary.contains("The course code LAB-1 is not a subject and a catalog number"))
+        #expect(error.description == error.summary)
+    }
+
     // MARK: - Times
 
     /// Printed hour, printed minute, and minutes after midnight.
