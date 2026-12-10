@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.67] - 2026-12-10
+
+### Fixed
+
+- **The `contract-change` check no longer shows a cancelled run.** A pull request that was opened with labels ran the check once for each event, and all runs but one were cancelled. Now a label event runs the check only for the `minor-release` label.
+
+
 ## [0.6.66] - 2026-12-09
 
 ### Fixed
