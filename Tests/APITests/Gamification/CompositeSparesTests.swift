@@ -8,6 +8,7 @@
 import Core
 import Fluent
 import Foundation
+import Logging
 import Testing
 import Vapor
 import VaporTesting
@@ -190,6 +191,12 @@ import VaporTesting
             #expect(try await request(f, for: mine, on: app) == 1)
             let first = try await spare(f, slot: 1, on: app)
             try await finish(f, slot: 1, status: .fail, data: sparePixels, on: app)
+            // A failed spare keeps its valid render, so `data` alone does not
+            // make it pass. A mutation run (batch 14) changed the `&&` in
+            // `status` to `||` and no test saw it.
+            #expect(
+                try await CompositeSpares.status(assignmentID: f.assignmentID, userID: mine, on: app.db)
+                    == [CompositeSpares.Status(slot: 1, grading: false, passed: false)])
             #expect(try await CompositeSpares.holes(assignmentID: f.assignmentID, spec: spec(), on: app.db) == [1, 2])
 
             #expect(try await request(f, for: mine, on: app) == 2, "the same code fails slot 1 again")
@@ -278,6 +285,21 @@ import VaporTesting
             let inputs = await CompositeSlots.jobInputs(
                 manifest: manifest, courseID: f.courseID, assignmentID: f.assignmentID, submission: job, on: app.db)
             #expect(inputs == spec().inputs(forSlot: slot).mapValues(AssignmentLanguage.python.literal))
+        }
+    }
+
+    /// A spare job whose row is gone (the spare was removed while the job
+    /// waited) gets no inputs, and the warning is the one sign of why. A
+    /// mutation run (batch 14) removed the warning and no test saw it.
+    @Test func aSpareJobWithNoRowGetsNoInputsAndAWarning() async throws {
+        try await withTestApp { app in
+            let f = try await fixture("norow", on: app)
+            let manifest = try #require(try await setup(f, on: app).decodedManifest())
+            let log = CapturedLog()
+            let inputs = await CompositeSpares.gradingInputs(
+                manifest: manifest, submissionID: "spare_gone", on: app.db.logging(to: log.logger))
+            #expect(inputs == nil)
+            #expect(log.contains(.warning, "composite: spare job spare_gone has no spare row"))
         }
     }
 

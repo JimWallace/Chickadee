@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests from the fourteenth APIServer mutation batch.** Mutation runs on nineteen more APIServer files found survivors in the user-agent checks (`EditorBrowserEngine`, `SupportedBrowserMatrix`), the class composite spares and references, the dataset deals and the dashboard card series. New tests pin each iOS device token, each non-WebKit token, both halves of the Safari signature, the status and progress of a render that fails, the warnings for a job whose row is gone, which datasets an undealt student does not see, the bounded retry of a deal, the per-bucket student and assignment counts, the 30-day reach of the instructor cards, and a queue spike before the window opens.
