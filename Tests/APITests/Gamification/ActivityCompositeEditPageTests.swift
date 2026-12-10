@@ -95,6 +95,28 @@ import VaporTesting
         #expect(facts(showFailed: false).showFailedLabel == "Hidden")
     }
 
+    /// A count layout fills only the count field and names its slots; the
+    /// reference label says how far the reference render is, or that it is
+    /// not prepared.
+    @Test func aCountLayoutAndTheReferenceProgressAreLabelled() {
+        let shape = CompositeContributionShape(width: 2, height: 1, frames: 3, format: .rgb8)
+        let spec = CompositeSpec(
+            compositor: .tile, layout: .count(48), contribution: shape, dealOrder: .rowMajor, showFailed: true)
+
+        let facts = CompositeEditFacts.make(spec: spec, enrolledStudents: 62, locked: true)
+        #expect(facts.slotsLabel == "48 slots")
+        #expect(facts.count == "48")
+        #expect(facts.columns.isEmpty)
+        #expect(facts.rows.isEmpty)
+        #expect(facts.contributionLabel == "2 × 1 px, 3 frames, RGB")
+        #expect(facts.structureLocked)
+        #expect(facts.referenceLabel == "Not prepared")
+
+        let preparing = CompositeEditFacts.make(
+            spec: spec, enrolledStudents: 62, locked: false, referenceProgress: (ready: 31, total: 48))
+        #expect(preparing.referenceLabel == "31 of 48 slots ready")
+    }
+
     @Test func otherKindsShowNoCompositeSettings() async throws {
         try await withTestApp { app in
             let cookie = try await staff(on: app)
