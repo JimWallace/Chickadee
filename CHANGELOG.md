@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.70] - 2026-12-10
+
+### Changed
+
+- **Tests for seven more coverage gaps.** New tests pin the admin Deployment page's history rows, a release-notes paragraph outside a list, a blocked publish of shared dataset parts, the lab-schedule error texts, the composite settings labels for a count layout, the failure mask for a blank message, and the redirect URL of the new-assignment form. No behaviour changes.
+
+
 ## [0.6.69] - 2026-12-10
 
 ### Changed
