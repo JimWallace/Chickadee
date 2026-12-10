@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.68] - 2026-12-10
+
+### Changed
+
+- **Tests for six gaps from the coverage report.** New tests pin the OIDC discovery-URL refusal of IPv6 unique-local and other loopback hosts, the BrightSpace grade selection when a total comes from the results or from nowhere, the course-achievement refusals for an empty assignment list and a single-assignment target, the `author_notebook_check` and `create_pattern_family` input refusals and section placement, and the result-text formatting of a JSON object with no message.
+
+
 ## [0.6.67] - 2026-12-10
 
 ### Fixed
