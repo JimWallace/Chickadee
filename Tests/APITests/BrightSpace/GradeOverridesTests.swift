@@ -205,6 +205,37 @@ import VaporTesting
         }
     }
 
+    /// A student with no submission has no result to flag, so the override
+    /// row carries the pending flag. A second change keeps the first
+    /// pending-since time, so the row keeps its place in the sweep queue.
+    @Test func anOverrideWithoutASubmissionCarriesThePendingFlagAndKeepsItsTime() async throws {
+        try await withTestApp { app in
+            let student = try await arInsertStudent(username: "ovr_nosub_student", on: app)
+            try await arInsertSetup(id: "ovr_nosub_setup", on: app)
+            let studentID = try student.requireID()
+            let row: () async throws -> APIGradeOverride = {
+                try #require(
+                    try await APIGradeOverride.query(on: app.db)
+                        .filter(\.$testSetupID == "ovr_nosub_setup").first())
+            }
+
+            try await applyGradeOverride(
+                testSetupID: "ovr_nosub_setup", studentUserID: studentID,
+                percent: 70, note: nil, grantedByUserID: nil, on: app.db)
+            let first = try await row()
+            #expect(first.brightspaceSyncPending == true)
+            let since = try #require(first.brightspacePendingSince)
+
+            try await applyGradeOverride(
+                testSetupID: "ovr_nosub_setup", studentUserID: studentID,
+                percent: 80, note: nil, grantedByUserID: nil, on: app.db)
+            let second = try await row()
+            #expect(second.overridePercent == 80)
+            #expect(second.brightspaceSyncPending == true)
+            #expect(second.brightspacePendingSince.map { abs($0.timeIntervalSince(since)) < 0.001 } == true)
+        }
+    }
+
     // MARK: - Page rendering
 
     @Test func groupedPageShowsOverrideValueAndTag() async throws {
