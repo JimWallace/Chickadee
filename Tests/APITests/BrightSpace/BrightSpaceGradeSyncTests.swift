@@ -941,6 +941,85 @@ private actor FakeBrightSpaceGrading: BrightSpaceGrading {
             #expect(abs(pushed - 8.57) < 0.0001)
         }
     }
+
+    // MARK: Grade selection
+
+    private func overrideToHalf(_ scenario: (setupID: String, submissionID: String, userID: UUID)) async throws {
+        try await applyGradeOverride(
+            testSetupID: scenario.setupID, studentUserID: scenario.userID, percent: 50,
+            note: nil, grantedByUserID: nil, on: app.db)
+    }
+
+    /// An override stores a percent, so it needs a points total. When the
+    /// manifest gives no points, the total is the largest total that any of
+    /// the student's results records.
+    @Test func anOverrideWithNoManifestTotalUsesTheLargestResultTotal() async throws {
+        try await withApp(app) { _ in
+            let scenario = try await makeConfiguredScenario()
+            try await makeTestResult(
+                on: app, submissionID: scenario.submissionID, collectionJSON: pointsJSON(earned: 3, total: 8))
+            try await makeTestResult(
+                on: app, submissionID: scenario.submissionID, collectionJSON: pointsJSON(earned: 1, total: 20))
+            try await overrideToHalf(scenario)
+
+            let grade = try #require(
+                try await bestGradeForStudent(
+                    userID: scenario.userID, testSetupID: scenario.setupID, db: app.db))
+            #expect(grade.total == 20)
+            #expect(grade.points == 10)
+        }
+    }
+
+    /// With no total in the manifest and none in any result, an override has
+    /// nothing to scale onto, and the selection refuses.
+    @Test func anOverrideWithNoTotalAnywhereIsMissingPoints() async throws {
+        try await withApp(app) { _ in
+            let scenario = try await makeConfiguredScenario()
+            try await makeTestResult(on: app, submissionID: scenario.submissionID)
+            try await overrideToHalf(scenario)
+
+            await #expect(throws: GradeSelectionError.missingPoints) {
+                _ = try await bestGradeForStudent(
+                    userID: scenario.userID, testSetupID: scenario.setupID, db: app.db)
+            }
+        }
+    }
+
+    /// A result that records a pass count and no points total gives its pass
+    /// count as the earned points, on the manifest total.
+    @Test func aPassCountResultIsTakenOnTheManifestTotal() async throws {
+        try await withApp(app) { _ in
+            let scenario = try await makeConfiguredScenario()
+            let setup = try #require(try await APITestSetup.find(scenario.setupID, on: app.db))
+            setup.manifest = pointsManifest(total: 4)
+            try await setup.save(on: app.db)
+            try await makeTestResult(
+                on: app, submissionID: scenario.submissionID,
+                collectionJSON: #"{"outcomes":[],"passCount":3,"totalTests":4}"#)
+
+            let grade = try #require(
+                try await bestGradeForStudent(
+                    userID: scenario.userID, testSetupID: scenario.setupID, db: app.db))
+            #expect(grade.points == 3)
+            #expect(grade.total == 4)
+        }
+    }
+
+    /// The same pass-count result with no manifest total has no denominator,
+    /// so the selection refuses instead of pushing a bare count.
+    @Test func aPassCountResultWithNoTotalAnywhereIsMissingPoints() async throws {
+        try await withApp(app) { _ in
+            let scenario = try await makeConfiguredScenario()
+            try await makeTestResult(
+                on: app, submissionID: scenario.submissionID,
+                collectionJSON: #"{"outcomes":[],"passCount":3,"totalTests":4}"#)
+
+            await #expect(throws: GradeSelectionError.missingPoints) {
+                _ = try await bestGradeForStudent(
+                    userID: scenario.userID, testSetupID: scenario.setupID, db: app.db)
+            }
+        }
+    }
 }
 
 /// `isRetryableSyncError` is a pure function, so this test needs no app.

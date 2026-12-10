@@ -121,6 +121,53 @@ import VaporTesting
         }
     }
 
+    /// A badge built straight from the model, past the row checks, so the
+    /// course validator is the only guard that sees it.
+    private static func badge(id: String = "course_badge", target: AchievementTarget) -> Achievement {
+        Achievement(
+            id: id, name: "Two labs", scope: .individual,
+            conditions: [
+                AchievementCondition(signal: .assignmentsFullMarks, comparator: .atLeast, value: 1, target: target)
+            ],
+            reward: AchievementReward(type: .badge, label: "Two labs"))
+    }
+
+    private static func refusal(_ achievements: [Achievement]) -> (name: String, reason: String)? {
+        do {
+            _ = try AchievementsEditing.validate(achievements, againstCourse: context)
+            return nil
+        } catch let AppError.invalidParameter(name, reason) {
+            return (name, reason)
+        } catch {
+            return nil
+        }
+    }
+
+    /// An assignment list that holds only separators names no assignment, so
+    /// the rule could count nothing.
+    @Test func anAssignmentListThatNamesNoneIsRefused() throws {
+        let refused = try #require(
+            Self.refusal([Self.badge(target: AchievementTarget(kind: .assignments, ref: " , "))]))
+        #expect(refused.name == "targetRef")
+        #expect(refused.reason == "'Two labs' counts a list of assignments that names none.")
+    }
+
+    /// A target kind of one assignment names no set of assignments, so a
+    /// course rule cannot count over it.
+    @Test(arguments: [TargetKind.assignmentGrade, .suiteItem, .section, .testPass])
+    func aTargetKindOfOneAssignmentIsRefused(_ kind: TargetKind) throws {
+        let refused = try #require(Self.refusal([Self.badge(target: AchievementTarget(kind: kind, ref: "x"))]))
+        #expect(refused.name == "targetKind")
+        #expect(refused.reason == "'Two labs' counts over a '\(kind.rawValue)', which names no set of assignments.")
+    }
+
+    @Test func aDuplicateAchievementIDIsRefused() throws {
+        let target = AchievementTarget(kind: .assignments, ref: "LAB001")
+        let refused = try #require(Self.refusal([Self.badge(target: target), Self.badge(target: target)]))
+        #expect(refused.name == "id")
+        #expect(refused.reason == "Duplicate achievement id 'course_badge'.")
+    }
+
     @Test func rowsRoundTripThroughTheCourseColumn() async throws {
         try await withTestApp { app in
             let course = try #require(
