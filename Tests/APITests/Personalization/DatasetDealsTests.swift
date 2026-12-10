@@ -12,6 +12,7 @@ import Fluent
 import Foundation
 import NIOCore
 import NIOFoundationCompat
+import Synchronization
 import Testing
 import VaporTesting
 
@@ -302,6 +303,62 @@ import VaporTesting
             #expect(!DatasetDeals.holdsNoPartYet(manifest: manifest, dealNumber: 2))
             manifest.datasets = [DatasetSpec(file: "cases.csv", sampleSize: 3)]
             #expect(!DatasetDeals.holdsNoPartYet(manifest: manifest, dealNumber: nil))
+        }
+    }
+
+    /// While a composite student holds no part, only a partition is cut to
+    /// its header. A row sample of a CSV, whose format could partition, and
+    /// a file named as a partition in a format that cannot, both stay whole.
+    /// A mutation run (batch 14) changed the `&&` in the loop's `where` to
+    /// `||` and no test saw it: no test called `withholdingUndealtParts`
+    /// with a second dataset.
+    @Test func onlyAPartitionIsWithheldFromAnUndealtStudent() async throws {
+        // The suite's `app` must shut down, so even a test without a database
+        // runs inside `withApp`.
+        try await withApp(app) { _ in
+            let sample = "id,dose\n1,5\n2,10\n"
+            let fhir = #"{"resourceType":"Patient","id":"p1"}"# + "\n"
+            var manifest = TestProperties(
+                language: .python,
+                datasets: [
+                    spec,
+                    DatasetSpec(file: "doses.csv", sampleSize: 1),
+                    DatasetSpec(file: "patients.ndjson", kind: .partition, partCount: 3, format: .fhirNdjson),
+                ])
+            manifest.activity = ClassActivity(kind: .classComposite, composite: .starter)
+            let files = ["cases.csv": poolCSV, "doses.csv": sample, "patients.ndjson": fhir]
+            let withheld = DatasetDeals.withholdingUndealtParts(files, manifest: manifest, dealNumber: nil)
+            #expect(withheld == ["cases.csv": "id,ward\n", "doses.csv": sample, "patients.ndjson": fhir])
+            #expect(DatasetDeals.withholdingUndealtParts(files, manifest: manifest, dealNumber: 1) == files)
+        }
+    }
+
+    /// A deal whose insert fails a constraint on every try gives up after a
+    /// few retries and throws. Here the assignment does not exist, so every
+    /// insert fails its foreign key. A mutation run (batch 14) changed the
+    /// `&&` in the retry condition to `||` and no test saw it: the deal then
+    /// retried for ever. The test waits a bounded time, so that mutant fails
+    /// it rather than hanging the suite.
+    @Test func aDealThatFailsAConstraintOnEveryTryGivesUp() async throws {
+        try await withApp(app) { app in
+            let user = try await makeTestStudent(on: app, username: "deal_gone").requireID()
+            // A class around the Mutex, so the task below can capture it.
+            final class Outcome: Sendable { let value = Mutex<Bool?>(nil) }
+            let outcome = Outcome()
+            let db = app.db
+            Task {
+                do {
+                    _ = try await DatasetDeals.deal(assignmentID: UUID(), userID: user, on: db)
+                    outcome.value.withLock { $0 = false }
+                } catch {
+                    outcome.value.withLock { $0 = isInsertConflict(error) }
+                }
+            }
+            let deadline = ContinuousClock.now + .seconds(30)
+            while outcome.value.withLock({ $0 }) == nil, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(outcome.value.withLock { $0 } == true, "the deal throws the constraint failure")
         }
     }
 }
