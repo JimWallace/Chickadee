@@ -109,6 +109,41 @@ import VaporTesting
             #expect(!lockedLater)
         }
     }
+
+    /// Each write prunes its own key's rows that left the window, and only
+    /// those: a row of another key, or of the other scope under the same
+    /// key, stays until its own write or the reaper removes it.
+    @Test func eachWritePrunesOnlyItsOwnKeysExpiredRows() async throws {
+        try await withApp(app) { _ in
+            let start = Date()
+            let later = start.addingTimeInterval(1_000)
+            for key in ["1.2.3.4", "5.6.7.8"] {
+                _ = try await LoginAttemptService.recordAndCheckIP(
+                    ip: key, now: start, windowSeconds: 60, max: 10, on: app.db)
+            }
+            for username in ["1.2.3.4", "bob"] {
+                try await LoginAttemptService.recordFailure(
+                    username: username, now: start, windowSeconds: 900, on: app.db)
+            }
+
+            _ = try await LoginAttemptService.recordAndCheckIP(
+                ip: "1.2.3.4", now: later, windowSeconds: 60, max: 10, on: app.db)
+            try await LoginAttemptService.recordFailure(
+                username: "bob", now: later, windowSeconds: 900, on: app.db)
+
+            let rows = try await LoginAttempt.query(on: app.db).all()
+            let remaining = rows.map { "\($0.scope) \($0.attemptKey) \($0.occurredAt > start.addingTimeInterval(500))" }
+                .sorted()
+            #expect(
+                remaining
+                    == [
+                        "\(LoginAttempt.Scope.ip) 1.2.3.4 true",
+                        "\(LoginAttempt.Scope.ip) 5.6.7.8 false",
+                        "\(LoginAttempt.Scope.userFailure) 1.2.3.4 false",
+                        "\(LoginAttempt.Scope.userFailure) bob true",
+                    ].sorted())
+        }
+    }
 }
 
 // MARK: - Cross-instance sharing (#1154 acceptance)
