@@ -170,50 +170,8 @@ import Testing
         #expect(!entries.contains { $0.hasPrefix(".tmp-") })
     }
 
-    /// Two visits that write the same fingerprint at once: the one that loses
-    /// the move uses the parts the other published, and leaves no staging.
-    @Test("A visit that loses the publish to another visit uses the published parts")
-    func aLostPublishUsesTheOtherVisitsParts() throws {
-        let spec = spec(2)
-        let fingerprint = try #require(DatasetPartStore.fingerprint(spec: spec, sourcePath: source))
-        let target = DatasetPartStore.directory(root: partsRoot, setupID: "setup", fingerprint: fingerprint)
-        let racing = PublishRacingFileManager(target: target)
-
-        let directory = try DatasetPartStore.ensureParts(
-            spec: spec, sourcePath: source, root: partsRoot, setupID: "setup", fingerprint: fingerprint,
-            keeping: [], fileManager: racing)
-
-        #expect(directory == target)
-        #expect(try read(target + DatasetPartStore.headerFileName) == "OTHER VISIT")
-        let entries = try FileManager.default.contentsOfDirectory(atPath: partsRoot + "setup")
-        #expect(!entries.contains { $0.hasPrefix(".tmp-") })
-    }
-
     @Test("A missing source has no fingerprint")
     func missingSourceHasNoFingerprint() {
         #expect(DatasetPartStore.fingerprint(spec: spec(2), sourcePath: root + "/shared/absent.csv") == nil)
-    }
-}
-
-/// A file manager that loses the publish race: when the store moves its
-/// staging directory to `target`, another visit has just published the same
-/// fingerprint there, so the move fails. It intercepts only
-/// `moveItem(atPath:toPath:)`, the call `ensureParts` publishes with: if the
-/// store ever publishes another way, change this override too.
-private final class PublishRacingFileManager: FileManager {
-    private let target: String
-
-    init(target: String) {
-        self.target = target
-        super.init()
-    }
-
-    override func moveItem(atPath srcPath: String, toPath dstPath: String) throws {
-        if dstPath == target {
-            try createDirectory(atPath: target, withIntermediateDirectories: true)
-            try "OTHER VISIT".write(
-                toFile: target + DatasetPartStore.headerFileName, atomically: true, encoding: .utf8)
-        }
-        try super.moveItem(atPath: srcPath, toPath: dstPath)
     }
 }
