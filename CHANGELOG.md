@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.73] - 2026-12-10
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 15).** New tests pin the HTTPS redirect when the proxy header is not trusted, the pruning of expired login-attempt rows per key, the pending flag that an override carries for a student with no submission, and the grade of a result row that has only some grade columns set. No behaviour changes.
+
+
 ## [0.6.72] - 2026-12-10
 
 ### Changed
