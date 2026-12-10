@@ -12,7 +12,6 @@ import Fluent
 import Foundation
 import NIOCore
 import NIOFoundationCompat
-import Synchronization
 import Testing
 import VaporTesting
 
@@ -333,32 +332,21 @@ import VaporTesting
         }
     }
 
-    /// A deal whose insert fails a constraint on every try gives up after a
-    /// few retries and throws. Here the assignment does not exist, so every
-    /// insert fails its foreign key. A mutation run (batch 14) changed the
-    /// `&&` in the retry condition to `||` and no test saw it: the deal then
-    /// retried for ever. The test waits a bounded time, so that mutant fails
-    /// it rather than hanging the suite.
-    @Test func aDealThatFailsAConstraintOnEveryTryGivesUp() async throws {
+    /// A deal whose insert fails a constraint on every try gives up after
+    /// the retries, with the error. Here the assignment does not exist, so
+    /// every insert fails its foreign key. A mutation run (batch 14) changed
+    /// the `&&` in the retry condition to `||` and no test saw it: the deal
+    /// then retried for ever. `CompositeSlotsTests` pins the same rule for
+    /// the slot dealer.
+    @Test(.timeLimit(.minutes(1)))
+    func aDealThatFailsAConstraintOnEveryTryGivesUp() async throws {
         try await withApp(app) { app in
             let user = try await makeTestStudent(on: app, username: "deal_gone").requireID()
-            // A class around the Mutex, so the task below can capture it.
-            final class Outcome: Sendable { let value = Mutex<Bool?>(nil) }
-            let outcome = Outcome()
-            let db = app.db
-            Task {
-                do {
-                    _ = try await DatasetDeals.deal(assignmentID: UUID(), userID: user, on: db)
-                    outcome.value.withLock { $0 = false }
-                } catch {
-                    outcome.value.withLock { $0 = isInsertConflict(error) }
-                }
+            let error = await #expect(throws: (any Error).self) {
+                _ = try await DatasetDeals.deal(assignmentID: UUID(), userID: user, on: app.db)
             }
-            let deadline = ContinuousClock.now + .seconds(30)
-            while outcome.value.withLock({ $0 }) == nil, ContinuousClock.now < deadline {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            #expect(outcome.value.withLock { $0 } == true, "the deal throws the constraint failure")
+            #expect(error.map(isInsertConflict) == true)
+            #expect(try await APIDatasetDeal.query(on: app.db).count() == 0)
         }
     }
 }
