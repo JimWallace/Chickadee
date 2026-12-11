@@ -198,6 +198,55 @@ import VaporTesting
         }
     }
 
+    /// A new display name is a real change, so it is written at once, even
+    /// inside the debounce window. The name is trimmed, and a blank name
+    /// leaves the stored name as it is.
+    @Test func aNewDisplayNameIsWrittenInsideTheDebounceWindow() async throws {
+        try await withApp(app) { _ in
+            let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+            let service = app.runnerProfiles
+
+            _ = try await service.registerOrUpdate(
+                runnerID: "runner-db7", displayName: "host-a",
+                profile: makeProfile(), seenAt: t0, on: app.db)
+            _ = try await service.registerOrUpdate(
+                runnerID: "runner-db7", displayName: "  host-b  ",
+                profile: makeProfile(), seenAt: t0.addingTimeInterval(5), on: app.db)
+            var row = try #require(
+                try await RunnerProfile.query(on: app.db)
+                    .filter(\.$runnerID == "runner-db7").first())
+            #expect(row.displayName == "host-b")
+            #expect(row.lastSeenAt == t0.addingTimeInterval(5))
+
+            _ = try await service.registerOrUpdate(
+                runnerID: "runner-db7", displayName: nil,
+                profile: makeProfile(), seenAt: t0.addingTimeInterval(7), on: app.db)
+            row = try #require(
+                try await RunnerProfile.query(on: app.db)
+                    .filter(\.$runnerID == "runner-db7").first())
+            #expect(row.displayName == "host-b", "no name keeps the stored name")
+            #expect(row.lastSeenAt == t0.addingTimeInterval(5), "and it is not a change")
+
+            _ = try await service.registerOrUpdate(
+                runnerID: "runner-db7", displayName: "   ",
+                profile: nil, seenAt: t0.addingTimeInterval(10), on: app.db)
+            row = try #require(
+                try await RunnerProfile.query(on: app.db)
+                    .filter(\.$runnerID == "runner-db7").first())
+            #expect(row.displayName == "host-b", "a blank name does not replace the stored name")
+            #expect(row.lastSeenAt == t0.addingTimeInterval(5), "and it is not a change")
+
+            _ = try await service.registerOrUpdate(
+                runnerID: "runner-db7", displayName: "host-c",
+                profile: nil, seenAt: t0.addingTimeInterval(15), on: app.db)
+            row = try #require(
+                try await RunnerProfile.query(on: app.db)
+                    .filter(\.$runnerID == "runner-db7").first())
+            #expect(row.displayName == "host-c", "a check-in without a profile also writes a new name")
+            #expect(row.lastSeenAt == t0.addingTimeInterval(15))
+        }
+    }
+
     // MARK: - RunnerSnapshot sampling
 
     private func makeSnapshot(

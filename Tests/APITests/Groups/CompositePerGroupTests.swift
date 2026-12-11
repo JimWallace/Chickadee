@@ -193,6 +193,37 @@ import VaporTesting
         }
     }
 
+    /// Remove deletes the student's tile in the session's group, and not
+    /// another student's tile in the same group.
+    @Test func removeDeletesOnlyTheStudentsTileInTheGroup() async throws {
+        try await withApp(app) { _ in
+            let f = try await fixture()
+            try await join(f, group: f.labA, userID: f.ada)
+            let tiles: [(user: UUID, group: UUID, slot: Int)] = [
+                (f.ada, f.labA, 0), (f.ben, f.labA, 1),
+            ]
+            for tile in tiles {
+                let submission = try await makeTestSubmission(
+                    on: app, id: "cpg_tile_\(tile.slot)", setupID: setupID, userID: tile.user)
+                let row = APICompositeContribution(
+                    assignmentID: f.assignmentID, userID: tile.user, slot: tile.slot,
+                    submissionID: try submission.requireID(), submittedAt: Date(),
+                    contribution: CompositeContribution(
+                        width: 2, height: 1, frames: 1, format: .gray8,
+                        data: Data([10, 200]).base64EncodedString()),
+                    passed: true)
+                row.groupID = tile.group
+                try await row.create(on: app.db)
+            }
+
+            let session = try #require(
+                try await ActivitySessionStore.session(assignmentID: f.assignmentID, groupID: f.labA, on: app.db))
+            #expect(try await ActivitySessionStore.remove(userID: f.ada, from: session, on: app.db))
+            let left = try await APICompositeContribution.query(on: app.db).all().map(\.slot).sorted()
+            #expect(left == [1])
+        }
+    }
+
     @Test func aPerGroupBoardWithNoGroupShowsNoImage() async throws {
         try await withApp(app) { _ in
             let f = try await fixture()
