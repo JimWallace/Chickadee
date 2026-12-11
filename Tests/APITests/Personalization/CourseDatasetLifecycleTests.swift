@@ -166,6 +166,33 @@ import Vapor
         }
     }
 
+    /// The rows come largest first. Two libraries of the same size come in
+    /// ascending key order, so the page reads the same on every load.
+    @Test func theLibraryRowsComeLargestFirstThenByKey() async throws {
+        try await withApp(app) { app in
+            var keys: [UUID: String] = [:]
+            for (code, size) in [("LSB", 100), ("LSA", 100), ("LSC", 300)] {
+                let course = APICourse(
+                    code: code, name: code, enrollmentMode: .closed, term: AcademicTerm(year: 2026, season: .fall))
+                try await course.save(on: app.db)
+                let courseID = try course.requireID()
+                keys[courseID] = "\(code)-F26"
+                let dataset = APICourseDataset(
+                    courseID: courseID, slug: "data", name: "Data", currentVersion: 1, format: .csv)
+                try await dataset.save(on: app.db)
+                try await APICourseDatasetVersion(
+                    datasetID: try dataset.requireID(), version: 1, filename: "data.csv", sha256: "hash-\(code)",
+                    sizeBytes: size, rowCount: 1, columns: []
+                ).save(on: app.db)
+            }
+
+            let rows = try await StorageUsage.courseLibraryRows(keyByCourse: keys, on: app.db)
+
+            #expect(rows.map(\.courseKey) == ["LSC-F26", "LSA-F26", "LSB-F26"])
+            #expect(rows.map(\.bytes) == [300, 100, 100])
+        }
+    }
+
     // MARK: - Delete
 
     @Test func deletingACourseTakesItsLibraryRows() async throws {
