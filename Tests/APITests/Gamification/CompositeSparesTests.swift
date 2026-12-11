@@ -441,6 +441,26 @@ import VaporTesting
         #expect(unknown.success == nil && unknown.notice == nil && unknown.error == nil)
     }
 
+    /// Every code except "queued" is an error banner with its own sentence.
+    @Test(arguments: [
+        ("closed", "The class session is closed."),
+        ("noTile", "Your own tile must pass first."),
+        ("grading", "Your last spare tile is still grading."),
+        ("noHole", "Every slot is filled or is being filled."),
+        ("unavailable", "Your code could not be queued, so try again later."),
+    ])
+    func aRefusalCodeIsAnErrorBanner(code: String, sentence: String) {
+        let messages = SpareFlash.messages(for: code)
+        #expect(messages.error == sentence)
+        #expect(messages.success == nil)
+    }
+
+    @Test func theQueuedCodeIsASuccessBanner() {
+        let messages = SpareFlash.messages(for: "queued")
+        #expect(messages.success == "Your request to fill a hole is queued.")
+        #expect(messages.error == nil)
+    }
+
     @Test func deletingACourseRemovesTheSpares() async throws {
         try await withTestApp { app in
             let cookie = try await loginAsAdmin("delete_spare_admin", on: app)

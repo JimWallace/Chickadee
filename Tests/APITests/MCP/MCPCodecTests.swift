@@ -40,6 +40,16 @@ import Testing
         #expect(request.id == .null)
     }
 
+    /// JSON-RPC allows only a string, an integer or null as an `id`. Any
+    /// other JSON value makes the whole request unreadable.
+    @Test(arguments: ["true", "1.5", #"{"n":1}"#, "[1]"])
+    func refusesAnIDThatIsNotAStringIntegerOrNull(id: String) {
+        let json = #"{"jsonrpc":"2.0","id":"# + id + #","method":"ping"}"#
+        #expect(throws: DecodingError.self) {
+            _ = try decoder.decode(JSONRPCRequest.self, from: Data(json.utf8))
+        }
+    }
+
     @Test func encodesSuccessResponse() throws {
         let response = JSONRPCResponse.success(id: .number(7), result: .object(["ok": .bool(true)]))
         let roundTripped = try decoder.decode(JSONValue.self, from: encoder.encode(response))

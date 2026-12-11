@@ -265,6 +265,45 @@ import VaporTesting
         }
     }
 
+    /// The staff board gives each holder the state of their slot: a pass,
+    /// a failure (with "grading" while a submission runs) and no
+    /// contribution, each with its chip.
+    @Test func theStaffBoardShowsEachHoldersState() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(spec(), on: app)
+            let passed = try await holder("board_pass", slot: 0, f, on: app)
+            let failed = try await holder("board_fail", slot: 1, f, on: app)
+            _ = try await holder("board_none", slot: 2, f, on: app)
+            try await contribute(passed, slot: 0, passed: true, f, on: app)
+            try await contribute(failed, slot: 1, passed: false, f, on: app)
+            try await wrInsertSubmission(
+                id: "sub_board_grading", testSetupID: f.setupID, userID: failed, status: "pending", on: app)
+
+            let setup = try #require(try await APITestSetup.find(f.setupID, on: app.db))
+            let assignment = try #require(try await APIAssignment.find(f.assignmentID, on: app.db))
+            let activity = try #require(setup.decodedManifest()?.activity)
+            let board = try #require(
+                try await CompositeBoardPresentation.build(
+                    setup: setup, activity: activity, assignment: assignment, on: app.db))
+
+            #expect(board.holders.map(\.place) == ["Column 1, row 1", "Column 2, row 1", "Column 1, row 2"])
+            #expect(board.holders.map(\.stateText) == ["Passed", "Did not pass, grading", "No contribution"])
+            #expect(board.holders.map(\.tierClass) == ["tier-open", "tier-danger", ""])
+            #expect(board.holders[0].who.hasPrefix("Handle board_pass · "))
+            #expect(board.progressText == "1 of 4 tiles complete")
+        }
+    }
+
+    /// A count layout has no columns or rows: a slot reads as its one-based
+    /// number.
+    @Test func aCountLayoutSlotReadsAsItsNumber() {
+        let counted = CompositeSpec(
+            compositor: .sequence, layout: .count(12), contribution: shape, dealOrder: .rowMajor)
+        #expect(CompositeBoardPresentation.place(of: 0, in: counted) == "Slot 1")
+        #expect(CompositeBoardPresentation.place(of: 11, in: counted) == "Slot 12")
+        #expect(CompositeBoardPresentation.place(of: 3, in: spec()) == "Column 2, row 2")
+    }
+
     @Test func theResultPageShowsTheStudentsOwnTile() async throws {
         try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)

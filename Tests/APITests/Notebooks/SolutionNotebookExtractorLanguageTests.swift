@@ -123,4 +123,26 @@ import Testing
         let written = try String(contentsOfFile: directory + "/solution.py", encoding: .utf8)
         #expect(written == SolutionNotebookExtractor.extractCodeToPython(notebookData: Self.notebook))
     }
+
+    /// The write is best effort: when the shared directory cannot be made,
+    /// because a file already has its name, the call writes nothing and
+    /// returns false instead of throwing.
+    @Test(arguments: [AssignmentLanguage.python, .lua])
+    func aSharedDirectoryThatCannotBeMadeWritesNothing(_ language: AssignmentLanguage) throws {
+        let blocker = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: blocker) }
+        try Data("a file, not a directory".utf8).write(to: URL(fileURLWithPath: blocker))
+
+        let wrote = SolutionNotebookExtractor.writeSolutionSource(
+            notebookData: Self.notebook, sharedDirectory: blocker + "/shared", language: language, overwrite: true)
+        #expect(!wrote)
+
+        // The same notebook writes into a directory that can be made, so the
+        // refusal above comes from the directory and not from the notebook.
+        let directory = Self.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        #expect(
+            SolutionNotebookExtractor.writeSolutionSource(
+                notebookData: Self.notebook, sharedDirectory: directory, language: language, overwrite: true))
+    }
 }
