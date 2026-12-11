@@ -130,6 +130,35 @@ import VaporTesting
         }
     }
 
+    /// Two passing contributions on one slot: the newer one shows, so the
+    /// slot names its student. The newer one is the earlier round's, so only
+    /// the contribution time points to the expected owner.
+    @Test func aSlotWithTwoPassesShowsTheNewer() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(spec(), on: app)
+            let earlierRound = try await holder("view_pass_r0", slot: 0, f, on: app)
+            let laterRound = try await holder("view_pass_r1", slot: 0, round: 1, f, on: app)
+            try await contribute(laterRound, slot: 0, passed: true, at: Date().addingTimeInterval(-60), f, on: app)
+            try await contribute(earlierRound, slot: 0, passed: true, f, on: app)
+            let snap = try await snapshot(f, spec: spec(), on: app)
+            #expect(snap.slots.first?.owner == "Handle view_pass_r0")
+        }
+    }
+
+    /// A slot with no contribution names the holder of its newest round. Two
+    /// holders cannot share a round on one slot (a unique index), so the
+    /// user ID tie-break has no case to test here.
+    @Test func aSlotWithNoContributionNamesTheHolderOfTheNewestRound() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(spec(), on: app)
+            _ = try await holder("view_round_old", slot: 0, f, on: app)
+            _ = try await holder("view_round_new", slot: 0, round: 1, f, on: app)
+
+            let snap = try await snapshot(f, spec: spec(), on: app)
+            #expect(snap.slots.map(\.owner) == ["Handle view_round_new"])
+        }
+    }
+
     @Test func pixelsArriveOnlyForSlotsThatChangedAfterTheCursor() async throws {
         try await withTestApp { app in
             let f = try await fixture(spec(), on: app)

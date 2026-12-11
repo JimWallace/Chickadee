@@ -511,6 +511,31 @@ private struct PassthroughResponder: AsyncResponder {
         }
     }
 
+    /// The per-assignment rows come largest first, so the assignment that
+    /// holds the most disk is at the top of the table.
+    @Test func storageBreakdownListsTheLargestAssignmentFirst() async throws {
+        try await withApp(app) { app in
+            let courseID = try await makeCourse(code: "STG102", name: "Storage Order").requireID()
+            let student = try await makeUser(username: "storage_order_student")
+            for (name, extraBytes) in [("small", 10), ("large", 50_000)] {
+                let setupID = "setup_storage_\(name)"
+                _ = try await makeSetup(id: setupID, courseID: courseID, withNotebook: false)
+                _ = try await makeAssignment(testSetupID: setupID, courseID: courseID, title: "Storage \(name)")
+                let submissionID = "sub_storage_\(name)"
+                _ = try await makeSubmission(id: submissionID, setupID: setupID, userID: try student.requireID())
+                // A second file of the same submission, which the breakdown
+                // counts under the submission's ID.
+                try Data(count: extraBytes).write(
+                    to: URL(fileURLWithPath: app.submissionsDirectory + "\(submissionID).zip"))
+            }
+
+            let context = try await StorageUsage.context(app: app)
+
+            let titles = context.assignments.map(\.assignmentTitle).filter { $0.hasPrefix("Storage ") }
+            #expect(titles == ["Storage large", "Storage small"])
+        }
+    }
+
 }
 
 // MARK: - The admin-only gate and refusals

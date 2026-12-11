@@ -133,6 +133,32 @@ import VaporTesting
         }
     }
 
+    /// The merge sorts newest first before it cuts to the page size, so a
+    /// short page holds the newest rows of both sources, newest at the top.
+    @Test func theLimitKeepsTheNewestRowsNewestFirst() async throws {
+        try await withApp(app) { app in
+            let courseID = try await makeCourse(app, code: "ACTLIM")
+            let target = try await makeAssignment(app, courseID: courseID, title: "Lab L")
+            let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+            try await seedVersion(app, on: target, actor: "ta_old", origin: "web:edit", number: 1, at: base)
+            try await seedAuditEvent(
+                app, courseID: courseID, action: .assignmentCreated, actor: "prof_old",
+                at: base.addingTimeInterval(60))
+            try await seedVersion(
+                app, on: target, actor: "ta_new", origin: "web:edit", number: 2,
+                at: base.addingTimeInterval(120))
+            try await seedAuditEvent(
+                app, courseID: courseID, action: .assignmentCreated, actor: "prof_new",
+                at: base.addingTimeInterval(180))
+
+            let rows = try await CourseTimelineService.timeline(courseID: courseID, limit: 2, on: app.db)
+
+            #expect(rows.map(\.actor) == ["prof_new", "ta_new"])
+            #expect(rows.map(\.occurredAt) == [base.addingTimeInterval(180), base.addingTimeInterval(120)])
+        }
+    }
+
     /// A course's timeline must never show another course's history — the whole
     /// point of scoping it to staff of that course.
     @Test func anotherCoursesActivityNeverLeaksIn() async throws {
