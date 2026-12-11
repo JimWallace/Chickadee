@@ -39,6 +39,26 @@ import Testing
         #expect(Self.longPath.count > 100, "the path must need an extended header")
     }
 
+    /// A file name longer than the 100-byte ustar name field fits only in the
+    /// long-name header (a pax `path` record or a GNU `L` entry), so the
+    /// converter must read its path from there.
+    @Test(arguments: ["pax", "gnu"])
+    func keepsAFileNameLongerThanTheUstarNameField(format: String) async throws {
+        let longName = String(repeating: "n", count: 120) + ".py"
+        let gzipped = try await GitHubTarballFixture.make(files: [longName: "long\n"], format: format)
+        let result = try await files(gzipped)
+        #expect(result == [longName: "long\n"])
+    }
+
+    /// The first zero block ends the archive. Bytes after it are not read,
+    /// even when they hold a second archive.
+    @Test func stopsReadingAtTheEndOfTheArchive() async throws {
+        let first = try await GitHubTarball.gunzip(GitHubTarballFixture.make(files: ["main.py": "print(1)\n"]))
+        let second = try await GitHubTarball.gunzip(GitHubTarballFixture.make(files: ["extra.py": "x = 2\n"]))
+        let entries = try GitHubTarball.files(inTar: first + second)
+        #expect(entries.map(\.path) == ["main.py"])
+    }
+
     @Test func dropsSymbolicLinks() async throws {
         let gzipped = try await GitHubTarballFixture.make(
             files: ["main.py": "print(1)\n"], symlinks: ["passwd": "/etc/passwd", "alias.py": "main.py"])
@@ -89,6 +109,25 @@ import Testing
         try await GitHubTarball.writeZip(fromGzippedTar: gzipped, to: zipPath)
         let entries = await listZipEntries(zipPath: zipPath)
         #expect(Set(entries) == ["main.py", "src/util.py"])
+    }
+
+    @Test func removesItsStagingDirectoryAfterWritingTheZip() async throws {
+        // A unique file name finds this test's staging directory among those
+        // of tests that run at the same time.
+        let marker = "staged-\(UUID().uuidString).py"
+        let gzipped = try await GitHubTarballFixture.make(files: [marker: "x = 1\n"])
+        let zipPath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("chickadee-github-\(UUID().uuidString).zip").path
+        defer { try? FileManager.default.removeItem(atPath: zipPath) }
+        try await GitHubTarball.writeZip(fromGzippedTar: gzipped, to: zipPath)
+
+        let temp = FileManager.default.temporaryDirectory
+        let staging = try FileManager.default.contentsOfDirectory(atPath: temp.path)
+            .filter { $0.hasPrefix("chickadee_github_") }
+        let left = staging.filter {
+            FileManager.default.fileExists(atPath: temp.appendingPathComponent($0).appendingPathComponent(marker).path)
+        }
+        #expect(left.isEmpty, "the staging directory must not outlive the conversion")
     }
 
     @Test(
