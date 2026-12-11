@@ -93,6 +93,25 @@ import VaporTesting
         }
     }
 
+    /// The active-course step enrols the viewer in each auto course that they
+    /// are not in, also when they are in another course already.
+    @Test func aViewerInAnotherCourseIsAlsoEnrolledInAnAutoCourse() async throws {
+        try await withTestApp { app in
+            registerProbe(on: app)
+            // Signed in before any course exists, so the sign-in enrols the
+            // student in nothing.
+            let cookie = try await arLoginAsStudent(on: app)
+            let student = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "teststudent").first())
+            let open = try await makeTestCourse(on: app, code: "CS100")
+            let auto = try await makeTestCourse(on: app, code: "CS200", mode: .auto)
+            try await saveSeededEnrollment(for: student, courseID: open.requireID(), on: app.db)
+
+            _ = try await probe(app, cookie: cookie, query: "floor=ta")
+            #expect(try await userIsEnrolled(userID: student.requireID(), inCourse: auto.requireID(), db: app.db))
+        }
+    }
+
     // MARK: - evaluateCourseWrite returns the course it loads
 
     @Test func evaluateCourseWriteReturnsTheLoadedCourse() async throws {

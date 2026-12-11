@@ -321,6 +321,90 @@ import VaporTesting
         }
     }
 
+    /// A join in a later run of the session finds the student already in the
+    /// group that the first join placed them in, so it places nothing. The
+    /// row still records the placement, and a Remove in the later run undoes
+    /// it.
+    @Test func aRejoinInALaterRunKeepsThePlacementThatTheFirstJoinMade() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let start = Date(timeIntervalSince1970: 1_000_000)
+            func at(_ offset: TimeInterval) -> Date { start.addingTimeInterval(offset) }
+            let session = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labB, by: nil, now: start, on: app.db)
+            try await ActivitySessionStore.join(
+                code: code(session, at: at(10)), userID: f.grace, network: "10.0.0", now: at(10), on: app.db)
+            try await ActivitySessionStore.close(session, now: at(20), on: app.db)
+            let next = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labB, by: nil, now: at(30), on: app.db)
+            try await ActivitySessionStore.join(
+                code: code(next, at: at(40)), userID: f.grace, network: "10.0.1", now: at(40), on: app.db)
+
+            let row = try #require(
+                try await APIActivitySessionAttendance.query(on: app.db).filter(\.$userID == f.grace).first())
+            #expect(row.placedInGroup, "the placement of the first join is kept")
+            #expect(row.joinNetwork == "10.0.1", "the later join records its own network")
+
+            #expect(try await ActivitySessionStore.remove(userID: f.grace, from: next, now: at(50), on: app.db))
+            let byUser = try await CourseGroupStore.groupIDsByUser(inSet: f.set.requireID(), on: app.db)
+            #expect(byUser[f.grace] == nil, "so a Remove in the later run takes grace out of Lab 102")
+        }
+    }
+
+    /// Remove reads the removed student's own membership, not another
+    /// member's. Every other member of the set is in Lab 101 here, so a read
+    /// of any other row would keep grace in Lab 102.
+    @Test func removeUndoesThePlacementByTheStudentsOwnMembership() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            try await CourseGroupStore.setMembership(userID: f.alan, groupID: f.labA, in: f.set, on: app.db)
+            let session = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labB, by: nil, on: app.db)
+            try await ActivitySessionStore.join(code: code(session), userID: f.grace, on: app.db)
+            #expect(try await ActivitySessionStore.remove(userID: f.grace, from: session, on: app.db))
+
+            let byUser = try await CourseGroupStore.groupIDsByUser(inSet: f.set.requireID(), on: app.db)
+            #expect(byUser[f.grace] == nil)
+            #expect(byUser[f.ada] == f.labA && byUser[f.alan] == f.labA, "no other member moves")
+        }
+    }
+
+    /// A wrong code deletes the student's own wrong codes that are older
+    /// than the window, and no other row: not another student's, and not a
+    /// row of another scope with the same key.
+    @Test func aWrongCodeDeletesOnlyTheStudentsOwnOldWrongCodes() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let now = Date()
+            let old = now.addingTimeInterval(-ActivitySessionStore.joinFailureWindow - 60)
+            let joinFailure = LoginAttempt.Scope.joinFailure
+            try await LoginAttempt(scope: joinFailure, attemptKey: f.grace.uuidString, occurredAt: old)
+                .create(on: app.db)
+            try await LoginAttempt(scope: joinFailure, attemptKey: f.ada.uuidString, occurredAt: old)
+                .create(on: app.db)
+            try await LoginAttempt(
+                scope: LoginAttempt.Scope.userFailure, attemptKey: f.grace.uuidString, occurredAt: old
+            )
+            .create(on: app.db)
+
+            await #expect(throws: ActivitySessionError.unknownCode) {
+                try await ActivitySessionStore.join(code: "XXXXX", userID: f.grace, now: now, on: app.db)
+            }
+
+            let rows = try await LoginAttempt.query(on: app.db).all()
+            let kept = Set(
+                rows.map {
+                    "\($0.scope) \($0.attemptKey) \($0.occurredAt < now.addingTimeInterval(-60) ? "old" : "new")"
+                })
+            #expect(
+                kept == [
+                    "\(joinFailure) \(f.grace.uuidString) new",
+                    "\(joinFailure) \(f.ada.uuidString) old",
+                    "\(LoginAttempt.Scope.userFailure) \(f.grace.uuidString) old",
+                ])
+        }
+    }
+
     // MARK: - Data export
 
     @Test func aStudentsDataExportListsTheSessionsTheyJoined() async throws {

@@ -108,6 +108,25 @@ import Vapor
         #expect(!ContentItemEdit(isPublished: true).isEmpty)
     }
 
+    /// A heading has no buttons, so an attached item cannot become one. An
+    /// item on no assignment can.
+    @Test func onlyAnAttachedItemRefusesTheHeadingKind() throws {
+        let attached = APICourseContentItem(
+            courseID: UUID(), sectionID: nil, sortOrder: 1, title: "Notes", kind: .slides, links: [],
+            isPublished: true)
+        attached.assignmentID = UUID()
+        #expect(throws: CourseContentError.headingCannotAttach) {
+            try CourseContentService.apply(ContentItemEdit(kind: "heading"), to: attached)
+        }
+        #expect(attached.kind == .slides)
+
+        let free = APICourseContentItem(
+            courseID: UUID(), sectionID: nil, sortOrder: 1, title: "Week 1", kind: .slides, links: [],
+            isPublished: true)
+        try CourseContentService.apply(ContentItemEdit(kind: "heading"), to: free)
+        #expect(free.kind == .heading)
+    }
+
     // MARK: - Writes
 
     @Test func createAppendsToTheEndOfTheSectionLane() async throws {
