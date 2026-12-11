@@ -239,6 +239,25 @@ import VaporTesting
         }
     }
 
+    @Test func eachSendFailureIsLoggedAsTransientOrTerminal() async throws {
+        try await withApp(app) { app in
+            let fixture = try await fixture()
+            try await submit(fixture, earned: 7)
+            let capture = CapturedLog(minimumLevel: .warning)
+            app.logger = capture.logger
+
+            await lms.refuseNextScore(with: .serviceUnavailable)
+            try await app.ltiGradeSyncSweep.run(bypassDebounce: true)
+            #expect(capture.messages(containing: "LTI grade sync transient failure").count == 1)
+            #expect(capture.messages(containing: "LTI grade sync terminal failure").isEmpty)
+
+            await lms.refuseNextScore(with: .badRequest)
+            try await app.ltiGradeSyncSweep.run(bypassDebounce: true)
+            #expect(capture.messages(containing: "LTI grade sync transient failure").count == 1)
+            #expect(capture.messages(containing: "LTI grade sync terminal failure").count == 1)
+        }
+    }
+
     @Test func aDeletedLineItemIsForgottenAndFoundAgain() async throws {
         try await withApp(app) { app in
             let fixture = try await fixture()
@@ -632,6 +651,21 @@ struct LTIGradeSyncQueueUpsertTests {
             #expect(finished)
             try await expectSent(fixture)
             #expect(await lms.scores.first?.scoreGiven == 7)
+        }
+    }
+
+    @Test func theMonitorLogsTheRowsItFinishedAndNothingForAnEmptyQueue() async throws {
+        try await withApp(app) { app in
+            _ = try await fixture()
+            let capture = CapturedLog(minimumLevel: .info)
+            app.logger = capture.logger
+
+            await app.ltiGradeSyncMonitor.sweepOnce(application: app)
+            #expect(capture.messages(containing: "LTI grade sync: finished") == ["LTI grade sync: finished 1 row(s)"])
+
+            // The queue is empty now, so the second tick logs no new line.
+            await app.ltiGradeSyncMonitor.sweepOnce(application: app)
+            #expect(capture.messages(containing: "LTI grade sync: finished").count == 1)
         }
     }
 }
