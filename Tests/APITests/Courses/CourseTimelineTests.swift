@@ -265,6 +265,29 @@ import VaporTesting
         }
     }
 
+    /// A version with no summary reads its origin: each seed origin has its
+    /// own sentence, and an origin that the timeline does not know reads as
+    /// a plain change, not as an empty cell.
+    @Test(arguments: [
+        (AssignmentVersionOrigin.clone, "Content copied from another assignment"),
+        (AssignmentVersionOrigin.create, "Initial content"),
+        (AssignmentVersionOrigin.bundleImport, "Content imported from a course bundle"),
+        ("batch:resync", "Content changed"),
+    ])
+    func aVersionWithNoSummaryReadsItsOrigin(origin: String, expected: String) async throws {
+        try await withApp(app) { app in
+            let courseID = try await makeCourse(app, code: "ACTORG")
+            let target = try await makeAssignment(app, courseID: courseID, title: "Seeded lab")
+            try await seedVersion(
+                app, on: target, actor: nil, origin: origin, number: 1,
+                at: Date(timeIntervalSince1970: 1_700_000_000), summary: "")
+
+            let rows = try await CourseTimelineService.timeline(courseID: courseID, on: app.db)
+            let row = try #require(rows.first)
+            #expect(row.summary == expected)
+        }
+    }
+
     // MARK: - Course scoping of audit rows
 
     /// Course-scoped call sites have always set `course_id` in the metadata
