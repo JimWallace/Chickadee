@@ -14,7 +14,7 @@
     "federated_extensions": [
       {
         "extension": "./extension",
-        "load": "static/remoteEntry.ab4730ff2bc3893bc5ec.js",
+        "load": "static/remoteEntry.3b18ca0db6db286f132e.js",
         "name": "@chickadee/jupyterlite-extension",
         "style": "./style"
       },
