@@ -116,6 +116,51 @@ import VaporTesting
         }
     }
 
+    /// Removing a group deletes the pending placements of that group, and only
+    /// those: a pending placement in another course's set stays.
+    @Test func removingAGroupDeletesOnlyItsOwnPendingPlacements() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let setID = try f.set.requireID()
+            let pendingHere = APIPreEnrollment(courseID: f.courseID, username: "pending_ann")
+            try await pendingHere.save(on: app.db)
+            try await APIPendingGroupPlacement(
+                preEnrollmentID: pendingHere.requireID(), setID: setID, groupID: f.labA.requireID()
+            ).save(on: app.db)
+
+            let otherCourseID = try await makeTestCourse(on: app, code: "SYNCED102").requireID()
+            let synced = APICourseGroupSet(
+                courseID: otherCourseID, name: "LEARN labs", source: .learnSections, externalID: "124")
+            try await synced.save(on: app.db)
+            let syncedLab = APICourseGroup(
+                setID: try synced.requireID(), name: "Lab 201", sortOrder: 0, externalID: "201")
+            try await syncedLab.save(on: app.db)
+            let pendingThere = APIPreEnrollment(courseID: otherCourseID, username: "pending_ben")
+            try await pendingThere.save(on: app.db)
+            try await APIPendingGroupPlacement(
+                preEnrollmentID: pendingThere.requireID(), setID: synced.requireID(), groupID: syncedLab.requireID()
+            ).save(on: app.db)
+
+            try await CourseGroupStore.removeGroup(f.labA, of: f.set, on: app.db)
+
+            let left = try await APIPendingGroupPlacement.query(on: app.db).all()
+            #expect(left.map(\.preEnrollmentID) == [try pendingThere.requireID()])
+        }
+    }
+
+    /// Groups with the same sort order are listed by name, in natural order.
+    @Test func groupsWithOneSortOrderAreListedByName() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let setID = try f.set.requireID()
+            for name in ["Lab 10", "Lab 9"] {
+                try await APICourseGroup(setID: setID, name: name, sortOrder: 5).save(on: app.db)
+            }
+            let names = try await CourseGroupStore.groups(inSet: setID, on: app.db).map(\.name)
+            #expect(names == ["Lab 101", "Lab 102", "Lab 9", "Lab 10"])
+        }
+    }
+
     // MARK: - Refusals
 
     @Test func aDuplicateOrBlankGroupNameIsRefused() async throws {
@@ -215,6 +260,20 @@ import VaporTesting
             let nameByID = Dictionary(uniqueKeysWithValues: groups.compactMap { g in g.id.map { ($0, g.name) } })
             let byUser = try await CourseGroupStore.groupIDsByUser(inSet: setID, on: app.db)
             #expect(byUser.mapValues { nameByID[$0] } == [f.students[0]: "Lab 10", f.students[1]: "Lab 102"])
+        }
+    }
+
+    /// An import makes its new groups in natural order ("Lab 9" before
+    /// "Lab 10"), whatever the order of the file.
+    @Test func anImportMakesItsNewGroupsInNaturalOrder() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let parsed = try GroupRosterCSV.parse(Data("ada,Lab 10\nalan,Lab 9\ngrace,Lab 9\n".utf8))
+            let result = try await CourseGroupStore.importRoster(parsed, into: f.set, on: app.db)
+
+            #expect(result.groupsCreated == ["Lab 9", "Lab 10"])
+            let names = try await CourseGroupStore.groups(inSet: f.set.requireID(), on: app.db).map(\.name)
+            #expect(names == ["Lab 101", "Lab 102", "Lab 9", "Lab 10"])
         }
     }
 
