@@ -131,6 +131,52 @@ import VaporTesting
         }
     }
 
+    /// Only a student submission is re-tested. A validation or tournament
+    /// submission on the same setup is refused, and an unknown submission is
+    /// not found. Neither goes back to the queue.
+    @Test func retestSubmissionRefusesANonStudentSubmission() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await arInsertSetup(id: "setup_retest_kind", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_retest_kind", title: "Lab Retest Kind", isOpen: true, on: app)
+            let assignmentID = assignment.publicID
+
+            let kinds = [
+                ("sub_retest_validation", APISubmission.Kind.validation),
+                ("sub_retest_match", APISubmission.Kind.tournamentMatch),
+            ]
+            for (id, kind) in kinds {
+                try await APISubmission(
+                    id: id, testSetupID: "setup_retest_kind", zipPath: app.submissionsDirectory + "\(id).zip",
+                    attemptNumber: 1, status: "complete", kind: kind
+                ).save(on: app.db)
+            }
+
+            for (id, expected) in [
+                ("sub_retest_validation", HTTPStatus.badRequest), ("sub_retest_match", .badRequest),
+                ("sub_retest_missing", .notFound),
+            ] {
+                try await app.asyncTest(
+                    .POST, "/instructor/\(assignmentID)/submissions/\(id)/retest",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: sessionCookie)
+                        try req.content.encode(["_csrf": csrf], as: .urlEncodedForm)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == expected, "\(id)")
+                        if expected == .badRequest {
+                            #expect(res.body.string.contains("Only student submissions can be re-tested."), "\(id)")
+                        }
+                    })
+            }
+            for (id, _) in kinds {
+                #expect(try await APISubmission.find(id, on: app.db)?.status == "complete", "\(id)")
+            }
+        }
+    }
+
     // MARK: - POST /instructor/:assignmentID/retest  (v0.4.93 "Retest all")
 
     /// The "Retest all" button flips every student submission on the

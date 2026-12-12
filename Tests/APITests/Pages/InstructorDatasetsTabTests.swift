@@ -467,4 +467,127 @@ import VaporTesting
             #expect(!notice.contains("Descriptions carried over"))
         }
     }
+
+    // MARK: - Form refusals
+
+    /// A create with an empty file, or with a format that the page does not
+    /// offer, goes back to the list with its sentence and makes nothing.
+    @Test func aCreateWithNoFileOrAnUnknownFormatIsRefused() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let courseID = try await app.testCourseID(enrollmentMode: .auto)
+
+            let empty = try await uploadPOST(
+                "/instructor/datasets", fields: ["name": "Empty", "slug": "empty"], filename: "cases.csv", csv: "",
+                cookie: cookie, on: app)
+            #expect(empty.status == .seeOther)
+            #expect(empty.location.hasPrefix("/instructor/datasets?error="))
+            #expect(queryValue("error", in: empty.location) == "Choose a file to upload.")
+
+            let format = try await uploadPOST(
+                "/instructor/datasets", fields: ["name": "Sheet", "slug": "sheet", "format": "xlsx"],
+                filename: "cases.csv", csv: Self.firstCSV, cookie: cookie, on: app)
+            #expect(format.location.hasPrefix("/instructor/datasets?error="))
+            #expect(queryValue("error", in: format.location) == "Choose CSV or FHIR NDJSON as the format.")
+
+            for slug in ["empty", "sheet"] {
+                #expect(try await CourseDatasetService.find(courseID: courseID, slug: slug, on: app.db) == nil)
+            }
+        }
+    }
+
+    /// A new version with an empty file names the dataset's format. A file
+    /// with the bytes of an existing version comes back on the dataset page
+    /// with its sentence. Neither adds a version.
+    @Test func aRefusedNewVersionComesBackOnTheDatasetPage() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await seedDataset(on: app)
+
+            let empty = try await uploadPOST(
+                "/instructor/datasets/versions", fields: ["slug": "cases"], filename: "cases.csv", csv: "",
+                cookie: cookie, on: app)
+            #expect(empty.location.hasPrefix("/instructor/datasets/view?slug=cases"))
+            #expect(queryValue("error", in: empty.location) == "Choose a CSV file to upload.")
+
+            let same = try await uploadPOST(
+                "/instructor/datasets/versions", fields: ["slug": "cases"], filename: "cases.csv",
+                csv: Self.firstCSV, cookie: cookie, on: app)
+            #expect(same.location.hasPrefix("/instructor/datasets/view?slug=cases"))
+            #expect(
+                queryValue("error", in: same.location)
+                    == "These bytes are the same as version 1. Nothing changed, so no version was added.")
+            #expect(queryValue("notice", in: same.location) == nil)
+
+            #expect(try await reload("cases", on: app).currentVersion == 1)
+        }
+    }
+
+    /// A published dataset keeps its provenance and licence: a metadata
+    /// save that clears the licence is refused with its sentence.
+    @Test func aPublishedDatasetCannotLoseItsLicence() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let dataset = try await seedDataset(on: app)
+            dataset.provenance = "Hospital extract"
+            dataset.licence = "Course use only"
+            dataset.isPublished = true
+            try await dataset.save(on: app.db)
+
+            let post = try await formPOST(
+                "/instructor/datasets/metadata",
+                fields: ["slug": "cases", "name": "Ward cases", "provenance": "Hospital extract", "licence": ""],
+                cookie: cookie, on: app)
+            #expect(post.location.hasPrefix("/instructor/datasets/view?slug=cases"))
+            #expect(
+                queryValue("error", in: post.location)
+                    == "A published dataset must keep its provenance and its licence. Unpublish it first.")
+            #expect(try await reload("cases", on: app).licence == "Course use only")
+        }
+    }
+
+    /// A dictionary save for a version that the dataset does not have names
+    /// the version.
+    @Test func aDictionaryForAnUnknownVersionIsRefused() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await seedDataset(on: app)
+            let post = try await formPOST(
+                "/instructor/datasets/dictionary", fields: ["slug": "cases", "version": "9"], cookie: cookie,
+                on: app)
+            #expect(post.location.hasPrefix("/instructor/datasets/view?slug=cases"))
+            #expect(queryValue("error", in: post.location) == "This dataset has no version 9.")
+        }
+    }
+
+    /// A FHIR dictionary post whose code arrays differ in length is refused.
+    @Test func anIncompleteFHIRDictionaryFormIsRefused() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let courseID = try await app.testCourseID(enrollmentMode: .auto)
+            _ = try await CourseDatasetService.create(
+                courseID: courseID, dataset: .init(name: "ED feed", slug: "ed-feed", format: .fhirNdjson),
+                upload: .init(filename: "ed_feed.ndjson", bytes: Data(Self.firstFeed.utf8)), blobs: blobs(app),
+                on: app.db)
+            let csrf = try await csrfFields(for: "/instructor/datasets", cookie: cookie, on: app)
+            // One code type, but no system, code or description.
+            let body = "_csrf=\(urlEncode(csrf.token))&slug=ed-feed&version=1&codeTypes[]=Observation"
+            var location = ""
+            try await app.asyncTest(
+                .POST, "/instructor/datasets/dictionary",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: csrf.cookie)
+                    req.headers.contentType = .urlEncodedForm
+                    var buffer = ByteBufferAllocator().buffer(capacity: body.utf8.count)
+                    buffer.writeString(body)
+                    req.body = .init(buffer: buffer)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    location = res.headers.first(name: .location) ?? ""
+                })
+            #expect(location.hasPrefix("/instructor/datasets/view?slug=ed-feed"))
+            #expect(queryValue("error", in: location) == "The dictionary form was incomplete.")
+        }
+    }
 }

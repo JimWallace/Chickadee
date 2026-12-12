@@ -299,6 +299,101 @@ import VaporTesting
         }
     }
 
+    /// Text that is not an organization login goes back to the page with the
+    /// text kept, and the binding does not start: no state goes to GitHub.
+    @Test func anInvalidOrganizationNameIsRefusedBeforeGitHub() async throws {
+        try await withApp(app) { _ in
+            try await registerApp()
+            let cookie = try await instructor()
+            for text in ["-cs101", "cs101--org", "cs 101"] {
+                try await post("/instructor/github/bind", form: ["organization": text], cookie: cookie) { res in
+                    #expect(res.status == .seeOther)
+                    let location = try #require(res.headers.first(name: .location))
+                    #expect(location.hasPrefix("/instructor/github?error=invalidOrganization"), "\(text)")
+                    let query = URLComponents(string: location)?.queryItems
+                    #expect(query?.first { $0.name == "org" }?.value == text)
+                }
+            }
+            try await get("/instructor/github?error=invalidOrganization&org=-cs101", cookie: cookie) { res in
+                #expect(res.body.string.contains(GitHubCourseBindError.invalidOrganization.message))
+            }
+        }
+    }
+
+    /// A callback with no usable code (the instructor cancelled on GitHub)
+    /// is `cancelled`. Nothing is exchanged, so no token is revoked.
+    @Test func aCallbackWithNoUsableCodeIsCancelled() async throws {
+        try await withApp(app) { app in
+            try await registerApp()
+            let instructorCookie = try await instructor()
+            for query in ["error=access_denied", "code=not%20a%20code"] {
+                let (state, cookie) = try await startBind(cookie: instructorCookie)
+                try await get("/github/link/callback?\(query)&state=\(state)", cookie: cookie) { res in
+                    let location = res.headers.first(name: .location) ?? ""
+                    #expect(location.hasPrefix("/instructor/github?error=cancelled"), "\(query)")
+                    #expect(location.contains("org=cs101-org"), "\(query)")
+                }
+            }
+            #expect(try await APIGitHubCourseOrganization.query(on: app.db).count() == 0)
+            #expect(revoked.withLockedValue { $0 }.isEmpty)
+        }
+    }
+
+    /// A code that GitHub does not exchange is `exchangeFailed`. No token
+    /// came back, so none is revoked.
+    @Test func aFailedCodeExchangeIsExchangeFailed() async throws {
+        app.githubOAuthClient.exchangeCode = { _ in throw GitHubSubmitError.githubFailed }
+        try await withApp(app) { app in
+            try await registerApp()
+            let (state, cookie) = try await startBind(cookie: try await instructor())
+            try await get("/github/link/callback?code=abc123&state=\(state)", cookie: cookie) { res in
+                #expect(res.headers.first(name: .location)?.contains("error=exchangeFailed") == true)
+            }
+            #expect(try await APIGitHubCourseOrganization.query(on: app.db).count() == 0)
+            #expect(revoked.withLockedValue { $0 }.isEmpty)
+        }
+    }
+
+    /// A lookup that fails after the exchange is `githubFailed`, and the
+    /// user token is still revoked.
+    @Test func aFailedInstallationLookupIsGitHubFailedAndRevokesTheToken() async throws {
+        app.githubOAuthClient.userInstallations = { _ in throw GitHubSubmitError.githubFailed }
+        try await withApp(app) { app in
+            try await registerApp()
+            let (state, cookie) = try await startBind(cookie: try await instructor())
+            try await get("/github/link/callback?code=abc123&state=\(state)", cookie: cookie) { res in
+                #expect(res.headers.first(name: .location)?.contains("error=githubFailed") == true)
+            }
+            #expect(try await APIGitHubCourseOrganization.query(on: app.db).count() == 0)
+            #expect(revoked.withLockedValue { $0 } == ["user-token-abc123"])
+        }
+    }
+
+    /// Each `ok` value shows its own sentence on the page. A value that
+    /// names no notice shows no notice.
+    @Test func eachNoticeShowsItsSentence() async throws {
+        try await withApp(app) { _ in
+            try await registerApp()
+            let cookie = try await instructor()
+            let notices = [
+                ("bound", "GitHub organization bound."),
+                ("unbound", "GitHub organization unbound."),
+                ("template", "Template saved."),
+                ("archived", "Course repositories archived."),
+            ]
+            for (value, sentence) in notices {
+                try await get("/instructor/github?ok=\(value)", cookie: cookie) { res in
+                    #expect(res.status == .ok)
+                    #expect(res.body.string.contains(sentence), "\(value)")
+                }
+            }
+            try await get("/instructor/github?ok=Bound", cookie: cookie) { res in
+                let body = res.body.string
+                for (_, sentence) in notices { #expect(!body.contains(sentence)) }
+            }
+        }
+    }
+
     // MARK: - Templates and the fork setting
 
     @Test func onlyAGrantedTemplateCanBeChosen() async throws {
