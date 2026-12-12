@@ -62,6 +62,10 @@ Pull requests that re-vendor a kernel (`revendor-kernels.yml`) and the
 JupyterLab dependency updates no longer enable auto-merge. They are opened with
 the `minor-release` label and wait. The steward leaves them alone.
 
+A Dependabot bump is judged by the paths it changes. A build-only bump to the
+extension or vendor lockfile whose rebuild reproduces the committed bytes
+touches no contract path, so it merges as a patch (`docs/dependency-updates.md`).
+
 **At release time.** `auto-release.yml` compares the commits since the last
 release tag with `scripts/contract-paths.txt`, and asks GitHub for the pull
 request of each. When any of them changed a contract path, or came from a pull
