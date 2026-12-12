@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.80] - 2026-12-12
+
+### Changed
+
+- **The nightly steward files its report early.** It files the night report when its production check ends, and edits it as the night goes on. A run that a usage limit cuts off still leaves a report.
+
+
 ## [0.6.79] - 2026-12-12
 
 ### Changed
