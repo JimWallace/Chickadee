@@ -257,8 +257,7 @@ import VaporTesting
                     let refused = try await review(
                         seed, form: ["handle": "R-7Q2M4K", "action": action, "feedback": text], on: app)
                     #expect(refused.status == .seeOther)
-                    let error = URLComponents(string: refused.location)?.queryItems?.first { $0.name == "error" }
-                    #expect(error?.value == sentence, "\(action)")
+                    #expect(queryValue("error", in: refused.location) == sentence, "\(action)")
                 }
             }
             let stored = try await reloadRow(row, on: app)

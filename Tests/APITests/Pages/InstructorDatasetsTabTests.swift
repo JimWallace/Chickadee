@@ -470,11 +470,6 @@ import VaporTesting
 
     // MARK: - Form refusals
 
-    /// The value of one query item of a redirect target.
-    private func queryValue(_ name: String, in location: String) -> String? {
-        URLComponents(string: location)?.queryItems?.first { $0.name == name }?.value
-    }
-
     /// A create with an empty file, or with a format that the page does not
     /// offer, goes back to the list with its sentence and makes nothing.
     @Test func aCreateWithNoFileOrAnUnknownFormatIsRefused() async throws {
