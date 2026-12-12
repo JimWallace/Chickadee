@@ -147,6 +147,25 @@ import Vapor
         }
     }
 
+    /// The list comes in ascending handle order, so it does not reveal the
+    /// order in which students submitted.
+    @Test func listSortsTheStudentsByHandle() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(on: app)
+            let courseID = try fx.course.requireID()
+            for name in ["bea", "cal", "dee", "eli"] {
+                let student = try await makeTestStudent(on: app, username: name)
+                try await makeTestEnrollment(on: app, userID: student.requireID(), courseID: courseID)
+                try await makeTestSubmission(
+                    on: app, id: "sub_\(name)_1", setupID: "setup_fb", userID: student.requireID())
+            }
+            let handles = try await list(app, fx.assignment.publicID).students.map(\.handle)
+            #expect(handles.count == 5)
+            #expect(Set(handles).count == 5)
+            #expect(handles == handles.sorted())
+        }
+    }
+
     @Test func getReturnsPromptsFromTheStarterAndOnlyTheTaggedAnswers() async throws {
         try await withTestApp { app in
             let fx = try await fixture(on: app)
@@ -404,7 +423,97 @@ import Vapor
         }
     }
 
+    /// When one student's row cannot be made, the one-by-one fallback does not
+    /// hand that student another student's row of the same assignment.
+    @Test func theFallbackNeverReturnsAnotherStudentsRow() async throws {
+        try await withTestApp { app in
+            let assignment = try await seedGatedAssignment(on: app, courseGate: true, assignmentGate: true)
+            let earlierID = try await makeTestStudent(on: app, username: "earlier").requireID()
+            _ = try await ReflectionFeedbackService.ensureRows(for: assignment, userIDs: [earlierID], on: app.db)
+            let laterID = try await makeTestStudent(on: app, username: "later").requireID()
+            // No user has this id, so its row cannot be made, alone or in a batch.
+            let ghostID = UUID()
+
+            await #expect(throws: (any Error).self) {
+                _ = try await ReflectionFeedbackService.ensureRows(
+                    for: assignment, userIDs: [laterID, ghostID], on: app.db)
+            }
+            let ghostRows = try await APIReflectionFeedback.query(on: app.db)
+                .filter(\.$userID == ghostID).count()
+            #expect(ghostRows == 0)
+        }
+    }
+
+    /// A student in two gated assignments has one row in each, under its own
+    /// handle. The row of one assignment never stands in for the other.
+    @Test func ensureRowsKeepsEachAssignmentsRowsApart() async throws {
+        try await withTestApp { app in
+            let first = try await seedGatedAssignment(on: app, courseGate: true, assignmentGate: true)
+            try await makeTestSetup(on: app, id: "setup_wall_2", courseID: first.courseID)
+            let second = try await makeTestAssignment(
+                on: app, testSetupID: "setup_wall_2", courseID: first.courseID, title: "Lab 5")
+            second.aiFeedbackEnabled = true
+            try await second.save(on: app.db)
+            let studentID = try await makeTestStudent(on: app, username: "two_labs").requireID()
+
+            let firstRow = try #require(
+                try await ReflectionFeedbackService.ensureRows(for: first, userIDs: [studentID], on: app.db)[studentID])
+            let secondRow = try #require(
+                try await ReflectionFeedbackService.ensureRows(for: second, userIDs: [studentID], on: app.db)[
+                    studentID])
+
+            #expect(firstRow.assignmentID == (try first.requireID()))
+            #expect(secondRow.assignmentID == (try second.requireID()))
+            #expect(firstRow.handle != secondRow.handle)
+            #expect(try await APIReflectionFeedback.query(on: app.db).count() == 2)
+        }
+    }
+
+    /// `hasSubmission` says whether the student behind a handle has a
+    /// submission to the assignment.
+    @Test func aSubjectSaysWhetherTheStudentHasASubmission() async throws {
+        try await withTestApp { app in
+            let assignment = try await seedGatedAssignment(on: app, courseGate: true, assignmentGate: true)
+            let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+            let submitter = try await makeTestStudent(on: app, username: "submitter")
+            try await makeTestSubmission(
+                on: app, id: "sub_wall_1", setupID: assignment.testSetupID, userID: submitter.requireID())
+            let silentID = try await makeTestStudent(on: app, username: "silent").requireID()
+
+            let subjects = try await MCPStudentDataBoundary.feedbackSubjects(for: assignment, on: app.db)
+            #expect(subjects.count == 1)
+            #expect(subjects.first?.hasSubmission == true)
+
+            let silentRow = try #require(
+                try await ReflectionFeedbackService.ensureRows(for: assignment, userIDs: [silentID], on: app.db)[
+                    silentID])
+            let silent = try await MCPStudentDataBoundary.feedbackReflections(
+                handle: silentRow.handle, assignment: assignment, setup: setup,
+                notebookCache: NotebookBytesCache(), on: app.db)
+            #expect(silent.subject.hasSubmission == false)
+        }
+    }
+
     // MARK: - Written answers from a zipped submission
+
+    /// A notebook upload is read as a notebook when only its original file
+    /// name says so: the stored path need not end in `.ipynb`.
+    @Test func aNotebookIsReadByItsUploadedFileName() async throws {
+        try await withTestApp { app in
+            let assignment = try await seedGatedAssignment(on: app, courseGate: true, assignmentGate: true)
+            let student = try await makeTestStudent(on: app, username: "named_upload")
+            let submission = try await makeTestSubmission(
+                on: app, id: "sub_named_1", setupID: assignment.testSetupID, userID: student.requireID(),
+                filename: "Lab4.IPYNB")
+            let storedPath = app.submissionsDirectory + "sub_named_1.upload"
+            let notebook = Self.submittedNotebook(answer: "Read from the upload.")
+            try notebook.write(toFile: storedPath, atomically: true, encoding: .utf8)
+            submission.zipPath = storedPath
+            try await submission.save(on: app.db)
+
+            #expect(await ReflectionFeedbackService.submittedNotebook(submission) == Data(notebook.utf8))
+        }
+    }
 
     @Test(.requiresZipTools) func reflectionsAreReadFromTheNotebookInsideAZip() async throws {
         try await withTestApp { app in
