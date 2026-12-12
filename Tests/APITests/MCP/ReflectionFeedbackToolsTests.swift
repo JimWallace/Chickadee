@@ -153,15 +153,17 @@ import Vapor
         try await withTestApp { app in
             let fx = try await fixture(on: app)
             let courseID = try fx.course.requireID()
-            for name in ["bea", "cal", "dee", "eli"] {
+            for name in ["bea", "cal", "dee", "eli", "fay", "gus"] {
                 let student = try await makeTestStudent(on: app, username: name)
                 try await makeTestEnrollment(on: app, userID: student.requireID(), courseID: courseID)
                 try await makeTestSubmission(
                     on: app, id: "sub_\(name)_1", setupID: "setup_fb", userID: student.requireID())
             }
             let handles = try await list(app, fx.assignment.publicID).students.map(\.handle)
-            #expect(handles.count == 5)
-            #expect(Set(handles).count == 5)
+            // Alice from the fixture and six more: seven random handles are
+            // already in order by chance only once in 5,040 runs.
+            #expect(handles.count == 7)
+            #expect(Set(handles).count == 7)
             #expect(handles == handles.sorted())
         }
     }
