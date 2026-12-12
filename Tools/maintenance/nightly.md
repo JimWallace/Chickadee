@@ -165,9 +165,14 @@ Do not take a fill item that another open pull request already covers.
 
 ## The report
 
-Before you stop, file one issue titled `Steward night report (YYYY-MM-DD)`,
-with the date the night started, and the label `steward-report`. The
-maintainer closes it after reading. It holds:
+File one issue titled `Steward night report (YYYY-MM-DD)`, with the date
+the night started, and the label `steward-report`. File it when step 1
+ends, with the production state and the line "The run continues." Edit it
+(`gh issue edit N --body-file FILE`) after each merge and each finished
+work item, and complete it before you stop. A run that a usage limit cuts
+off then still leaves a report. The night of 2026-12-10 merged four pull
+requests and filed no report. The maintainer closes it after reading. It
+holds:
 
 1. Production: anything wrong, and whether merging stopped.
 2. For the maintainer: decisions, secrets, test edits the hook refused, and
