@@ -11,6 +11,13 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.78] - 2026-12-12
+
+### Changed
+
+- **A build-only Dependabot bump no longer waits for a minor.** `dependabot-auto.yml` now treats an update as a contract change only when its files include a contract path, or when it already carries `minor-release`. Before, any bump to the extension or vendor lockfile was labelled, even when its rebuild left every shipped byte unchanged.
+
+
 ## [0.6.77] - 2026-12-11
 
 ### Changed
