@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for more coverage gaps.** New tests pin the course GitHub page: an invalid organization name, a cancelled or malformed callback, a failed code exchange, a failed installation lookup (which still revokes the token) and the sentence of each notice. They pin the Datasets tab refusals: an empty file, an unknown format, a version with the same bytes, a published dataset that loses its licence, a dictionary for an unknown version and an incomplete FHIR dictionary form. They pin the AI feedback review: a save withdraws a release, empty or too long text is refused, and an unknown action or handle changes nothing. They pin the refusal to re-test a validation or tournament submission. No behaviour changes.
