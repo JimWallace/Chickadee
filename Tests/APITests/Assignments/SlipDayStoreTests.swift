@@ -384,6 +384,49 @@ import VaporTesting
         }
     }
 
+    // MARK: - Claim state
+
+    /// `slipDayClaimState` counts the student's own unrefunded spends on this
+    /// assignment only: not a refunded spend, not a spend on another
+    /// assignment, and not a spend of another student.
+    @Test func aClaimStateCountsOnlyTheStudentsOwnUnrefundedSpendsOnTheAssignment() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeCourse()
+            course.slipDaysEnabled = true
+            course.slipDaysPerStudent = 4
+            course.slipDayExtensionHours = 24
+            try await course.save(on: app.db)
+            let courseID = try course.requireID()
+            let student = try await makeEnrolledStudent(username: "sd_claim", courseID: courseID)
+            let other = try await makeEnrolledStudent(username: "sd_claim_other", courseID: courseID)
+            let userID = try student.requireID()
+            let target = try await makeAssignment(courseID: courseID)
+            let elsewhere = try await makeAssignment(courseID: courseID)
+            let fourDays = SlipDayPolicy(enabled: true, daysPerStudent: 4, extensionHours: 24)
+
+            for _ in 0..<3 {
+                _ = try await SlipDayStore.spend(userID: userID, assignment: target, policy: fourDays, on: app.db)
+            }
+            _ = try await SlipDayStore.spend(userID: userID, assignment: elsewhere, policy: fourDays, on: app.db)
+            _ = try await SlipDayStore.spend(
+                userID: other.requireID(), assignment: target, policy: fourDays, on: app.db)
+            let refundID = try #require(
+                try await APISlipDaySpend.query(on: app.db)
+                    .filter(\.$userID == userID)
+                    .filter(\.$assignmentID == target.requireID())
+                    .first()?.id)
+            try await SlipDayStore.refund(
+                spendID: refundID, courseID: courseID, refundedBy: nil, policy: fourDays, on: app.db)
+
+            // Own unrefunded spends on the target: 2. A refunded spend (1), a
+            // spend on the other assignment (1) and the other student's spend
+            // (1) each give a different count.
+            let state = try #require(try await slipDayClaimState(for: target, user: student, on: app.db))
+            #expect(state.spentOnAssignment == 2)
+            #expect(state.balance == 1)
+        }
+    }
+
     // MARK: - Data export
 
     @Test func spendsAppearInThePersonalDataExport() async throws {
