@@ -35,11 +35,25 @@
 (function () {
     'use strict';
 
+    // Errors whose message is written for the author. Any other exception
+    // goes to the console, and the page says what to do (UI audit #3424).
+    var plainErrors = new WeakSet();
+    function plainError(message) {
+        var err = new Error(message);
+        plainErrors.add(err);
+        return err;
+    }
+    function shownText(err) {
+        if (err instanceof Error && plainErrors.has(err)) return err.message;
+        console.error('[support-files]', err);
+        return ChickadeeUI.RETRY_TEXT;
+    }
+
     function readAsText(file) {
         return new Promise(function (resolve, reject) {
             var reader = new FileReader();
             reader.onload = function () { resolve(reader.result); };
-            reader.onerror = function () { reject(new Error('Could not read ' + file.name)); };
+            reader.onerror = function () { reject(plainError('Could not read ' + file.name)); };
             reader.readAsText(file);
         });
     }
@@ -502,25 +516,31 @@
 
         async function uploadSupportFile(file) {
             var content = await readAsText(file);
-            var resp = await fetch(config.uploadURL(), {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-csrf-token': ChickadeeUI.getCsrfToken()
-                },
-                credentials: 'same-origin',
-                body: JSON.stringify({
-                    filename: file.name,
-                    content: content,
-                    tier: 'support',
-                    isTest: false
-                })
-            });
+            var resp;
+            try {
+                resp = await fetch(config.uploadURL(), {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-csrf-token': ChickadeeUI.getCsrfToken()
+                    },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        filename: file.name,
+                        content: content,
+                        tier: 'support',
+                        isTest: false
+                    })
+                });
+            } catch (netErr) {
+                console.error('[support-files] Upload unreachable:', netErr);
+                throw plainError(ChickadeeUI.NETWORK_TEXT);
+            }
             if (!resp.ok) {
                 var errText = await resp.text();
                 // The status goes to the console, not to the page (UI audit #3424).
                 console.warn('[support-files] Upload failed with HTTP ' + resp.status);
-                throw new Error(ChickadeeUI.errorMessage(errText));
+                throw plainError(ChickadeeUI.errorMessage(errText));
             }
         }
 
@@ -536,7 +556,7 @@
                     setStatus('Uploaded.', false);
                     config.onChange();
                 } catch (e) {
-                    setStatus('Upload failed — ' + e.message, true);
+                    setStatus('Upload failed — ' + shownText(e), true);
                 } finally {
                     input.value = '';
                 }
@@ -571,7 +591,8 @@
                 current.onChange();
             } catch (e) {
                 console.error('[support-files] Remove error:', e);
-                ChickadeeUI.showActionError('Remove failed: ' + ChickadeeUI.NETWORK_TEXT, btn);
+                ChickadeeUI.showActionError('Remove failed: '
+                    + (e instanceof TypeError ? ChickadeeUI.NETWORK_TEXT : shownText(e)), btn);
             }
         });
     };

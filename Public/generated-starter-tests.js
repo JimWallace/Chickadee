@@ -75,11 +75,10 @@
             return new Error(global.ChickadeeUI.RETRY_TEXT);
         }
         function scanErrorText(err) {
-            if (!(err instanceof Error) || err.message !== global.ChickadeeUI.RETRY_TEXT) {
-                console.error('[generated-starter-tests] Scan error:', err);
-                return global.ChickadeeUI.NETWORK_TEXT;
-            }
-            return err.message;
+            console.error('[generated-starter-tests] Scan error:', err);
+            return err instanceof TypeError
+                ? global.ChickadeeUI.NETWORK_TEXT
+                : global.ChickadeeUI.RETRY_TEXT;
         }
 
         function runScan(notebookText) {

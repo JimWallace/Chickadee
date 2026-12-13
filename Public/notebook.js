@@ -1233,7 +1233,7 @@
         if (apiNotebook) return apiNotebook;
 
         if (snapshotNotebook) return snapshotNotebook;
-        throw plainError('The notebook could not be read from the editor. Reload the page and try again.');
+        throw plainError('The notebook could not be read from the editor. Try again.');
     }
 
     async function fetchNotebookSnapshot() {
@@ -2110,7 +2110,7 @@
     // The status line for a failed submit or upload.
     function submitErrorText(err) {
         if (err instanceof Error && plainErrors.has(err) && err.message) return err.message;
-        return 'The submission did not go through. Try again.';
+        return 'The submission did not go through. The problem is not in your work. Try again.';
     }
 
     async function submitBrowserNotebook(notebook, testSetupID) {

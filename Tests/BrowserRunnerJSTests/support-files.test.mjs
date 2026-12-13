@@ -93,6 +93,8 @@ function load({ responses = [], confirmAnswer = true, readFails = false } = {}) 
     errorMessage: (text, fallback) => {
       try { return JSON.parse(text).reason || fallback || 'Try again.'; } catch (_) { return fallback || 'Try again.'; }
     },
+    RETRY_TEXT: 'Try again.',
+    NETWORK_TEXT: 'The server could not be reached. Check the connection and try again.',
     // The token comes from the page, not from the config (#2721).
     getCsrfToken: () => 'csrf-token-value',
   };

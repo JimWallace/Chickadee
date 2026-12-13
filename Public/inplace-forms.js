@@ -134,7 +134,8 @@
             });
         }).catch(function (err) {
             console.error('[inplace-forms] Save error:', err);
-            showError(form, 'Save failed: ' + ChickadeeUI.NETWORK_TEXT);
+            showError(form, 'Save failed: ' + (err instanceof TypeError
+                ? ChickadeeUI.NETWORK_TEXT : ChickadeeUI.RETRY_TEXT));
             if (submitter) submitter.disabled = false;
             return false;
         });
