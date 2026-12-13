@@ -204,6 +204,65 @@ private struct PendingFakeLearn: BrightSpaceGrading {
         }
     }
 
+    /// A course with one set of `source` and one group, a pre-enrolment, and
+    /// a pending placement of that pre-enrolment in the group, written by
+    /// hand. A sync or a change of source deletes a placement that a sign-in
+    /// must skip, so only a hand-written row reaches each refusal.
+    private func handPlacement(
+        _ code: String, source: CourseGroupSource, removed: Bool = false
+    ) async throws -> (set: APICourseGroupSet, group: APICourseGroup, preEnrollmentID: UUID) {
+        let courseID = try await makeTestCourse(on: app, code: code, mode: .closed).requireID()
+        let set = APICourseGroupSet(courseID: courseID, name: "Labs", source: source)
+        try await set.save(on: app.db)
+        let setID = try set.requireID()
+        let group = APICourseGroup(setID: setID, name: "Lab 101", sortOrder: 0, externalID: "70")
+        group.removedAt = removed ? Date() : nil
+        try await group.save(on: app.db)
+        let pre = APIPreEnrollment(courseID: courseID, username: "\(code.lowercased())_bea")
+        try await pre.save(on: app.db)
+        let preEnrollmentID = try pre.requireID()
+        try await APIPendingGroupPlacement(
+            preEnrollmentID: preEnrollmentID, setID: setID, groupID: try group.requireID()
+        ).save(on: app.db)
+        return (set, group, preEnrollmentID)
+    }
+
+    @Test func aSignInJoinsOnlyAnActiveGroupOfASyncedSetWhereTheStudentHasNoGroup() async throws {
+        try await withApp(app) { app in
+            let synced = try await handPlacement("PND9A", source: .learnSections)
+            let manual = try await handPlacement("PND9B", source: .manual)
+            let removed = try await handPlacement("PND9C", source: .learnSections, removed: true)
+            let already = try await handPlacement("PND9D", source: .learnSections)
+            let bea = try await makeTestStudent(on: app, username: "pnd9_bea").requireID()
+
+            let other = APICourseGroup(
+                setID: try already.set.requireID(), name: "Lab 102", sortOrder: 1, externalID: "71")
+            try await other.save(on: app.db)
+            try await APICourseGroupMembership(
+                setID: try already.set.requireID(), groupID: try other.requireID(), userID: bea
+            ).save(on: app.db)
+
+            let cases: [(name: String, placement: (APICourseGroupSet, APICourseGroup, UUID), joins: Int)] = [
+                ("a synced set and an active group", synced, 1),
+                ("a manual set", manual, 0),
+                ("a removed group", removed, 0),
+                ("a set where the student already has a group", already, 0),
+            ]
+            for item in cases {
+                let (set, group, preEnrollmentID) = item.placement
+                let joined = try await CourseGroupStore.placeClaimedStudent(
+                    userID: bea, preEnrollmentID: preEnrollmentID, on: app.db)
+                #expect(joined == item.joins, "\(item.name)")
+                let member = try await CourseGroupStore.groupID(ofUser: bea, inSet: try set.requireID(), on: app.db)
+                #expect((member == group.id) == (item.joins == 1), "\(item.name)")
+            }
+            #expect(
+                try await CourseGroupStore.groupID(ofUser: bea, inSet: try already.set.requireID(), on: app.db)
+                    == other.id,
+                "the newer membership is kept")
+        }
+    }
+
     // MARK: - No dangling rows
 
     @Test func aRemovedPreEnrollmentOrAChangeOfSourceLeavesNoPlacement() async throws {
