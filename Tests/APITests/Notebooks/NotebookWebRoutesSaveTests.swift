@@ -291,4 +291,68 @@ import VaporTesting
             #expect(try String(contentsOfFile: storedPath, encoding: .utf8).contains("{{patients}}"))
         }
     }
+
+    @Test func saveNotebookFromEditorReturns404ForAnUnknownSetup() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await staffCookie(username: "notebook_save_unknown")
+            try await postNotebookSave(
+                setupID: "setup_nb_save_nothing", cookie: cookie, body: notebookJSON(markdown: "Lost")
+            ) { res in
+                #expect(res.status == .notFound)
+            }
+        }
+    }
+
+    @Test func saveNotebookFromEditorRejectsAnEmptyBody() async throws {
+        try await withApp(app) { _ in
+            // An empty body is refused before anything is parsed or written.
+            let cookie = try await staffCookie(username: "notebook_save_empty")
+
+            let setupID = "setup_nb_save_empty"
+            _ = try await insertSetup(id: setupID, notebookJSON: notebookJSON(markdown: "Original"))
+            _ = try await insertAssignment(testSetupID: setupID, title: "Empty Lab", isOpen: false)
+
+            try await postNotebookSave(setupID: setupID, cookie: cookie, body: "") { res in
+                #expect(res.status == .badRequest)
+                #expect(res.body.string.contains("The request body must be the notebook JSON."))
+            }
+
+            let storedPath = try #require(
+                try await APITestSetup.find(setupID, on: app.db)?.notebookPath)
+            #expect(try String(contentsOfFile: storedPath, encoding: .utf8).contains("Original"))
+        }
+    }
+
+    @Test func saveNotebookFromEditorWritesADraftSolutionWithNoAssignmentRow() async throws {
+        try await withApp(app) { _ in
+            // A draft has no assignment to validate against, so a solution save
+            // writes the draft solution file that the new-assignment page reads,
+            // and enqueues no validation submission.
+            let cookie = try await staffCookie(username: "notebook_save_draft_solution")
+
+            let setupID = "setup_nb_save_draft_solution"
+            _ = try await insertSetup(id: setupID, notebookJSON: notebookJSON(markdown: "Draft starter"))
+
+            try await postNotebookSave(
+                setupID: setupID, cookie: cookie, file: "solution",
+                body: notebookJSON(markdown: "Draft answer key")
+            ) { res in
+                #expect(res.status == .ok)
+                #expect(res.body.string.contains("Solution saved to the draft."))
+            }
+
+            let draftPath = draftSolutionNotebookPath(
+                testSetupsDirectory: app.testSetupsDirectory, setupID: setupID)
+            #expect(try String(contentsOfFile: draftPath, encoding: .utf8).contains("Draft answer key"))
+            let validations = try await APISubmission.query(on: app.db)
+                .filter(\.$testSetupID == setupID)
+                .filter(\.$kind == APISubmission.Kind.validation)
+                .count()
+            #expect(validations == 0)
+            // The starter notebook is not the solution's destination.
+            let starterPath = try #require(
+                try await APITestSetup.find(setupID, on: app.db)?.notebookPath)
+            #expect(try String(contentsOfFile: starterPath, encoding: .utf8).contains("Draft starter"))
+        }
+    }
 }

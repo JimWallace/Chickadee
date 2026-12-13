@@ -685,6 +685,39 @@ import VaporTesting
         }
     }
 
+    /// The roster's per-student actions resolve the path id first. An id that
+    /// names no user, and an id that is not a UUID, are 404 on each action,
+    /// and no override row is written.
+    @Test(arguments: ["grade-override", "grade-override/delete", "regrant-reveal-token"])
+    func rosterActionsRejectAnIDThatNamesNoUser(action: String) async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await arInsertSetup(id: "roster_ovr_ghost_setup", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "roster_ovr_ghost_setup", title: "Roster Ghost", isOpen: true, on: app
+            )
+
+            for studentID in [UUID().uuidString, "not-a-uuid"] {
+                try await app.asyncTest(
+                    .POST,
+                    "/instructor/\(assignment.publicID)/students/\(studentID)/\(action)",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: sessionCookie)
+                        try req.content.encode(["_csrf": csrf, "overridePercent": "80"], as: .urlEncodedForm)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == .notFound, "\(action) for \(studentID)")
+                    }
+                )
+            }
+            let count = try await APIGradeOverride.query(on: app.db)
+                .filter(\.$testSetupID == "roster_ovr_ghost_setup")
+                .count()
+            #expect(count == 0)
+        }
+    }
+
     @Test func rosterRendersOverrideControl() async throws {
         try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
