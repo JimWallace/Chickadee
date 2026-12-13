@@ -1168,8 +1168,6 @@ th.sort-desc .sort-header::after { content: "↓"; }
     background: var(--badge-neutral-bg);
     color: var(--gray-600);
     font-weight: 500;
-    /* A badge is one label: it never breaks over two lines (UI audit #3424). */
-    white-space: nowrap;
 }
 
 /* Per-section secret-tier aggregate (never itemized for students) */
