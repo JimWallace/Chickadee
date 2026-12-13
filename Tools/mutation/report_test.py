@@ -124,6 +124,18 @@ class PublishedNumbersTests(unittest.TestCase):
         self.assertNotIn("processInfo.environment[", cached)
         self.assertEqual(run(RAW, cached), run(RAW, MUTATED))
 
+    def test_an_extension_file_name_reads_exactly_like_a_plain_one(self):
+        # A Swift extension file is named `Foo+Bar.swift`, and its guards carry
+        # the `+`. If SCHEMA_ID refused it, no guard of the file would match and
+        # every real survivor would be filed as a phantom, reading as 100%.
+        plus_raw = RAW.replace("Probe.swift", "Probe+Extra.swift")
+        plus_mutated = MUTATED.replace('["Probe_', '["Probe+Extra_')
+        code, report, summary = run(plus_raw, plus_mutated)
+        self.assertEqual(code, 0)
+        self.assertEqual(summary["survived"], 1, "the real survivor must stay a survivor")
+        self.assertEqual(len(summary["phantoms"]), 1)
+        self.assertIn("L10", report.split("### Phantom")[0])
+
     def test_muters_own_claim_is_still_shown_for_reconciliation(self):
         _code, report, _summary = run(RAW, MUTATED)
         self.assertIn("33%", report, "Muter's raw score should remain visible in prose")
