@@ -179,7 +179,8 @@ private struct AlertsColGroup: HTML {
         colgroup {
             col(.class("section-items-tile"))
             col()
-            col(.class("section-items-count"))
+            // The status track holds a word pill; "Not checked" ran past 5rem.
+            col(.class("section-items-count section-items-count--wide"))
             col(.class("section-items-seen col-hide-phone"))
         }
     }

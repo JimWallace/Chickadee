@@ -3027,7 +3027,8 @@ body:has(.notebook-header .nb-title-block) .nav {
 .section-items--manage td.section-items-handle { padding-right: 0; padding-left: .6rem; }
 .section-items-count { width: 5rem; }
 /* A count track that holds a word pill, not a number: the Deployment
-   history's Result. Its longest result, "rolledback", ran 7px past 5rem. */
+   history's Result and the Health alerts Status. Their longest pills,
+   "rolledback" and "Not checked", ran past 5rem. */
 .section-items-count--wide { width: 6.5rem; }
 .section-items--manage .item-details a { font-weight: 600; }
 
