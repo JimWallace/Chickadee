@@ -257,6 +257,35 @@
         return text.length > 200 ? text.substring(0, 200) + '…' : text;
     }
 
+    // The message a person reads when a request fails (UI audit #3424, U7).
+    // It shows the server's own reason and never an HTTP status, a proxy's
+    // HTML page or raw JSON. The reason is the JSON `reason|error|message`
+    // string, the error page's `<p class="error-message">`, or a short
+    // one-line plain-text body. With none of those, it is `fallback`, a
+    // sentence that says what to do. The caller logs the status to the
+    // console. `extractErrorMessage` stays as it is for the editors that
+    // show the raw text to staff.
+    var RETRY_TEXT = 'Reload the page and try again.';
+    var NETWORK_TEXT = 'The server could not be reached. Check the connection and try again.';
+    function errorMessage(text, fallback) {
+        var reason = '';
+        if (text) {
+            var parsed = null;
+            var isJSON = false;
+            try { parsed = JSON.parse(text); isJSON = true; } catch (e) { /* not JSON */ }
+            if (isJSON) {
+                var r = parsed && (parsed.reason || parsed.error || parsed.message);
+                reason = typeof r === 'string' ? r.trim() : '';
+            } else if (/class="error-message"/.test(text)) {
+                reason = extractErrorMessage(text);
+            } else {
+                var t = String(text).trim();
+                if (t.charAt(0) !== '<' && t.indexOf('\n') === -1 && t.length <= 200) reason = t;
+            }
+        }
+        return reason || (fallback === undefined ? RETRY_TEXT : fallback);
+    }
+
     // JSON fetch wrapper: sets the CSRF header, JSON-encodes `opts.body`
     // (when present), and on a non-ok response rejects with an Error carrying
     // the extracted server message — the `if (!r.ok) return r.text()...`
@@ -279,10 +308,13 @@
             body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
         }).then(function (r) {
             if (!r.ok && r.status !== 204) {
+                // The status goes to the console, not into the message.
+                console.warn('[chickadee] ' + (opts.method || 'GET') + ' ' + url
+                    + ' failed with HTTP ' + r.status);
                 return r.text().then(function (t) {
                     throw new Error(opts.errorMessage
                         ? opts.errorMessage(t, r.status)
-                        : (extractErrorMessage(t) || ('HTTP ' + r.status)));
+                        : errorMessage(t));
                 });
             }
             if (r.status === 204) return null;
@@ -409,6 +441,9 @@
         showActionError: showActionError,
         setStatus: setStatus,
         extractErrorMessage: extractErrorMessage,
+        errorMessage: errorMessage,
+        RETRY_TEXT: RETRY_TEXT,
+        NETWORK_TEXT: NETWORK_TEXT,
         sameOriginURL: sameOriginURL,
         fetchJSON: fetchJSON,
         el: el,

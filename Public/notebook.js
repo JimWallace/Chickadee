@@ -652,10 +652,12 @@
         // Quick reachability check helps explain blank/failed editor loads.
         fetch(notebookURL, { method: 'GET' }).then((res) => {
             if (!res.ok) {
-                setStatus('error', `Notebook source unavailable (${res.status})`);
+                console.warn('[notebook] Notebook source failed with HTTP', res.status);
+                setStatus('error', 'The notebook could not be loaded. Reload the page and try again.');
             }
-        }).catch(() => {
-            setStatus('error', 'Notebook source unavailable');
+        }).catch((err) => {
+            console.warn('[notebook] Notebook source unreachable:', err);
+            setStatus('error', 'The notebook could not be loaded. Check the connection and reload the page.');
         });
 
         // --- Idle-watchdog activity bridge -------------------------------
@@ -1199,11 +1201,8 @@
                 window.location.assign(`/submissions/${response.submissionID}`);
                 return;
             } catch (err) {
-                const msg = (err instanceof Error && err.message)
-                    ? err.message
-                    : String(err);
                 console.error('[notebook] Submit error:', err);
-                setStatus('error', `Error: ${msg}`);
+                setStatus('error', submitErrorText(err));
             } finally {
                 submitBtn.disabled = false;
             }
@@ -1289,9 +1288,10 @@
                     body: JSON.stringify(notebook)
                 });
             if (!res.ok) {
-                let reason = '';
-                try { reason = (await res.json()).reason || ''; } catch (_) { /* non-JSON error */ }
-                throw new Error(reason || `Save failed (${res.status})`);
+                // The server's reason, else a plain next step. The status
+                // goes to the console only (UI audit #3424).
+                console.error('[notebook] Save-to-assignment failed with HTTP', res.status);
+                throw new Error(ChickadeeUI.errorMessage(await res.text()));
             }
             const payload = await res.json();
             setStatus('ok', payload.message || 'Saved to the assignment.');
@@ -2017,7 +2017,15 @@
             try {
                 // Read the student's uploaded notebook.
                 const uploadedText     = await readFileAsText(file);
-                const uploadedNotebook = JSON.parse(uploadedText);
+                let uploadedNotebook;
+                try {
+                    uploadedNotebook = JSON.parse(uploadedText);
+                } catch (parseErr) {
+                    // The parser's own text ("Unexpected token…") means
+                    // nothing to a student; say what to do instead.
+                    console.warn('[notebook] Uploaded file is not JSON:', parseErr);
+                    throw new Error('This file is not a notebook. Choose an .ipynb file and try again.', { cause: parseErr });
+                }
 
                 if (gradingMode === 'browser') {
                     if (!window.BrowserRunner || typeof window.BrowserRunner.runAndSubmit !== 'function') {
@@ -2044,11 +2052,8 @@
                 window.location.assign(`/submissions/${response.submissionID}`);
                 return;
             } catch (err) {
-                const msg = (err instanceof Error && err.message)
-                    ? err.message
-                    : String(err);
                 console.error('[notebook] Upload error:', err);
-                setStatus('error', `Error: ${msg}`);
+                setStatus('error', submitErrorText(err));
             } finally {
                 if (submitBtn) submitBtn.disabled = false;
                 // Reset so the same file can be re-selected.
@@ -2067,16 +2072,32 @@
         formData.append('testSetupID', testSetupID);
         formData.append('filename', filename);
 
-        const res = await fetch('/api/v1/submissions/runner-submit', {
-            method:  'POST',
-            headers: { 'x-csrf-token': ChickadeeUI.getCsrfToken() },
-            body:    formData,
-        });
+        let res;
+        try {
+            res = await fetch('/api/v1/submissions/runner-submit', {
+                method:  'POST',
+                headers: { 'x-csrf-token': ChickadeeUI.getCsrfToken() },
+                body:    formData,
+            });
+        } catch (netErr) {
+            console.error('[notebook] runner-submit unreachable:', netErr);
+            throw new Error(ChickadeeUI.NETWORK_TEXT, { cause: netErr });
+        }
         if (!res.ok) {
-            const text = await res.text();
-            throw new Error(`Server error ${res.status}: ${text}`);
+            // The server's reason (for example "This assignment is closed"),
+            // else a plain next step. The status goes to the console only.
+            console.error('[notebook] runner-submit failed with HTTP', res.status);
+            throw new Error(ChickadeeUI.errorMessage(await res.text(),
+                'The submission was not accepted. Reload the page and try again.'));
         }
         return res.json();
+    }
+
+    // The status line for a failed submit or upload. The message of an
+    // Error that this file throws is already plain text for the student.
+    function submitErrorText(err) {
+        const msg = (err instanceof Error && err.message) ? err.message : '';
+        return msg || 'The submission did not go through. Reload the page and try again.';
     }
 
     async function submitBrowserNotebook(notebook, testSetupID) {

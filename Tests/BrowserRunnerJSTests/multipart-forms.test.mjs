@@ -22,20 +22,23 @@ class FakeFormData {
   append(name, value) { this.entries.push([name, value]); }
 }
 
-function load() {
+function load({ response = null, warnings = [] } = {}) {
   let submitHandler = null;
   const fetches = [];
   const sandbox = {
+    console: { warn: (...args) => warnings.push(args.join(' ')), error: (...args) => warnings.push(args.join(' ')) },
     FormData: FakeFormData,
     CustomEvent: class { constructor(type) { this.type = type; } },
     ChickadeeUI: { getCsrfToken: () => 'token' },
     document: {
       addEventListener(type, fn) { if (type === 'submit') submitHandler = fn; },
+      createElement: () => ({ attrs: {}, setAttribute(n, v) { this.attrs[n] = v; }, scrollIntoView() {} }),
     },
     window: { location: {} },
     fetch: (url, opts) => {
       fetches.push({ url, opts });
-      return new Promise(() => {});
+      if (response instanceof Error) return Promise.reject(response);
+      return response ? Promise.resolve(response) : new Promise(() => {});
     },
   };
   vm.createContext(sandbox);
@@ -51,6 +54,8 @@ function makeForm(fields) {
     fields,
     dispatchEvent() {},
     querySelector: () => null,
+    inserted: [],
+    insertBefore(node) { this.inserted.push(node); },
   };
 }
 
@@ -92,4 +97,31 @@ test('a submit with no submitter sends the form fields alone', () => {
   h.submit(makeEvent(form, null));
 
   assert.deepEqual(h.fetches[0].opts.body.entries, [['_csrf', 'x']]);
+});
+
+// UI audit #3424 (U7): the banner says what to do, and the HTTP status and
+// the exception text go to the console only.
+test('a failed upload with no body shows a next step, not the status', async () => {
+  const warnings = [];
+  const h = load({
+    warnings,
+    response: { ok: false, status: 502, statusText: 'Bad Gateway', redirected: false, text: () => Promise.resolve('') },
+  });
+  const form = makeForm([['_csrf', 'x']]);
+  h.submit(makeEvent(form, null));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(form.inserted.length, 1);
+  assert.equal(form.inserted[0].textContent, 'The upload did not go through. Reload the page and try again.');
+  assert.ok(warnings.some((w) => w.includes('502')), `the status is logged: ${warnings}`);
+});
+
+test('a network failure shows a next step, not the exception text', async () => {
+  const h = load({ response: new TypeError('Load failed') });
+  const form = makeForm([['_csrf', 'x']]);
+  h.submit(makeEvent(form, null));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(form.inserted.length, 1);
+  assert.equal(form.inserted[0].textContent, 'The upload did not go through. Check the connection and try again.');
 });

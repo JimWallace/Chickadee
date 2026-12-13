@@ -562,12 +562,14 @@
                 });
                 if (!resp.ok) {
                     var errText = await resp.text();
-                    ChickadeeUI.showActionError('Remove failed: ' + resp.status + ' ' + errText, btn);
+                    console.warn('[support-files] Remove failed with HTTP ' + resp.status);
+                    ChickadeeUI.showActionError('Remove failed: ' + ChickadeeUI.errorMessage(errText), btn);
                     return;
                 }
                 current.onChange();
             } catch (e) {
-                ChickadeeUI.showActionError('Remove failed: ' + e.message, btn);
+                console.error('[support-files] Remove error:', e);
+                ChickadeeUI.showActionError('Remove failed: ' + ChickadeeUI.NETWORK_TEXT, btn);
             }
         });
     };

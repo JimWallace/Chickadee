@@ -142,8 +142,7 @@
                     return global.ChickadeeUI.fetchJSON(Core.draftScriptsURL(cfg.draftID), {
                         method: 'POST',
                         body: Core.scriptPayload(
-                            fnName, Core.generatedTemplate(scannedFunctions, tplType, fnName)),
-                        errorMessage: function (text, status) { return text || ('HTTP ' + status); }
+                            fnName, Core.generatedTemplate(scannedFunctions, tplType, fnName))
                     }).then(function (data) {
                         if (global.chickadeeAddExistingSuiteScript) {
                             global.chickadeeAddExistingSuiteScript(data);

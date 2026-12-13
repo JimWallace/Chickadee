@@ -521,9 +521,7 @@
             }
         });
 
-        ChickadeeUI.fetchJSON(url, {
-            errorMessage: function (text, status) { return 'HTTP ' + status; }
-        })
+        ChickadeeUI.fetchJSON(url)
             .then(function (body) {
                 state = (body && body.achievements) || [];
                 loaded = true;
@@ -532,11 +530,12 @@
             .catch(function (err) {
                 // A failed load used to render an empty table whose next Save
                 // PUT that emptiness wholesale, destroying every achievement.
+                // fetchJSON logs the status; the page says what to do.
+                console.error('[achievements-editor] Load error:', err);
                 render();
                 setStatus(
-                    'Could not load achievements ('
-                    + ((err && err.message) ? err.message : err)
-                    + ') — editing is disabled; refresh the page.', 'error');
+                    'Could not load achievements, so editing is disabled. Reload the page.',
+                    'error');
             });
     }
 

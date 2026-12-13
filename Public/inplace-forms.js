@@ -125,13 +125,16 @@
                 return true;
             }
             return res.text().then(function (text) {
-                showError(form, 'Save failed: ' + res.status + ' '
-                    + (ChickadeeUI.extractErrorMessage(text) || res.statusText));
+                // The handler's reason, else a plain next step. The status
+                // goes to the console only (UI audit #3424).
+                console.warn('[inplace-forms] Save failed with HTTP ' + res.status);
+                showError(form, 'Save failed: ' + ChickadeeUI.errorMessage(text));
                 if (submitter) submitter.disabled = false;
                 return false;
             });
         }).catch(function (err) {
-            showError(form, 'Save failed: ' + ((err && err.message) || 'network error'));
+            console.error('[inplace-forms] Save error:', err);
+            showError(form, 'Save failed: ' + ChickadeeUI.NETWORK_TEXT);
             if (submitter) submitter.disabled = false;
             return false;
         });

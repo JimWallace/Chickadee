@@ -71,9 +71,11 @@ function load({ response, hasShell = true } = {}) {
     URLSearchParams: class { constructor(fd) { this.fd = fd; } },
     ChickadeeUI: {
       getCsrfToken: () => 'csrf-token-value',
-      // The shared extractor the real page uses (chickadee-ui.js); the banner
-      // text is its output, so stubbing it keeps this file about inplace-forms.
-      extractErrorMessage: (text) => text,
+      // The shared message helper the real page uses (chickadee-ui.js); the
+      // banner text is its output, so stubbing it keeps this file about
+      // inplace-forms.
+      errorMessage: (text, fallback) => text || fallback || 'Reload the page and try again.',
+      NETWORK_TEXT: 'The server could not be reached. Check the connection and try again.',
     },
     ChickadeeSurfaceSwap: {
       refreshEditSurface: () => scheduled.push('refresh'),
@@ -160,7 +162,8 @@ test('a failure resolves false, shows a banner, and does NOT re-render', async (
   assert.deepEqual(h.scheduled, [], 'a failed save must not look like a successful one');
   assert.equal(form.inserted.length, 1, 'an inline banner is added to the form');
   assert.equal(form.inserted[0].attrs.role, 'alert');
-  assert.match(form.inserted[0].textContent, /422/);
+  assert.equal(form.inserted[0].textContent, 'Save failed: Name is required',
+    'the banner shows the server reason, not the HTTP status (UI audit #3424)');
 });
 
 test('the submit button is disabled while the request is in flight', async () => {

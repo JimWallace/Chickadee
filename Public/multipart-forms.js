@@ -77,7 +77,9 @@
             // results.
             return res.text().then(function (html) {
                 if (!res.ok && !html) {
-                    showUploadError(form, 'Upload failed: ' + res.status + ' ' + res.statusText);
+                    // The status goes to the console, not to the page.
+                    console.warn('[multipart-forms] Upload failed with HTTP ' + res.status);
+                    showUploadError(form, 'The upload did not go through. Reload the page and try again.');
                     if (btn) btn.disabled = false;
                     return;
                 }
@@ -86,7 +88,8 @@
                 document.close();
             });
         }).catch(function (err) {
-            showUploadError(form, 'Upload failed: ' + (err && err.message ? err.message : 'network error'));
+            console.error('[multipart-forms] Upload error:', err);
+            showUploadError(form, 'The upload did not go through. Check the connection and try again.');
             if (btn) btn.disabled = false;
         });
     });
