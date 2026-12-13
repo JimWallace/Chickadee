@@ -1,3 +1,0 @@
-### Changed
-
-- **Tests for more coverage gaps.** New tests pin the per-student roster actions: a malformed or unknown student id is 404, a reset with no starter notebook is refused and keeps the working copy, and the history page shows only a student of the course. They pin the solution-reveal toggle: it is refused with no solution on file, and it saves both ways when a solution exists. They pin each notice on the instructor MCP tab, the editor notebook save (unknown setup, empty body, draft solution), the empty-suite refusal of the assignment save, three refusals of a library dataset update, a promote of a missing file and the store refusal of an earned wardrobe item. No behaviour changes.
