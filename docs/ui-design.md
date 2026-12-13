@@ -275,7 +275,9 @@ duplicate.
 - **`.field-inline`**, `.field-stack` (+ `--grow`, `--narrow`),
   `.checkbox-row`, `.field-note` (+ `--muted`), `.field-help`,
   `.input-compact`, `.editor-input`, `.select-xs` — form-field layout, hints,
-  and the compact control sizes.
+  and the compact control sizes.  `TimeZoneNote` is the muted `.field-note`
+  "Times are in America/Toronto." under a `datetime-local` input, or under a
+  pair of them.
 - **`.cell-input`** (+ `--with-check`), `.input-mono`, `.points-input`,
   `.suite-name-input` — form controls embedded in dense table cells (inputs
   panels, case tables, suite rows).  Server-rendered rows and JS row

@@ -75,7 +75,7 @@ struct AlertsPage: HTML {
                         if let lastDelivery {
                             "\(lastDelivery.result) "
                             span(.class("card-meta js-relative-time"), .data("iso", value: lastDelivery.iso)) {
-                                lastDelivery.iso
+                                waterlooDateTimeText(iso: lastDelivery.iso)
                             }
                         } else {
                             "No deliveries yet"
@@ -129,7 +129,7 @@ struct AlertsPage: HTML {
                 }
                 tbody {
                     for rule in rules {
-                        AlertRuleRow(rule: rule)
+                        AlertRuleRow(rule: rule, enabled: enabled)
                     }
                 }
             }
@@ -188,6 +188,9 @@ private struct AlertsColGroup: HTML {
 /// One rule: its condition, whether it is firing, and when it last fired.
 private struct AlertRuleRow: HTML {
     let rule: AdminAlertsRuleRow
+    /// False when alerting is off: no rule is evaluated, so a rule that is
+    /// not firing is "Not checked", not "OK" (UI audit #3424, finding 6).
+    let enabled: Bool
 
     private var lastFiredAt: String? {
         guard let fired = rule.lastFiredAt, !fired.isEmpty else { return nil }
@@ -197,7 +200,11 @@ private struct AlertRuleRow: HTML {
     var body: some HTML {
         tr {
             td(.class("item-tile-cell")) {
-                span(.class("item-tile"), .data("kind", value: rule.isFiring ? "alert" : "ok")) { Icon("i-bell") }
+                if rule.isFiring || enabled {
+                    span(.class("item-tile"), .data("kind", value: rule.isFiring ? "alert" : "ok")) { Icon("i-bell") }
+                } else {
+                    span(.class("item-tile")) { Icon("i-bell") }
+                }
             }
             td(.class("item-main")) {
                 div(.class("item-title")) { rule.humanReadable }
@@ -209,13 +216,17 @@ private struct AlertRuleRow: HTML {
             td {
                 if rule.isFiring {
                     span(.class("tier tier-danger")) { "Firing" }
-                } else {
+                } else if enabled {
                     span(.class("tier tier-open")) { "OK" }
+                } else {
+                    span(.class("tier")) { "Not checked" }
                 }
             }
             td(.class("col-hide-phone")) {
                 if let lastFiredAt {
-                    span(.class("js-relative-time"), .data("iso", value: lastFiredAt)) { lastFiredAt }
+                    span(.class("js-relative-time"), .data("iso", value: lastFiredAt)) {
+                        waterlooDateTimeText(iso: lastFiredAt)
+                    }
                 } else {
                     "Never"
                 }
@@ -262,7 +273,9 @@ private struct AlertFiringRow: HTML {
                     span(.class("tier tier-danger")) { "Fired" }
                 }
             }
-            td(.class("col-hide-phone js-relative-time"), .data("iso", value: firing.firedAt)) { firing.firedAt }
+            td(.class("col-hide-phone js-relative-time"), .data("iso", value: firing.firedAt)) {
+                waterlooDateTimeText(iso: firing.firedAt)
+            }
         }
     }
 }

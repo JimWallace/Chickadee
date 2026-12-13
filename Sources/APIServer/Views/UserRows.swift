@@ -53,7 +53,9 @@ struct UserRow: HTML {
                         " · "
                     }
                     " joined "
-                    span(.class("js-relative-time"), .data("iso", value: user.createdAt)) { user.createdAt }
+                    span(.class("js-relative-time"), .data("iso", value: user.createdAt)) {
+                        waterlooDateTimeText(iso: user.createdAt)
+                    }
                 }
             }
             td(.class("item-status"), .data("sort-value", value: user.role)) {
@@ -70,7 +72,7 @@ struct UserRow: HTML {
                 }
             }
             td(.class("col-hide-phone js-relative-time"), .data("iso", value: user.lastSeenAt ?? "")) {
-                lastSeenAt ?? "—"
+                lastSeenAt.map { waterlooDateTimeText(iso: $0) } ?? "—"
             }
             td(.class("item-actions-td")) {
                 div(.class("assignment-actions-cell")) {

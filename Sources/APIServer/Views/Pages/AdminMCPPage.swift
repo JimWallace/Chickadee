@@ -228,7 +228,7 @@ private struct AdminMCPAccountRowView: HTML {
                 div(.class(account.coursesText.isEmpty ? "item-details item-details--danger" : "item-details")) {
                     "created "
                     span(.class("js-relative-time"), .custom(name: "data-iso", value: account.createdAt)) {
-                        account.createdAt
+                        waterlooDateTimeText(iso: account.createdAt)
                     }
                     " · \(account.coursesText.isEmpty ? "No course access" : account.coursesText)"
                 }
@@ -397,13 +397,15 @@ private struct AdminMCPGrantRow: HTML {
                     code { grant.owner ?? "" }
                     " · last used "
                     if let lastUsedAt = grant.lastUsedAt {
-                        span(.class("js-relative-time"), .custom(name: "data-iso", value: lastUsedAt)) { lastUsedAt }
+                        span(.class("js-relative-time"), .custom(name: "data-iso", value: lastUsedAt)) {
+                            waterlooDateTimeText(iso: lastUsedAt)
+                        }
                     } else {
                         "never"
                     }
                     " · expires "
                     span(.class("js-relative-time"), .custom(name: "data-iso", value: grant.expiresAt)) {
-                        grant.expiresAt
+                        waterlooDateTimeText(iso: grant.expiresAt)
                     }
                     " · "
                     code { grant.scope }

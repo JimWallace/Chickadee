@@ -102,7 +102,9 @@ private struct DeploymentRunningSection: HTML {
                         dt { "Last update" }
                         dd {
                             if let updatedAt = view.updatedAt {
-                                span(.class("js-relative-time"), .data("iso", value: updatedAt)) { updatedAt }
+                                span(.class("js-relative-time"), .data("iso", value: updatedAt)) {
+                                    waterlooDateTimeText(iso: updatedAt)
+                                }
                             } else {
                                 "Unknown"
                             }
@@ -428,7 +430,9 @@ private struct DeploymentHistoryRow: HTML {
             td(.class("item-status item-grade")) {
                 span(.class(row.isFailure ? "tier tier-danger" : "tier")) { row.result }
             }
-            td(.class("col-hide-phone js-relative-time"), .data("iso", value: row.ts)) { row.ts }
+            td(.class("col-hide-phone js-relative-time"), .data("iso", value: row.ts)) {
+                waterlooDateTimeText(iso: row.ts)
+            }
         }
     }
 }

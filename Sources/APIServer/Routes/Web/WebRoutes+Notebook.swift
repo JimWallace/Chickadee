@@ -148,6 +148,10 @@ extension WebRoutes {
         //   2. Each submission gets a fresh JupyterLite workspace; the browser
         //      IndexedDB cache from a previous visit to the edit/submit page
         //      cannot shadow the student's actual content.
+        let extensionDueAt: Date? =
+            if let assignment {
+                try await studentExtensionDueAt(for: assignment, user: user, on: req.db)
+            } else { nil }
         let args = NotebookPageRenderArgs(
             user: user,
             setup: setup,
@@ -165,7 +169,10 @@ extension WebRoutes {
             // reference to it, so a student appending it to the URL gains
             // nothing beyond a page with no nav bar.
             embedded: query.embedded == true ? true : nil,
-            lecture: lecture
+            lecture: lecture,
+            // The viewer's own extension, so the toolbar shows the deadline in
+            // force for them, as the dashboard and the upload page do.
+            extensionDueAt: extensionDueAt
         )
         if !requestedSubmissionID.isEmpty {
             return try await renderSubmissionNotebookView(
@@ -311,7 +318,9 @@ extension WebRoutes {
                 embedded: args.embedded,
                 kernelLanguage: NotebookBootFacts.kernelLanguage(manifestJSON: setup.manifest),
                 bootBird: NotebookBootFacts.bird(avatarSpecJSON: args.user.avatarSpecJSON, isStaff: args.isAuthor),
-                dueLabel: args.assignment?.dueAt.map(waterlooDateTimeText),
+                dueLabel: args.dueLabel,
+                dueISO: args.dueISO,
+                dueNote: args.dueNote,
                 definitionPatterns: NotebookBootFacts.definitionPatterns(manifestJSON: setup.manifest),
                 kernelAssetsJSON: NotebookBootFacts.kernelAssetsJSON(manifestJSON: setup.manifest, app: req.application)
             ))
@@ -463,7 +472,9 @@ extension WebRoutes {
             aiFeedbackNotice: aiFeedbackNotice,
             kernelLanguage: NotebookBootFacts.kernelLanguage(manifestJSON: setup.manifest),
             bootBird: NotebookBootFacts.bird(avatarSpecJSON: args.user.avatarSpecJSON, isStaff: args.isAuthor),
-            dueLabel: args.assignment?.dueAt.map(waterlooDateTimeText),
+            dueLabel: args.dueLabel,
+            dueISO: args.dueISO,
+            dueNote: args.dueNote,
             isLecture: args.lecture != nil,
             definitionPatterns: NotebookBootFacts.definitionPatterns(manifestJSON: setup.manifest),
             // The server drive (#469) on any editable copy: the viewer's own
@@ -573,6 +584,20 @@ extension WebRoutes {
         /// (docs/lecture-notebooks.md): no Submit, no grading, and the
         /// author's copy is a draft as an assignment's is.
         var lecture: APICourseContentItem?
+        /// The viewer's own deadline extension on the assignment, or nil.
+        var extensionDueAt: Date?
+
+        /// The deadline in force for the viewer: the later of the class due
+        /// date and their extension (UI audit #3424, finding 1).
+        var effectiveDueAt: Date? {
+            laterDeadline(baseline: assignment?.dueAt, extensionDueAt: extensionDueAt)
+        }
+        var dueLabel: String? { effectiveDueAt.map(waterlooDateTimeText) }
+        var dueISO: String? { effectiveDueAt.map(iso8601String) }
+        /// "(extension)" while an extension is active, as on the dashboard.
+        var dueNote: String? {
+            studentHasActiveExtension(extensionDueAt: extensionDueAt) ? "(extension)" : nil
+        }
     }
 
     /// The Download target for the open file plus the student "View solution"

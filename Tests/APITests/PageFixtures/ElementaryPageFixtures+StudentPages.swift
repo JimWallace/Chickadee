@@ -156,16 +156,16 @@ extension ElementaryPageFixtures {
 
     static func submissionResult(_ options: SubmissionOptions = SubmissionOptions()) -> SubmissionContext {
         let outcomes = [
-            outcome("test_pass", status: "pass", long: "printed <ok>", improved: true, points: "2 pts"),
+            outcome("test_pass", status: "pass", long: "printed <ok>", improved: true, points: "2 / 2 pts"),
             outcome(
                 "test_fail", status: "fail", long: "Traceback & <stack>", hint: "Check the base case.",
                 regressed: true, first: true),
             outcome("test_error", status: "error", long: "boom", improved: true, regressed: true),
             outcome("test_skip", status: "fail", skipped: true, long: "never ran"),
-            outcome("test_timeout", status: "timeout", long: "", points: "1 pts"),
+            outcome("test_timeout", status: "timeout", long: "", points: "0 / 1 pt"),
         ]
         let secret = [
-            outcome("hidden test 1", status: "pass", points: "3 pts"), outcome("hidden test 2", status: "fail"),
+            outcome("hidden test 1", status: "pass", points: "3 / 3 pts"), outcome("hidden test 2", status: "fail"),
         ]
         let goals = [
             ClassGoalView(

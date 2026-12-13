@@ -297,7 +297,9 @@ struct AdminDatabaseSection: HTML {
                         dd {
                             if let since = database.since {
                                 let iso = iso8601String(since)
-                                span(.class("js-relative-time"), .data("iso", value: iso)) { iso }
+                                span(.class("js-relative-time"), .data("iso", value: iso)) {
+                                    waterlooDateTimeText(since)
+                                }
                             } else {
                                 span(.class("text-muted")) { "unavailable" }
                             }

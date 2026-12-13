@@ -126,4 +126,20 @@ import VaporTesting
             #expect(html[cell.upperBound..<cellEnd.lowerBound].contains("<svg"))
         }
     }
+
+    /// The roster heading counts every person the table lists, staff too, so
+    /// "Enrolled (1)" no longer heads two rows (UI audit #3424, finding 15).
+    @Test func theRosterCountMatchesTheRowsItLists() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsAdmin("course_page_admin", on: app)
+            let course = try await makeTestCourse(on: app, code: "PAGE105")
+            let courseID = try course.requireID()
+            let student = try await makeTestUser(on: app, username: "page_count_student", role: "student")
+            let ta = try await makeTestUser(on: app, username: "page_count_ta", role: "student")
+            _ = try await makeTestEnrollment(on: app, userID: try student.requireID(), courseID: courseID)
+            _ = try await makeTestEnrollment(on: app, userID: try ta.requireID(), courseID: courseID, role: .ta)
+            let html = try await getHTML("/admin/courses/\(courseID.uuidString)", cookie: cookie, on: app)
+            #expect(html.contains("<h2>Enrolled (2)</h2>"))
+        }
+    }
 }

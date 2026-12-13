@@ -23,7 +23,9 @@ struct NotebookToolbar<Status: HTML>: HTML {
                 div(.class("nb-title-block")) {
                     strong { title }
                     if let due = notebook.dueLabel {
-                        span(.class("card-meta")) { "Due \(due)" }
+                        span(.class("card-meta")) {
+                            DueDate(iso: notebook.dueISO ?? "", text: due, note: notebook.dueNote)
+                        }
                     }
                 }
             }
