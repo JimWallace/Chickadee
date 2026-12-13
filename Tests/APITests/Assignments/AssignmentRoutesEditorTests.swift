@@ -605,4 +605,38 @@ import VaporTesting
 
         }
     }
+
+    @Test func saveEditedAssignmentNamesTheEmptySuiteWhenASolutionExists() async throws {
+        try await withApp(app) { _ in
+            // The setup zip holds a solution, so the save passes the solution
+            // check and reaches the suite check. A suite with no test script
+            // and no pattern family is refused with its own sentence, and the
+            // title does not change.
+            let cookie = try await loginAsCourseInstructor(
+                username: "testinstructor_editor", courseCode: "EDIT101", on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await insertSetup(
+                id: "ed_save4", notebookOnDisk: sampleNotebookData(),
+                zipEntries: [("solution.ipynb", sampleNotebookData(marker: "solution"))])
+            let a = try await insertAssignment(testSetupID: "ed_save4", title: "Lab Save 4")
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(a.publicID)/edit/save",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(
+                        ["_csrf": csrf, "assignmentName": "Renamed Lab", "dueAt": ""],
+                        as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    let location = res.headers["Location"].first ?? ""
+                    #expect(
+                        location.contains("error=Add%20at%20least%20one%20test%20script"),
+                        "Expected the empty-suite error; got: \(location)")
+                })
+            let stored = try #require(try await APIAssignment.find(a.id, on: app.db))
+            #expect(stored.title == "Lab Save 4")
+        }
+    }
 }

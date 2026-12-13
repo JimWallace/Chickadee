@@ -236,4 +236,70 @@ import VaporTesting
             #expect(!hiddenHTML.contains("/testsetups/setup_rv9/notebook?file=solution"))
         }
     }
+
+    // MARK: - POST /instructor/:assignmentID/solution-visibility
+
+    /// Posts the Student Options toggle, checked or not, and returns the
+    /// redirect target.
+    private func postSolutionVisibility(
+        app: Application, assignment: APIAssignment, afterDue: Bool, cookie: String
+    ) async throws -> String? {
+        let (csrf, session) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+        var form = ["_csrf": csrf]
+        if afterDue { form["afterDue"] = "on" }
+        var location: String?
+        try await app.asyncTest(
+            .POST, "/instructor/\(assignment.publicID)/solution-visibility",
+            beforeRequest: { req in
+                req.headers.add(name: .cookie, value: session)
+                try req.content.encode(form, as: .urlEncodedForm)
+            },
+            afterResponse: { res in
+                #expect(res.status == .seeOther)
+                location = res.headers.first(name: .location)
+            })
+        return location
+    }
+
+    /// With no solution on file, the reveal would promise students a page
+    /// that is not there. The toggle is refused and the policy stays hidden.
+    @Test func enablingTheRevealWithNoSolutionIsRefused() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await arInsertSetup(id: "setup_rv_nosol", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_rv_nosol", title: "No Solution Lab", isOpen: false, on: app)
+
+            let location = try await postSolutionVisibility(
+                app: app, assignment: assignment, afterDue: true, cookie: cookie)
+            #expect(
+                location == "/instructor/\(assignment.publicID)/edit"
+                    + "?error=Upload+or+create+a+solution+before+enabling+the+solution+reveal")
+            let stored = try #require(try await APIAssignment.find(assignment.id, on: app.db))
+            #expect(stored.solutionVisibility == .hidden)
+        }
+    }
+
+    /// With a solution on file, the toggle turns the reveal on, and posting
+    /// it unchecked turns the reveal off again.
+    @Test func theRevealToggleSavesBothWaysWhenASolutionExists() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await arInsertSetup(id: "setup_rv_toggle", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_rv_toggle", title: "Solved Lab", isOpen: false, validationStatus: "passed",
+                on: app)
+            let saved = "/instructor/\(assignment.publicID)/edit?notice=Solution+visibility+saved"
+
+            #expect(
+                try await postSolutionVisibility(app: app, assignment: assignment, afterDue: true, cookie: cookie)
+                    == saved)
+            #expect(try await APIAssignment.find(assignment.id, on: app.db)?.solutionVisibility == .afterDue)
+
+            #expect(
+                try await postSolutionVisibility(app: app, assignment: assignment, afterDue: false, cookie: cookie)
+                    == saved)
+            #expect(try await APIAssignment.find(assignment.id, on: app.db)?.solutionVisibility == .hidden)
+        }
+    }
 }
