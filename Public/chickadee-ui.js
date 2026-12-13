@@ -308,6 +308,8 @@
         }).catch(function (err) {
             // A network failure: the browser's own text ("Load failed",
             // "Failed to fetch") goes to the console, not to the page.
+            // The rejection is a plain Error, so a caller cannot test it
+            // with `instanceof TypeError`; its message is already plain text.
             console.warn('[chickadee] ' + (opts.method || 'GET') + ' ' + url + ' unreachable:', err);
             throw new Error(NETWORK_TEXT, { cause: err });
         }).then(function (r) {
