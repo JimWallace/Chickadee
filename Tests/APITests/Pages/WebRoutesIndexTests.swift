@@ -324,6 +324,37 @@ import VaporTesting
         }
     }
 
+    /// A participation row keeps a closed draft on the dashboard of the
+    /// student it belongs to, and on no other student's dashboard.
+    @Test func indexShowsAClosedDraftOnlyToTheStudentWhoParticipated() async throws {
+        try await withTestApp { app in
+            let cookie = try await wrLoginAsStudent(on: app)
+            let user = try await wrStudentUser(on: app)
+            try await wrEnrollUser(user, on: app)
+            let classmate = APIUser(username: "classmate_part", passwordHash: "x", role: "student")
+            try await classmate.save(on: app.db)
+
+            try await wrInsertSetup(id: "setup_own_part", on: app)
+            let own = try await wrInsertAssignment(
+                testSetupID: "setup_own_part", title: "Own Draft", isOpen: false, on: app)
+            try await APIAssignmentParticipation(
+                userID: try user.requireID(), assignmentID: try own.requireID()
+            ).save(on: app.db)
+            try await wrInsertSetup(id: "setup_classmate_part", on: app)
+            let theirs = try await wrInsertAssignment(
+                testSetupID: "setup_classmate_part", title: "Classmate Draft", isOpen: false, on: app)
+            try await APIAssignmentParticipation(
+                userID: try classmate.requireID(), assignmentID: try theirs.requireID()
+            ).save(on: app.db)
+
+            let res = try await getResponse("/", cookie: cookie, on: app)
+            #expect(res.status == .ok)
+            let html = res.body.string
+            #expect(html.contains("Own Draft"), "The student's own participation keeps the draft listed")
+            #expect(!html.contains("Classmate Draft"), "A classmate's participation shows nothing to this student")
+        }
+    }
+
     @Test func indexHidesUnpublishedSetupsFromStudent() async throws {
         try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
@@ -366,6 +397,53 @@ import VaporTesting
                     // and show "unpublished" status badge.
                     #expect(html.contains("unpublished"), "Instructor should see unpublished status")
                 })
+        }
+    }
+
+    /// The dashboard warms the kernel of each open notebook assignment, in
+    /// the order of the environment names. A closed notebook assignment and
+    /// an open upload-only one warm nothing.
+    @Test func indexWarmsTheKernelsOfOpenNotebookAssignmentsInEnvironmentOrder() async throws {
+        try await withTestApp { app in
+            func list(_ env: String) -> KernelAssetList {
+                KernelAssetList(env: env, version: "v1", base: "/jupyterlite/xeus/\(env)/", files: ["k.wasm"], bytes: 1)
+            }
+            app.kernelAssetLists = KernelAssetLists(byLanguage: [
+                .python: list("warm-b-python"), .r: list("warm-a-r"),
+                .lua: list("warm-c-lua"), .octave: list("warm-d-octave"),
+            ])
+            let cookie = try await wrLoginAsStudent(on: app)
+            try await wrEnrollUser(try await wrStudentUser(on: app), on: app)
+            let courseID = try await wrMakeCourse(on: app).requireID()
+            func manifest(_ language: String, mode: String = "notebook") -> String {
+                """
+                {"schemaVersion":1,"language":"\(language)","submissionMode":"\(mode)","requiredFiles":[],"testSuites":[],"timeLimitSeconds":10}
+                """
+            }
+            let cases: [(id: String, manifest: String, isOpen: Bool)] = [
+                ("setup_warm_python", manifest("python"), true),
+                ("setup_warm_r", manifest("r"), true),
+                ("setup_warm_lua_closed", manifest("lua"), false),
+                ("setup_warm_octave_upload", manifest("octave", mode: "uploadOnly"), true),
+            ]
+            for item in cases {
+                try await makeTestSetup(on: app, id: item.id, courseID: courseID, manifest: item.manifest)
+                // A closed lab is listed only once its deadline has passed.
+                try await wrInsertAssignment(
+                    testSetupID: item.id, title: item.id, isOpen: item.isOpen,
+                    dueAt: item.isOpen ? nil : Date().addingTimeInterval(-3_600), on: app)
+            }
+
+            let res = try await getResponse("/", cookie: cookie, on: app)
+            #expect(res.status == .ok)
+            let html = res.body.string
+            #expect(html.contains("setup_warm_lua_closed"), "The closed lab is still listed")
+            #expect(html.contains("setup_warm_octave_upload"), "The upload-only lab is listed")
+            #expect(!html.contains("warm-c-lua"), "A closed notebook assignment warms no kernel")
+            #expect(!html.contains("warm-d-octave"), "An upload-only assignment warms no kernel")
+            let rIndex = try #require(html.range(of: "warm-a-r")?.lowerBound)
+            let pythonIndex = try #require(html.range(of: "warm-b-python")?.lowerBound)
+            #expect(rIndex < pythonIndex, "The lists are in the order of their environment names")
         }
     }
 
