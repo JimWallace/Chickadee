@@ -46,6 +46,8 @@ struct NotebookBody: HTML {
     /// when this body is the page.
     var assignmentTitle: String?
     var dueLabel: String?
+    var dueISO: String?
+    var dueNote: String?
     /// A lecture notebook: no Submit, no upload, and a reset to the
     /// instructor's version (`NotebookContext.isLecture`).
     var isLecture = false
@@ -390,6 +392,8 @@ extension NotebookBody {
             bootBird: context.bootBird,
             assignmentTitle: context.assignmentTitle,
             dueLabel: context.dueLabel,
+            dueISO: context.dueISO,
+            dueNote: context.dueNote,
             isLecture: context.isLecture,
             csrfToken: csrfToken,
             definitionPatterns: context.definitionPatterns,

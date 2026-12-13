@@ -177,6 +177,48 @@ import VaporTesting
         }
     }
 
+    /// A student who opened an assignment before it closed still reaches the
+    /// upload page, but it shows a warning banner and no form, because the
+    /// POST would refuse the upload (UI audit #3424, finding 4).
+    @Test func submitFormForAClosedAssignmentShowsABannerAndNoForm() async throws {
+        try await withTestApp { app in
+            let cookie = try await wrLoginAsStudent(on: app)
+            let user = try await wrStudentUser(on: app)
+            try await wrEnrollUser(user, on: app)
+            _ = try await wrInsertSetup(id: "setup_submit_closed", on: app)
+            _ = try await wrInsertAssignment(
+                testSetupID: "setup_submit_closed", title: "Closed Lab", isOpen: false,
+                dueAt: Date().addingTimeInterval(-60), on: app)
+            try await wrInsertSubmission(
+                id: "sub_closed_prior", testSetupID: "setup_submit_closed",
+                userID: try user.requireID(), on: app)
+
+            let res = try await getResponse("/testsetups/setup_submit_closed/submit", cookie: cookie, on: app)
+            #expect(res.status == .ok)
+            let html = res.body.string
+            #expect(html.contains("flash flash-warning"))
+            #expect(html.contains("This assignment is closed and no longer accepts submissions."))
+            #expect(!html.contains(#"id="submit-form""#))
+            #expect(!html.contains(#"id="file-input""#))
+        }
+    }
+
+    @Test func submitFormForAnOpenAssignmentHasTheFormAndNoClosedBanner() async throws {
+        try await withTestApp { app in
+            let cookie = try await wrLoginAsStudent(on: app)
+            try await wrEnrollUser(try await wrStudentUser(on: app), on: app)
+            _ = try await wrInsertSetup(id: "setup_submit_open", on: app)
+            _ = try await wrInsertAssignment(
+                testSetupID: "setup_submit_open", title: "Open Lab", isOpen: true,
+                dueAt: Date().addingTimeInterval(3600), on: app)
+
+            let res = try await getResponse("/testsetups/setup_submit_open/submit", cookie: cookie, on: app)
+            #expect(res.status == .ok)
+            #expect(res.body.string.contains(#"id="submit-form""#))
+            #expect(!res.body.string.contains("no longer accepts submissions"))
+        }
+    }
+
     /// A test setup with no assignment row (a draft, or a setup that the REST
     /// upload made) gets no enrollment check from `requireOpenStudentAssignment`,
     /// so the route must check enrollment itself, as the form does. Before

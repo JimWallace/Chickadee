@@ -44,3 +44,15 @@ func waterlooDateTimeText(_ date: Date) -> String {
     }
     return waterlooDateTimeStyle.format(second)
 }
+
+/// The no-JS text of a `js-relative-time` cell whose instant the view holds
+/// as ISO 8601 (UI audit #3424, finding 18): the same instant as
+/// `waterlooDateTimeText`, so a page without JS shows a date a person reads,
+/// not the raw machine string. A string that does not parse, with or without
+/// fractional seconds, is returned as it is.
+func waterlooDateTimeText(iso: String) -> String {
+    let date =
+        iso8601Date(iso)
+        ?? (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(iso))
+    return date.map(waterlooDateTimeText) ?? iso
+}

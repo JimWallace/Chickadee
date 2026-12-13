@@ -70,13 +70,19 @@ struct ConnectedAgentRow: HTML {
             td { row.agentName }
             if isAdmin { td { code { row.owner ?? "" } } }
             td { code { row.scope } }
-            td(.class("time js-relative-time"), .custom(name: "data-iso", value: row.createdAt)) { row.createdAt }
+            td(.class("time js-relative-time"), .custom(name: "data-iso", value: row.createdAt)) {
+                waterlooDateTimeText(iso: row.createdAt)
+            }
             if let lastUsedAt = row.lastUsedAt {
-                td(.class("time js-relative-time"), .custom(name: "data-iso", value: lastUsedAt)) { lastUsedAt }
+                td(.class("time js-relative-time"), .custom(name: "data-iso", value: lastUsedAt)) {
+                    waterlooDateTimeText(iso: lastUsedAt)
+                }
             } else {
                 td(.class("time")) { "—" }
             }
-            td(.class("time js-relative-time"), .custom(name: "data-iso", value: row.expiresAt)) { row.expiresAt }
+            td(.class("time js-relative-time"), .custom(name: "data-iso", value: row.expiresAt)) {
+                waterlooDateTimeText(iso: row.expiresAt)
+            }
             td {
                 if row.revoked {
                     span(.class("text-muted")) { "Revoked" }

@@ -510,6 +510,7 @@ private struct CourseAssignmentItemRow: HTML {
                         .class("form-input js-publish-due-date editor-input"), .type(.datetimeLocal),
                         .name("dueAt"))
                 }
+                TimeZoneNote()
                 // Shown by Public/assignments.js when the date lands on a UW date.
                 div(.class("publish-uw-warning card-meta"), .custom(name: "style", value: "display:none")) {}
                 button(.class("btn btn-primary btn-compact"), .type(.submit)) { "Create draft" }

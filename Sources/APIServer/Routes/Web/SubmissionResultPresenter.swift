@@ -10,6 +10,21 @@ import Fluent
 import Foundation
 import Vapor
 
+/// The points cell of one result row, always as "earned / possible"
+/// (UI audit #3424, finding 2): "2 / 2 pts" on a pass, "0 / 2 pts" on a fail,
+/// an error or a skip, and "1.5 / 2 pts" for partial credit (#548), so one
+/// number never means points earned on one row and points possible on the
+/// next. A weighted assignment labels every row, 1-point tests included. An
+/// unweighted one labels only partial credit, because there every test is
+/// worth 1 point and the mark already says whether it was earned.
+func outcomePointsLabel(_ outcome: TestOutcome, weighted: Bool) -> String? {
+    let isPartial = outcome.score > 0 && outcome.score < 1
+    guard weighted || isPartial else { return nil }
+    let earned = formatPoints(outcome.score * Double(outcome.points))
+    let unit = outcome.points == 1 ? "pt" : "pts"
+    return "\(earned) / \(outcome.points) \(unit)"
+}
+
 /// Groups a flat outcome list into per-section buckets for the student
 /// submission view.  Sections are emitted in `sections` order; an
 /// outcome whose originating entry had no `sectionID` (or a stale one)
@@ -62,14 +77,7 @@ func maskedSecretRows(_ outcomes: [TestOutcome], weighted: Bool) -> [OutcomeRow]
             case .error: ("Error", "error")
             case .timeout: ("Timeout", "timeout")
             }
-        let pointsLabel: String? = {
-            if outcome.score > 0, outcome.score < 1 {
-                let earned = formatPoints(outcome.score * Double(outcome.points))
-                let unit = outcome.points == 1 ? "pt" : "pts"
-                return "\(earned) / \(outcome.points) \(unit)"
-            }
-            return weighted && outcome.points > 1 ? "\(outcome.points) pts" : nil
-        }()
+        let pointsLabel = outcomePointsLabel(outcome, weighted: weighted)
         return OutcomeRow(
             testName: "hidden test \(index + 1)",
             tier: TestTier.secret.rawValue,
@@ -348,19 +356,7 @@ extension WebRoutes {
             let isPass = (outcome.status == .pass)
             return (!wasPass && isPass, wasPass && !isPass)
         }()
-        // Partial credit (#548): when a test earned a fraction of its points
-        // (0 < score < 1, typically a script that emitted an explicit footer
-        // `score`), surface it as "1.5 / 2 pts" so the student sees the credit
-        // even though the status badge reads Fail. Full credit / no credit keep
-        // the plain weight label, shown only on weighted assignments.
-        let pointsLabel: String? = {
-            if outcome.score > 0, outcome.score < 1 {
-                let earned = formatPoints(outcome.score * Double(outcome.points))
-                let unit = outcome.points == 1 ? "pt" : "pts"
-                return "\(earned) / \(outcome.points) \(unit)"
-            }
-            return weighted && outcome.points > 1 ? "\(outcome.points) pts" : nil
-        }()
+        let pointsLabel = outcomePointsLabel(outcome, weighted: weighted)
         // Surface the instructor hint only on a genuine failure (not pass, not
         // a skipped/blocked test — there the blocker message is the guidance).
         // Hints are shown for failing release rows too, even before the deadline.

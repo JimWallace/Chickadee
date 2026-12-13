@@ -344,6 +344,33 @@ import VaporTesting
         }
     }
 
+    /// The toolbar shows the deadline in force for the viewer, not the class
+    /// due date: an extended student reads their extension, marked as one,
+    /// through `DueDate` (UI audit #3424, finding 1).
+    @Test func notebookToolbarShowsTheExtendedStudentsOwnDeadline() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsStudent("notebook_student", on: app)
+            let user = try await studentUser()
+            try await enroll(user)
+
+            let setupID = "setup_nb_extension_due"
+            _ = try await insertSetup(id: setupID, notebookJSON: notebookJSON(markdown: "Due line"))
+            let classDue = Date(timeIntervalSinceNow: -3600)
+            let extended = Date(timeIntervalSinceNow: 48 * 3600)
+            let assignment = try await insertAssignment(
+                testSetupID: setupID, title: "Extended Due Lab", dueAt: classDue, isOpen: false)
+            try await APIAssignmentExtension(
+                assignmentID: try assignment.requireID(), userID: try user.requireID(), extendedDueAt: extended
+            ).save(on: app.db)
+
+            let html = try await getHTML("/testsetups/\(setupID)/notebook", cookie: cookie, on: app)
+            #expect(html.contains("Due \(waterlooDateTimeText(extended))"))
+            #expect(!html.contains("Due \(waterlooDateTimeText(classDue))"))
+            #expect(html.contains(#"data-iso="\#(iso8601String(extended))""#))
+            #expect(html.contains("(extension)"))
+        }
+    }
+
     @Test func notebookPageRejectsSolutionFileForStudent() async throws {
         try await withApp(app) { _ in
             // The reference solution is staff-only. A student crafting

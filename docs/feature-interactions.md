@@ -106,7 +106,9 @@ because line numbers go out of date.
   - `postDeadlineRevealDeadline`.
 - **Parallel paths:** the dashboard row (`WebRoutes+IndexRows.swift`) and
   `GitHubSubmitContext` calculate the same maximum by hand. They use extension
-  dates from a batch load.
+  dates from a batch load. The notebook toolbar's due line
+  (`NotebookPageRenderArgs.effectiveDueAt` in `WebRoutes+Notebook.swift`) calls
+  `laterDeadline` with the viewer's own extension.
 - **Rule:** an extension sets only the deadline. A separate test,
   `studentHasActiveExtension`, decides if an extension is active. The
   submission gate, the dashboard gate and the dashboard filter all use it, so
@@ -1532,8 +1534,8 @@ coordination, and each must see every edit.
 
 ### The Overview notice: `Request.setOverviewNotice`, `takeOverviewNotice`
 
-- **Writers:** "Create & Validate" (`DraftAssignmentRoutes+NewAssignment.swift`)
-  and "Save & Validate" (`PublishedAssignmentRoutes+SaveEdit.swift`). Each
+- **Writers:** "Create & validate" (`DraftAssignmentRoutes+NewAssignment.swift`)
+  and "Save & validate" (`PublishedAssignmentRoutes+SaveEdit.swift`). Each
   leaves a one-shot notice in the session before it redirects to
   `/instructor` (`Helpers/Request+OverviewNotice.swift`).
 - **Readers:** the Overview (`InstructorDashboardRoutes`), once.

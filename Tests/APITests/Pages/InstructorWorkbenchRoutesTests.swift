@@ -204,7 +204,9 @@ import VaporTesting
                     // One Save lives in the shell; a second here would be the
                     // same action twice.  `liveEdit` is what stops that Save
                     // closing the assignment.
-                    #expect(!html.contains("Save &amp; Validate"))
+                    // The marker is the button's `aria-describedby`, not
+                    // its label: the shell's own Save reads the same words.
+                    #expect(!html.contains(#"aria-describedby="suite-live-save-note""#))
                     #expect(html.contains("name=\"liveEdit\""))
                     // Every write on this page answers with a redirect.  In
                     // one document, following it would navigate away from the
@@ -328,7 +330,8 @@ import VaporTesting
                     #expect(html.contains("/instructor/\(assignment.publicID)/workbench"))
                     // Standalone keeps its own Save, and does NOT send
                     // `liveEdit` — so it still closes on save, as it always has.
-                    #expect(html.contains("Save &amp; Validate"))
+                    #expect(html.contains(#"aria-describedby="suite-live-save-note""#))
+                    #expect(html.contains("Save &amp; validate"))
                     #expect(!html.contains("name=\"liveEdit\""))
                 })
         }

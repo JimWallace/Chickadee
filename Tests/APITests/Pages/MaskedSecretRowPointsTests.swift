@@ -3,8 +3,10 @@
 // `maskedSecretRows` builds the rows for secret tests on the student
 // submission page. The rows hide the test name, the output and the hint, but
 // they still show the credit. The partial-credit label ("1.5 / 3 pts") had no
-// test, and neither had the rule that a full or zero score shows the plain
-// weight only on a weighted assignment.
+// test, and neither had the rule that a full or zero score is labelled only on
+// a weighted assignment. Every label reads "earned / possible" (UI audit
+// #3424, finding 2), and `outcomePointsLabel` is the one function that writes
+// it for the named rows and the masked rows.
 
 import Core
 import Testing
@@ -33,14 +35,25 @@ import Testing
         #expect(rows.map(\.pointsLabel) == ["1.5 / 3 pts", "0.25 / 1 pt", "0.67 / 2 pts"])
     }
 
-    @Test func fullOrZeroCreditShowsTheWeightOnlyOnAWeightedAssignment() {
+    @Test func fullOrZeroCreditShowsEarnedOverPossibleOnlyOnAWeightedAssignment() {
         let outcomes = [
             outcome("secret_a", status: .pass, score: 1, points: 3),
             outcome("secret_b", status: .fail, score: 0, points: 3),
             outcome("secret_c", status: .pass, score: 1, points: 1),
         ]
-        #expect(maskedSecretRows(outcomes, weighted: true).map(\.pointsLabel) == ["3 pts", "3 pts", nil])
+        #expect(
+            maskedSecretRows(outcomes, weighted: true).map(\.pointsLabel) == ["3 / 3 pts", "0 / 3 pts", "1 / 1 pt"])
         #expect(maskedSecretRows(outcomes, weighted: false).map(\.pointsLabel) == [nil, nil, nil])
+    }
+
+    @Test func aRowThatEarnedNothingNeverShowsThePossiblePointsAlone() {
+        // The audit saw "2 pts" on an error row and on a skipped row, each of
+        // which earned 0. The label now says the 0.
+        let error = outcome("named_error", status: .error, score: 0, points: 2)
+        let timeout = outcome("named_timeout", status: .timeout, score: 0, points: 1)
+        #expect(outcomePointsLabel(error, weighted: true) == "0 / 2 pts")
+        #expect(outcomePointsLabel(timeout, weighted: true) == "0 / 1 pt")
+        #expect(outcomePointsLabel(error, weighted: false) == nil)
     }
 
     @Test func aMaskedRowNamesNoTestAndShowsNoOutput() {
