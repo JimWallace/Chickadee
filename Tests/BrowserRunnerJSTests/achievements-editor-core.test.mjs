@@ -131,14 +131,14 @@ test('buildAchievement refuses a blank name and shapes each scope', () => {
 
 // Never the HTTP status (UI audit #3424): fetchJSON logs it, and the page
 // says what to do.
-test('a failed PUT is worded from the server reason, the text, or a next step, and capped', () => {
-  const retry = 'The change was not saved. Reload the page and try again.';
+test('a failed PUT is worded from the server reason or a next step, and capped', () => {
+  const retry = 'The change was not saved. Try again.';
   assert.equal(Core.persistErrorMessage('{"reason":"Name taken"}', 400), 'Name taken');
-  assert.equal(Core.persistErrorMessage('plain text', 500), 'plain text');
+  assert.equal(Core.persistErrorMessage('plain text', 500), retry, 'a plain-text body is not shown');
   assert.equal(Core.persistErrorMessage('', 502), retry);
   assert.equal(Core.persistErrorMessage('{"error":true}', 500), retry);
   assert.equal(Core.persistErrorMessage('<html><h1>502 Bad Gateway</h1></html>', 502), retry);
-  assert.equal(Core.persistErrorMessage('x'.repeat(300), 400).length, 240);
+  assert.equal(Core.persistErrorMessage(JSON.stringify({ reason: 'x'.repeat(300) }), 400).length, 240);
 });
 
 test('the edit page loads the core before the editor', async () => {

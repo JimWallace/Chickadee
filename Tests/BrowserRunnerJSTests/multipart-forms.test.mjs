@@ -112,7 +112,7 @@ test('a failed upload with no body shows a next step, not the status', async () 
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.equal(form.inserted.length, 1);
-  assert.equal(form.inserted[0].textContent, 'The upload did not go through. Reload the page and try again.');
+  assert.equal(form.inserted[0].textContent, 'The upload did not go through. Try again.');
   assert.ok(warnings.some((w) => w.includes('502')), `the status is logged: ${warnings}`);
 });
 

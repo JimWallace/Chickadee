@@ -50,6 +50,17 @@
     const statusEl   = document.getElementById('nb-status');
     const submitBtn  = /** @type {HTMLButtonElement | null} */ (document.getElementById('nb-submit'));
     const resultsEl  = document.getElementById('nb-results');
+
+    // An Error whose message is written for the student. Other errors
+    // (the browser runner, a kernel, the browser itself) carry raw text,
+    // which goes to the console only (UI audit #3424).
+    const plainErrors = new WeakSet();
+    function plainError(message, cause) {
+        const err = cause === undefined ? new Error(message) : new Error(message, { cause });
+        plainErrors.add(err);
+        return err;
+    }
+
     // The .ipynb upload inputs: the failure panel's, the slow-boot notice's
     // (#2028) and the toolbar ⋯ menu's. One handler serves all three
     // (section 3 below).
@@ -1171,7 +1182,7 @@
 
                 if (gradingMode === 'browser') {
                     if (!window.BrowserRunner || typeof window.BrowserRunner.runAndSubmit !== 'function') {
-                        throw new Error('Browser grading is unavailable right now. Please reload and try again.');
+                        throw plainError('Browser grading is unavailable right now. Reload the page and try again.');
                     }
                     // Browser grading boots its own xeus kernel, separate from
                     // the editor kernel. Don't start it while the kernel is still
@@ -1222,7 +1233,7 @@
         if (apiNotebook) return apiNotebook;
 
         if (snapshotNotebook) return snapshotNotebook;
-        throw new Error('Failed to capture notebook contents');
+        throw plainError('The notebook could not be read from the editor. Reload the page and try again.');
     }
 
     async function fetchNotebookSnapshot() {
@@ -1291,7 +1302,7 @@
                 // The server's reason, else a plain next step. The status
                 // goes to the console only (UI audit #3424).
                 console.error('[notebook] Save-to-assignment failed with HTTP', res.status);
-                throw new Error(ChickadeeUI.errorMessage(await res.text()));
+                throw plainError(ChickadeeUI.errorMessage(await res.text()));
             }
             const payload = await res.json();
             setStatus('ok', payload.message || 'Saved to the assignment.');
@@ -1302,7 +1313,10 @@
             ChickadeeUI.notifyWorkbench('notebook-saved');
             return true;
         } catch (err) {
-            const msg = (err instanceof Error && err.message) ? err.message : String(err);
+            // Only a message written for the author is shown; an editor or
+            // browser exception goes to the console (UI audit #3424).
+            const msg = (err instanceof Error && plainErrors.has(err) && err.message)
+                ? err.message : ChickadeeUI.RETRY_TEXT;
             console.error('[notebook] Save-to-assignment error:', err);
             setStatus('error', `Could not save: ${msg}`);
             return false;
@@ -2024,12 +2038,12 @@
                     // The parser's own text ("Unexpected token…") means
                     // nothing to a student; say what to do instead.
                     console.warn('[notebook] Uploaded file is not JSON:', parseErr);
-                    throw new Error('This file is not a notebook. Choose an .ipynb file and try again.', { cause: parseErr });
+                    throw plainError('This file is not a notebook. Choose an .ipynb file and try again.', parseErr);
                 }
 
                 if (gradingMode === 'browser') {
                     if (!window.BrowserRunner || typeof window.BrowserRunner.runAndSubmit !== 'function') {
-                        throw new Error('Browser grading is unavailable right now. Please reload and try again.');
+                        throw plainError('Browser grading is unavailable right now. Reload the page and try again.');
                     }
                     const { outcomes } = await submitBrowserNotebook(uploadedNotebook, setupID);
                     const passCount = outcomes.filter(o => o.status === 'pass').length;
@@ -2081,23 +2095,22 @@
             });
         } catch (netErr) {
             console.error('[notebook] runner-submit unreachable:', netErr);
-            throw new Error(ChickadeeUI.NETWORK_TEXT, { cause: netErr });
+            throw plainError(ChickadeeUI.NETWORK_TEXT, netErr);
         }
         if (!res.ok) {
             // The server's reason (for example "This assignment is closed"),
             // else a plain next step. The status goes to the console only.
             console.error('[notebook] runner-submit failed with HTTP', res.status);
-            throw new Error(ChickadeeUI.errorMessage(await res.text(),
-                'The submission was not accepted. Reload the page and try again.'));
+            throw plainError(ChickadeeUI.errorMessage(await res.text(),
+                'The submission was not accepted. Try again.'));
         }
         return res.json();
     }
 
-    // The status line for a failed submit or upload. The message of an
-    // Error that this file throws is already plain text for the student.
+    // The status line for a failed submit or upload.
     function submitErrorText(err) {
-        const msg = (err instanceof Error && err.message) ? err.message : '';
-        return msg || 'The submission did not go through. Reload the page and try again.';
+        if (err instanceof Error && plainErrors.has(err) && err.message) return err.message;
+        return 'The submission did not go through. Try again.';
     }
 
     async function submitBrowserNotebook(notebook, testSetupID) {

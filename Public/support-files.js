@@ -518,7 +518,9 @@
             });
             if (!resp.ok) {
                 var errText = await resp.text();
-                throw new Error(resp.status + ': ' + errText);
+                // The status goes to the console, not to the page (UI audit #3424).
+                console.warn('[support-files] Upload failed with HTTP ' + resp.status);
+                throw new Error(ChickadeeUI.errorMessage(errText));
             }
         }
 

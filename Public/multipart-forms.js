@@ -79,7 +79,7 @@
                 if (!res.ok && !html) {
                     // The status goes to the console, not to the page.
                     console.warn('[multipart-forms] Upload failed with HTTP ' + res.status);
-                    showUploadError(form, 'The upload did not go through. Reload the page and try again.');
+                    showUploadError(form, 'The upload did not go through. Try again.');
                     if (btn) btn.disabled = false;
                     return;
                 }

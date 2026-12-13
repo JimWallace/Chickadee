@@ -74,7 +74,7 @@ function load({ response, hasShell = true } = {}) {
       // The shared message helper the real page uses (chickadee-ui.js); the
       // banner text is its output, so stubbing it keeps this file about
       // inplace-forms.
-      errorMessage: (text, fallback) => text || fallback || 'Reload the page and try again.',
+      errorMessage: (text, fallback) => text || fallback || 'Try again.',
       NETWORK_TEXT: 'The server could not be reached. Check the connection and try again.',
     },
     ChickadeeSurfaceSwap: {

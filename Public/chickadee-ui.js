@@ -260,12 +260,14 @@
     // The message a person reads when a request fails (UI audit #3424, U7).
     // It shows the server's own reason and never an HTTP status, a proxy's
     // HTML page or raw JSON. The reason is the JSON `reason|error|message`
-    // string, the error page's `<p class="error-message">`, or a short
-    // one-line plain-text body. With none of those, it is `fallback`, a
-    // sentence that says what to do. The caller logs the status to the
-    // console. `extractErrorMessage` stays as it is for the editors that
-    // show the raw text to staff.
-    var RETRY_TEXT = 'Reload the page and try again.';
+    // string, or the error page's `<p class="error-message">`. Any other
+    // body (plain text from a proxy, a stack trace) is not shown. With no
+    // reason, it is `fallback`, a sentence that says what to do. The
+    // default says "Try again", not "Reload": after a failed save the page
+    // still holds the person's edits, and a reload would lose them. The
+    // caller logs the status to the console. `extractErrorMessage` stays as
+    // it is for the editors that show the raw text to staff.
+    var RETRY_TEXT = 'Try again.';
     var NETWORK_TEXT = 'The server could not be reached. Check the connection and try again.';
     function errorMessage(text, fallback) {
         var reason = '';
@@ -278,9 +280,6 @@
                 reason = typeof r === 'string' ? r.trim() : '';
             } else if (/class="error-message"/.test(text)) {
                 reason = extractErrorMessage(text);
-            } else {
-                var t = String(text).trim();
-                if (t.charAt(0) !== '<' && t.indexOf('\n') === -1 && t.length <= 200) reason = t;
             }
         }
         return reason || (fallback === undefined ? RETRY_TEXT : fallback);
@@ -306,6 +305,11 @@
             method: opts.method || 'GET',
             headers: headers,
             body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+        }).catch(function (err) {
+            // A network failure: the browser's own text ("Load failed",
+            // "Failed to fetch") goes to the console, not to the page.
+            console.warn('[chickadee] ' + (opts.method || 'GET') + ' ' + url + ' unreachable:', err);
+            throw new Error(NETWORK_TEXT, { cause: err });
         }).then(function (r) {
             if (!r.ok && r.status !== 204) {
                 // The status goes to the console, not into the message.

@@ -130,21 +130,20 @@ test('an empty body extracts to the empty string', () => {
 // errorMessage is what a person reads (UI audit #3424, U7): the server's
 // reason, else a sentence that says what to do. Never a status, a proxy's
 // HTML page or raw JSON.
-test('errorMessage shows the server reason from JSON, the error page or short text', () => {
+test('errorMessage shows the server reason from JSON or the error page', () => {
   assert.equal(UI.errorMessage('{"error":true,"reason":"Name is required"}'), 'Name is required');
   assert.equal(UI.errorMessage('{"message":"also nope"}'), 'also nope');
   assert.equal(UI.errorMessage('<html><p class="error-message">Assignment not found</p></html>'),
     'Assignment not found');
-  assert.equal(UI.errorMessage('Name is required'), 'Name is required');
 });
 
 test('errorMessage falls back to a next step for HTML, raw JSON, long or empty bodies', () => {
-  const retry = 'Reload the page and try again.';
+  const retry = 'Try again.';
   assert.equal(UI.RETRY_TEXT, retry);
   assert.equal(UI.errorMessage('<html><body><h1>502 Bad Gateway</h1></body></html>'), retry);
   assert.equal(UI.errorMessage('{"error":true}'), retry, 'a non-string field is not a reason');
   assert.equal(UI.errorMessage('{"detail":"x"}'), retry, 'raw JSON is never shown');
-  assert.equal(UI.errorMessage('x'.repeat(201)), retry);
+  assert.equal(UI.errorMessage('upstream connect error'), retry, 'plain text from a proxy is not a reason');
   assert.equal(UI.errorMessage('line one\nline two'), retry, 'a stack trace is not a reason');
   assert.equal(UI.errorMessage(''), retry);
   assert.equal(UI.errorMessage(null, 'Choose a file.'), 'Choose a file.');
@@ -218,11 +217,20 @@ test('a failure with an unreadable body rejects with a next step and logs the st
   const h = fetchHarness({ ok: false, status: 500, text: () => Promise.resolve('') });
   const { UI: ui, warnings } = load({ fetchImpl: h.impl });
   await assert.rejects(() => ui.fetchJSON('/x'), (err) => {
-    assert.equal(err.message, 'Reload the page and try again.');
+    assert.equal(err.message, 'Try again.');
     assert.ok(!/500/.test(err.message), 'the status is not in the message');
     return true;
   });
   assert.ok(warnings.some((w) => w.includes('HTTP 500')), `the status is logged: ${warnings}`);
+});
+
+test('a network failure rejects with plain text, not the browser exception', async () => {
+  const { UI: ui, warnings } = load({ fetchImpl: () => Promise.reject(new TypeError('Load failed')) });
+  await assert.rejects(() => ui.fetchJSON('/x'), (err) => {
+    assert.equal(err.message, 'The server could not be reached. Check the connection and try again.');
+    return true;
+  });
+  assert.ok(warnings.some((w) => w.includes('unreachable')), `the failure is logged: ${warnings}`);
 });
 
 // ── setStatus ───────────────────────────────────────────────────────────────
