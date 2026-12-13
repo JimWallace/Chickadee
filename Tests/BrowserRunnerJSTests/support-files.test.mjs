@@ -88,6 +88,13 @@ function load({ responses = [], confirmAnswer = true, readFails = false } = {}) 
     setStatus: (_el, msg, kind) => statuses.push({ msg, kind }),
     confirmAction: () => Promise.resolve(confirmAnswer),
     showActionError: (msg) => statuses.push({ msg, kind: 'error' }),
+    // The shared message helper (chickadee-ui.js): the JSON reason, else
+    // the fallback. Its own cases are in chickadee-ui-core.test.mjs.
+    errorMessage: (text, fallback) => {
+      try { return JSON.parse(text).reason || fallback || 'Try again.'; } catch (_) { return fallback || 'Try again.'; }
+    },
+    RETRY_TEXT: 'Try again.',
+    NETWORK_TEXT: 'The server could not be reached. Check the connection and try again.',
     // The token comes from the page, not from the config (#2721).
     getCsrfToken: () => 'csrf-token-value',
   };
@@ -176,14 +183,15 @@ test('every file in a batch is uploaded, and the surface is refreshed once', asy
 });
 
 test('a failed upload reports the failure and does NOT refresh', async () => {
-  const h = load({ responses: [{ ok: false, status: 413, body: 'File too large' }] });
+  const h = load({ responses: [{ ok: false, status: 413, body: '{"error":true,"reason":"File too large"}' }] });
   h.elements['support-file-upload-input'].files = [file('big.csv', 'x')];
   h.elements['support-file-upload-input'].fire('change');
   await settle();
 
   const last = h.statuses[h.statuses.length - 1];
   assert.equal(last.kind, 'error');
-  assert.match(last.msg, /413/);
+  // The server reason, not the HTTP status (UI audit #3424).
+  assert.equal(last.msg, 'Upload failed — File too large');
   assert.deepEqual(h.changed, [], 'a failed upload must not look like a successful one');
 });
 
