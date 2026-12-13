@@ -11,6 +11,22 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.6.84] - 2026-12-13
+
+### Fixed
+
+- **Fixes from the 2026-12 UI audit (#3424).** The notebook page shows the
+  deadline in force for the student, extension included, through the shared
+  due-date line. Every points label on a weighted result reads "earned /
+  possible" ("0 / 2 pts" on a fail), 1-point tests included. The upload page
+  of a closed assignment shows a warning and no form. A health-alert rule
+  reads "Not checked" when alerting is off. Each date-and-time input says
+  that times are in America/Toronto. Relative-time cells show a readable date
+  before the script runs. The admin roster count matches the rows it lists.
+  The validate buttons use one casing, the action column is "Actions" on
+  every table, and the per-student page links "Back to Overview".
+
+
 ## [0.6.83] - 2026-12-13
 
 ### Changed
