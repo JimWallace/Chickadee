@@ -348,6 +348,103 @@ import VaporTesting
         }
     }
 
+    // MARK: - One set at a time
+
+    private func lab(_ section: String, classNumber: Int, meetings: [UWClassMeeting]) -> UWClassSection {
+        UWClassSection(classNumber: classNumber, component: "LAB", section: section, meetings: meetings)
+    }
+
+    @Test func aStoreKeepsThePagesOrderAndChangesOnlyItsOwnSet() async throws {
+        try await withApp(app) { app in
+            let term = try #require(AcademicTerm(year: 2027, season: .winter))
+            let query = try #require(UWScheduleQuery(courseCode: "HLTH230", term: term))
+            let first = try await labs(["Lab 103", "Lab 101"], in: try course("HLTH230").requireID())
+            let other = try await labs(["Lab 103"], in: try course("HLTH330").requireID())
+            other.scheduleError = "The last read failed."
+            try await other.save(on: app.db)
+            let twice = [
+                UWClassMeeting(days: [.tuesday], startMinute: 540, endMinute: 650),
+                UWClassMeeting(days: [.thursday], startMinute: 780, endMinute: 890),
+            ]
+            let then = Date(timeIntervalSince1970: 1_800_000_000)
+            _ = try await LabScheduleService.store(
+                [lab("103", classNumber: 4000, meetings: twice)], query: query, inSet: try other.requireID(),
+                now: then, on: app.db)
+
+            let otherLab = try await group("Lab 103", in: other)
+            #expect(try await meetings(of: otherLab) == twice)
+            let rows = try await APICourseGroupMeeting.query(on: app.db)
+                .filter(\.$groupID == otherLab.requireID()).sort(\.$sortOrder).all()
+            #expect(rows.map(\.sortOrder) == [0, 1], "each meeting keeps its place on the page")
+            let storedOther = try #require(try await APICourseGroupSet.find(other.requireID(), on: app.db))
+            #expect(storedOther.scheduleError == nil, "a read that succeeds clears the last failure")
+
+            // The first listing of a section wins, and the other set stays as it was.
+            let meetsFriday = [UWClassMeeting(days: [.friday], startMinute: 630, endMinute: 740)]
+            _ = try await LabScheduleService.store(
+                [
+                    lab("103", classNumber: 3020, meetings: meetsFriday),
+                    lab("103", classNumber: 9999, meetings: []),
+                    lab("101", classNumber: 3018, meetings: meetsFriday),
+                ], query: query, inSet: try first.requireID(), now: then.addingTimeInterval(3600), on: app.db)
+            #expect(try await group("Lab 103", in: first).classNumber == 3020)
+            #expect(try await meetings(of: group("Lab 103", in: first)) == meetsFriday)
+            #expect(try await meetings(of: otherLab) == twice, "a read of one set keeps the times of another")
+            let otherAfter = try #require(try await APICourseGroupSet.find(other.requireID(), on: app.db))
+            let otherFetched = try #require(otherAfter.scheduleFetchedAt)
+            #expect(abs(otherFetched.timeIntervalSince(then)) < 1, "a read of one set does not date another")
+
+            // A section that is no longer listed clears the group's class number and times.
+            _ = try await LabScheduleService.store(
+                [lab("101", classNumber: 3018, meetings: meetsFriday)], query: query,
+                inSet: try first.requireID(), now: then.addingTimeInterval(7200), on: app.db)
+            let unlisted = try await group("Lab 103", in: first)
+            #expect(unlisted.classNumber == nil)
+            #expect(try await meetings(of: unlisted).isEmpty)
+        }
+    }
+
+    @Test func aFailedReadIsRecordedOnItsOwnSetAndKeepsItsReason() async throws {
+        try await withApp(app) { app in
+            let failing = try await course("HLTH230")
+            let set = try await labs(["Lab 103"], in: try failing.requireID())
+            let other = try await labs(["Lab 103"], in: try course("HLTH330").requireID())
+            let notListed = UWScheduleError.notListed(course: "HLTH 230", termCode: 1271)
+            let fetch: LabScheduleService.PageFetch = { _ in throw notListed }
+            await #expect(throws: notListed, "a schedule error from the fetch is not reported as a failed fetch") {
+                try await LabScheduleService.refresh(
+                    set: set, course: failing, fetch: fetch, logger: app.logger, on: app.db)
+            }
+            let stored = try #require(try await APICourseGroupSet.find(set.requireID(), on: app.db))
+            #expect(stored.scheduleError == notListed.summary)
+            let storedOther = try #require(try await APICourseGroupSet.find(other.requireID(), on: app.db))
+            #expect(storedOther.scheduleError == nil, "the failure of one set is not shown on another")
+            #expect(storedOther.scheduleCheckedAt == nil)
+        }
+    }
+
+    @Test func theRefreshSkipsAnArchivedCourseAndACourseWithNoTerm() async throws {
+        try await withApp(app) { app in
+            var sets: [APICourseGroupSet] = []
+            for skipped in [try await course("HLTH230", archived: true), try await course("HLTH330", term: false)] {
+                let set = try await labs(["Lab 103"], in: try skipped.requireID())
+                set.sourceRaw = CourseGroupSource.learnSections.rawValue
+                try await set.save(on: app.db)
+                sets.append(set)
+            }
+            let asked = stubFetch(under: try Self.fixture("hlth230-1271-under.html"))
+            let read = try await sweepLabSchedules(
+                on: app.db, fetch: app.uwSchedulePageFetch, logger: app.logger, now: Date())
+            #expect(read == 0)
+            #expect(asked.urls.withLock { $0 }.isEmpty, "nothing is fetched")
+            for set in sets {
+                let stored = try #require(try await APICourseGroupSet.find(set.requireID(), on: app.db))
+                #expect(stored.scheduleCheckedAt == nil, "the set is not tried")
+                #expect(stored.scheduleError == nil)
+            }
+        }
+    }
+
     // MARK: - The student's lab
 
     @Test func theStudentsLabChipShowsWhenItMeets() async throws {
