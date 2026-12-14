@@ -34,6 +34,73 @@ A number that could not be read says `not read:` and the reason.
 
 <!-- New sections go below this line. -->
 
+## Week of 2026-12-13 (v0.6.92 on `main`)
+
+Measured on the same Mac as last week (Apple silicon, Postgres 16 in
+Docker). Docker Desktop and the benchmark database were already running.
+**Production was not read.** At 23:45 (America/Toronto) the production
+host did not respond (TCP 443 timed out from this Mac and from outside the
+campus), and the `Chickadee_Admin` connector could not connect. The
+nightly steward stopped all merges for the night, so this log waits for
+the maintainer.
+
+### Flagged
+- None. Every page statement and row count is the same as last week. The
+  count of foreign keys with no leading index is 49 (last week 49).
+- The instructor assignment list is 39 ms (last week 49–57 ms, which the
+  log put on the machine, not the code). It is back at its baseline.
+- Improvement (week 2, Core and the database): no code change. The largest
+  database cost in the benchmark is the grades CSV aggregate in
+  `BestGradePercentByStudentAndSetup.swift` (17.5 ms of 17.8 ms of database
+  time for the page). `EXPLAIN (ANALYZE, BUFFERS)` shows two hash joins over
+  all 25,272 results and 18,000 submissions of the one benchmark course.
+  The query reads every row of the course by design, so an index cannot
+  help it. `get_query_stats` (the production top 10) was not read, so the
+  production half of this layer could not be checked.
+- Budget to check (carried over): `StatementBudgetTests`
+  `.studentDashboard` (20) against the measured 21 statements.
+
+### Production
+| Number | Value | Last week |
+|---|---|---|
+| Running version | not read: production did not respond | 0.6.48 |
+| Runner poll p50 / p95 / p99 | not read: production did not respond | 10 / 25 / 25 ms |
+| Status poll p50 / p95 / p99 | not read: production did not respond | no requests |
+| Queue wait p50 / p95 (24 h) | not read: production did not respond | not read: no jobs |
+| Execution p50 / p95 (24 h) | not read: production did not respond | not read: no jobs |
+| Max queue depth (24 h) | not read: production did not respond | 0 |
+| Peak utilization (24 h) | not read: production did not respond | 0% |
+| Timeouts (24 h) | not read: production did not respond | 0 of 0 jobs |
+| Runners | not read: production did not respond | Sparrow 6/0; Starling 6/0; Swift 4/0; Chickadee 1/0 |
+| Cache hit rate | not read: production did not respond | 45%, 37%, 43%, 29% |
+| Kernel boot funnel (7 days) | not read: production did not respond | 2 → 2 → 2 → 2 |
+| Health alerts firing | not read: production did not respond | none |
+| Free disk | not read: production did not respond | 66.3 GB of 99.1 GB |
+
+### Benchmark (Tools/perf-bench/weekly.sh)
+| Page or scenario | Statements | Rows | Time | Last week |
+|---|---|---|---|---|
+| Student dashboard | 21 | 155 | 30 ms | 21 / 155, 28 ms |
+| Student submission | 22 | 28 | 22 ms | 22 / 28, 22 ms |
+| Student history | 9 | 19 | 10 ms | 9 / 19, 9 ms |
+| Status poll | 3 | 3 | 3 ms | 3 / 3, 3 ms |
+| Staff view of a submission | 18 | 15 | 14 ms | 18 / 15, 14 ms |
+| Instructor assignment submissions | 19 | 4,510 | 65 ms, 905,346 bytes | 19 / 4,510, 66 ms |
+| Grades CSV export | 12 | 4,232 | 57 ms | 12 / 4,232, 60 ms |
+| Instructor assignment list | 14 | 652 | 39 ms | 14 / 652, 49–57 ms |
+| Admin dashboard | 11 | 354 | 23 ms | 11 / 354, 24 ms |
+| Claims: twelve assignments, 100 runners | 97.0/s | p50 64 ms, p99 362 ms | CPU 118% | 96.4–97.5/s, p50 65–79 ms |
+| Claims: one assignment, 50 runners | 48.4/s | p50 42 ms, p99 118 ms | CPU 57% | 47.8–48.9/s, p50 40–43 ms |
+| Claims: one assignment, 100 runners | 98.4/s | p50 49 ms, p99 181 ms | CPU 91% | 96.2–96.8/s, p50 47–62 ms |
+| Claims: one assignment, 200 runners | 193.8/s | p50 67 ms, p99 297 ms | CPU 155% | 194.8–195.7/s, p50 66–68 ms |
+| Foreign keys with no leading index | 49 | | | 49 |
+
+Claim numbers are one run each. No time moved more than 25%, so no re-run
+was needed.
+
+### Top statements by total time
+not read: production did not respond.
+
 ## Week of 2026-12-06 (v0.6.48)
 
 Measured on the same Mac as last week (Apple silicon, Postgres 16 in
