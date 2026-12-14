@@ -247,6 +247,25 @@ import VaporTesting
         }
     }
 
+    /// A variant result moves its own row only. The result here is for the
+    /// last row of the batch, so a verdict that went to any other row (for
+    /// example the first one that a lookup finds) leaves that row wrong.
+    @Test func aVariantResultChangesOnlyItsOwnRow() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture("own")
+            _ = try await enqueue(fx)
+            let rows = try await variantRows(fx.setupID)
+            try #require(rows.count > 1)
+            let lastSubmissionID = try #require(rows.last?.submissionID)
+
+            try await postResult(submissionID: lastSubmissionID, setupID: fx.setupID, pass: true)
+
+            let updated = try await variantRows(fx.setupID)
+            #expect(updated.last?.status == ValidationVariant.Status.passed)
+            #expect(updated.dropLast().allSatisfy { $0.status == ValidationVariant.Status.pending })
+        }
+    }
+
     /// One worker report shape and the verdict it must give the
     /// assignment: `passed` needs a passed build, at least one test, and no
     /// fail, error or timeout.
