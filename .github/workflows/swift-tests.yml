@@ -586,7 +586,7 @@ jobs:
       # `node --test` semantics move between majors. `.node-version` is the
       # one Node pin of the repository. It is the exact version that the
       # swift-ci image installs, not only the major (#1985).
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
