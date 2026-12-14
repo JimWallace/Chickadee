@@ -38,14 +38,14 @@
   },
   {
    "name": "narwhals",
-   "version": "2.29.0",
+   "version": "2.30.0",
    "manager": "conda",
    "platform": "emscripten-wasm32",
    "dependencies": {},
-   "url": "https://repo.prefix.dev/conda-forge/noarch/narwhals-2.29.0-pyh5ded981_0.conda",
+   "url": "https://repo.prefix.dev/conda-forge/noarch/narwhals-2.30.0-pyh5ded981_0.conda",
    "hash": {
-    "md5": "bdf2c992c91671e7348955256746c097",
-    "sha256": "1907be631fed500e35ae4db937079bfb269be6b4a4fbd770e09d5b76a0593e0e"
+    "md5": "567362eb38192e3d9fd9e0a2b3d890a1",
+    "sha256": "f74465a5d4971a1de66699bfa5910a331aad2348434d4196efd07a0a946508a6"
    },
    "category": "main",
    "optional": false
@@ -80,28 +80,28 @@
   },
   {
    "name": "packaging",
-   "version": "26.3",
+   "version": "26.4",
    "manager": "conda",
    "platform": "emscripten-wasm32",
    "dependencies": {},
-   "url": "https://repo.prefix.dev/conda-forge/noarch/packaging-26.3-pyhc364b38_0.conda",
+   "url": "https://repo.prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda",
    "hash": {
-    "md5": "936687ed80f295a1f5dbcf8bd34c252c",
-    "sha256": "c432626b16768b8dab228bfb706f7060c2d462a21c516d240f68f2f902b5a044"
+    "md5": "df83250ef4f2a8c4ed3a3fea9f13f96f",
+    "sha256": "168392f26ecbcf0156efa425ac730d19466ccffad55b15cb90b7f19683b18a31"
    },
    "category": "main",
    "optional": false
   },
   {
    "name": "plotly",
-   "version": "7.1.0",
+   "version": "7.2.0",
    "manager": "conda",
    "platform": "emscripten-wasm32",
    "dependencies": {},
-   "url": "https://repo.prefix.dev/conda-forge/noarch/plotly-7.1.0-pyhd8ed1ab_0.conda",
+   "url": "https://repo.prefix.dev/conda-forge/noarch/plotly-7.2.0-pyhd8ed1ab_0.conda",
    "hash": {
-    "md5": "7842399da4895e5c5174cf6b44ef1c36",
-    "sha256": "156c3109d9fbe41b61b1b4001d59ebedbec17c803ee1dab878444bce0516bd44"
+    "md5": "cb459541edd82178f153ffe732ada671",
+    "sha256": "65d3875c8b7d7a20631e4eab5b657c7bb5372ffcd23f86e9040fdb400c65297b"
    },
    "category": "main",
    "optional": false
