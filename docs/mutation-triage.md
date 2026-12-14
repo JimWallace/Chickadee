@@ -190,6 +190,16 @@ and the macOS kqueue path for as long as the source lives. It is pinned where
 it is observable: `terminateSource(draining:)` hands the source back before it
 is resumed, and the test reads the disposition there.
 
+**Muter does not mutate SQL text.** A query in a string literal holds the
+logic of many services (`StudentSubmissionAggregates`,
+`BestGradePercentByStudentAndSetup`, `GradePercentSQL`), and Muter makes few
+or no mutants in such a file: 1 in `StudentSubmissionAggregates` and 0 in
+`GradePercentSQL` (2026-12-14). A high score there says nothing. Apply hand
+mutants one at a time: remove one `WHERE` filter, change a comparison or a
+constant, swap `MAX` and `MIN`, swap two `CASE` branches. Confirm that each
+one survives the old tests before you write the test that kills it. In those
+two batches, 18 of 26 hand mutants survived the old tests.
+
 ## What a finished survivor looks like
 
 Either a test that has been seen to fail under its mutation, or a sentence
