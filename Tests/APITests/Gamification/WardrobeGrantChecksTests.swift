@@ -7,6 +7,7 @@
 import Core
 import Fluent
 import Foundation
+import SQLKit
 import Testing
 import Vapor
 
@@ -97,6 +98,59 @@ import Vapor
                 try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db))
             #expect(afterConcept != afterDue)
             #expect(afterConcept.count == before.count)
+        }
+    }
+
+    /// A validation run on the student's account is not their graded work,
+    /// and an assignment they never submitted to is not part of their
+    /// history, so neither changes the fingerprint.
+    @Test func staffWorkAndOtherAssignmentsLeaveTheFingerprint() async throws {
+        try await withTestApp { app in
+            let student = try await makeTestUser(on: app, username: "wgc_scope").requireID()
+            try await gradeFullMarks("wgc_s1", setupID: "wgc_scope_lab", userID: student, on: app)
+            _ = try await wrInsertSetup(id: "wgc_scope_other", on: app)
+            let other = try await wrInsertAssignment(
+                testSetupID: "wgc_scope_other", title: "Lab other", isOpen: true, on: app)
+            let before = try #require(try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db))
+
+            // A validation run on the student's own assignment.
+            let validation = APISubmission(
+                id: "wgc_v1", testSetupID: "wgc_scope_lab", zipPath: app.submissionsDirectory + "wgc_v1.py",
+                attemptNumber: 1, status: "complete", userID: student, kind: APISubmission.Kind.validation)
+            try await validation.save(on: app.db)
+            _ = try await wrInsertResult(
+                submissionID: "wgc_v1", outcomes: [wrMakeOutcome(name: "test0.sh", status: .pass)], on: app)
+            #expect(try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db) == before)
+
+            // An edit to the assignment the student never submitted to.
+            other.dueAt = Date().addingTimeInterval(7 * 24 * 3600)
+            try await other.save(on: app.db)
+            #expect(try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db) == before)
+        }
+    }
+
+    /// `latest` is the newest receipt time, not the oldest, so a result
+    /// that replaces a deleted one changes the fingerprint even when the
+    /// count stays the same.
+    @Test func theFingerprintCarriesTheNewestReceiptTime() async throws {
+        try await withTestApp { app in
+            let student = try await makeTestUser(on: app, username: "wgc_newest").requireID()
+            try await gradeFullMarks("wgc_n1", setupID: "wgc_newest_lab", userID: student, on: app)
+            try await gradeFullMarks("wgc_n2", setupID: "wgc_newest_lab", userID: student, on: app)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw(
+                """
+                UPDATE \(unsafeRaw: APIResult.schema) SET received_at = now() - interval '1 hour'
+                WHERE submission_id = 'wgc_n1'
+                """
+            ).run()
+
+            let newest = try #require(
+                try await APIResult.query(on: app.db).filter(\.$submissionID == "wgc_n2").first()?.receivedAt)
+            let fingerprint = try #require(try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db))
+            let latest = try #require(fingerprint.latest)
+            #expect(fingerprint.count == 2)
+            #expect(abs(latest.timeIntervalSince(newest)) < 1)
         }
     }
 
