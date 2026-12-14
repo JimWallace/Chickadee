@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for coverage gaps from run 49163424628.** New tests pin these refusals: another student cannot read a stored result; an arena result post lands only on a waiting match; a reveal-token spend and a dataset download need a setup with an assignment; an MCP account name already in use is refused; a section rename to a blank name keeps the old name; a malformed slip-day refund ID and an unknown group source are refused; `create-solution` refuses an upload-only assignment with no notebook; a dataset version that does not exist is 404; a content file that the item does not hold is 404. They also pin the data export: a second request while one is pending reports progress, and a request after a failure removes the old archive. No behaviour changes.

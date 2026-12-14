@@ -271,6 +271,24 @@ import VaporTesting
         }
     }
 
+    /// A download from a setup that does not exist is 404, and so is one from
+    /// a setup whose assignment row is gone: no assignment, no gate to pass.
+    @Test func aSetupWithNoAssignmentIsNotFound() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsStudent(on: app)
+            let fx = try await fixture(on: app)
+            let (unknown, _) = try await get(
+                "/testsetups/sdr_no_such_setup/data/lib.csv/mine.csv", cookie: cookie, on: app)
+            #expect(unknown == .notFound)
+
+            try await fx.assignment.delete(force: true, on: app.db)
+            let (orphan, body) = try await get(
+                "/testsetups/\(fx.setupID)/data/lib.csv/mine.csv", cookie: cookie, on: app)
+            #expect(orphan == .notFound)
+            #expect(!body.contains("systolic"))
+        }
+    }
+
     // MARK: - Links
 
     @Test func theUploadPageLinksToTheDataAndTheDashboardDoesNot() async throws {
