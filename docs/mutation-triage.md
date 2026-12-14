@@ -200,6 +200,13 @@ constant, swap `MAX` and `MIN`, swap two `CASE` branches. Confirm that each
 one survives the old tests before you write the test that kills it. In those
 two batches, 18 of 26 hand mutants survived the old tests.
 
+**Run one mutation run at a time against the local test Postgres.** On
+2026-12-14 two runs (Muter and hand mutants) shared `chickadee-postgres`. Its
+backends ran out of memory three times and it reached its 100-connection
+limit. A test that fails on a database error counts as a killed mutant, so
+one run reported 17 of 17 killed; a quiet re-run gave 16 real kills and one
+phantom. Read each kill's log for an assertion failure before you trust it.
+
 ## What a finished survivor looks like
 
 Either a test that has been seen to fail under its mutation, or a sentence
