@@ -144,6 +144,45 @@ import VaporTesting
         }
     }
 
+    @Test func bestPercentReadsOnlyThisStudentsOwnRunsOnTheRequestedSetups() async throws {
+        try await withTestApp(prefix: "chickadee-agg") { app in
+            _ = try await loginUser(username: "student1", password: "pass", role: "student", on: app)
+            let userID = try await wrStudentUser(on: app).requireID()
+            _ = try await loginUser(username: "student2", password: "pass", role: "student", on: app)
+            let other = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "student2").first())
+            let otherID = try other.requireID()
+
+            // The student's own run: 1/2 = 50%.
+            try await wrInsertSetup(id: "agg_scope", on: app)
+            try await wrInsertSubmission(
+                id: "agg_scope1", testSetupID: "agg_scope", userID: userID, attemptNumber: 1, on: app)
+            try await wrInsertResult(submissionID: "agg_scope1", outcomes: passes(1, of: 2), on: app)
+            // Each piece of noise grades 100%, so a fold that admits any one
+            // of them reports a higher best or an extra setup.
+            try await wrInsertSubmission(
+                id: "agg_scope_other", testSetupID: "agg_scope", userID: otherID, attemptNumber: 1,
+                on: app)
+            try await wrInsertResult(submissionID: "agg_scope_other", outcomes: passes(2, of: 2), on: app)
+            let validation = APISubmission(
+                id: "agg_scope_validation", testSetupID: "agg_scope",
+                zipPath: app.submissionsDirectory + "agg_scope_validation.py",
+                attemptNumber: 2, userID: userID, kind: APISubmission.Kind.validation)
+            try await validation.save(on: app.db)
+            try await wrInsertResult(
+                submissionID: "agg_scope_validation", outcomes: passes(2, of: 2), on: app)
+            try await wrInsertSetup(id: "agg_scope_out", on: app)
+            try await wrInsertSubmission(
+                id: "agg_scope_out1", testSetupID: "agg_scope_out", userID: userID, attemptNumber: 1,
+                on: app)
+            try await wrInsertResult(submissionID: "agg_scope_out1", outcomes: passes(2, of: 2), on: app)
+
+            let best = try await studentBestGradePercentBySetup(
+                userID: userID, setupIDs: ["agg_scope"], on: app.db)
+            #expect(best == ["agg_scope": 50])
+        }
+    }
+
     // MARK: - By-student variants (instructor roster, #1382 item 6)
 
     @Test func summaryByStudentPicksLatestAndCountsPerStudent() async throws {
@@ -177,6 +216,38 @@ import VaporTesting
             #expect(summary[aliceID]?.submissionCount == 2)
             #expect(summary[bobID]?.latestSubmissionID == "agg_r_b1")
             #expect(summary[bobID]?.submissionCount == 1)
+        }
+    }
+
+    @Test func bestPercentByStudentReadsOnlyStudentRunsOnThisSetup() async throws {
+        try await withTestApp(prefix: "chickadee-agg") { app in
+            _ = try await loginUser(username: "student1", password: "pass", role: "student", on: app)
+            let aliceID = try await wrStudentUser(on: app).requireID()
+
+            // The student's own run on this setup: 1/2 = 50%.
+            try await wrInsertSetup(id: "agg_roster_best", on: app)
+            try await wrInsertSubmission(
+                id: "agg_rb_a1", testSetupID: "agg_roster_best", userID: aliceID, attemptNumber: 1,
+                on: app)
+            try await wrInsertResult(submissionID: "agg_rb_a1", outcomes: passes(1, of: 2), on: app)
+            // Noise at 100%: a validation run on this setup, and the same
+            // student's run on another setup.
+            let validation = APISubmission(
+                id: "agg_rb_validation", testSetupID: "agg_roster_best",
+                zipPath: app.submissionsDirectory + "agg_rb_validation.py",
+                attemptNumber: 2, userID: aliceID, kind: APISubmission.Kind.validation)
+            try await validation.save(on: app.db)
+            try await wrInsertResult(
+                submissionID: "agg_rb_validation", outcomes: passes(2, of: 2), on: app)
+            try await wrInsertSetup(id: "agg_roster_best_other", on: app)
+            try await wrInsertSubmission(
+                id: "agg_rb_other", testSetupID: "agg_roster_best_other", userID: aliceID,
+                attemptNumber: 1, on: app)
+            try await wrInsertResult(submissionID: "agg_rb_other", outcomes: passes(2, of: 2), on: app)
+
+            let best = try await bestGradePercentByStudent(
+                setupID: "agg_roster_best", studentIDs: [aliceID], on: app.db)
+            #expect(best == [aliceID: 50])
         }
     }
 
@@ -249,5 +320,10 @@ import VaporTesting
                 userID: userID, setupIDs: ["agg_nograde"], on: app.db)
             #expect(best.isEmpty)
         }
+    }
+
+    /// `total` outcomes, of which the first `passing` pass.
+    private func passes(_ passing: Int, of total: Int) -> [TestOutcome] {
+        (1...total).map { wrMakeOutcome(name: "t\($0)", status: $0 <= passing ? .pass : .fail) }
     }
 }
