@@ -3,7 +3,8 @@
 // Every branch of the SQL grade fold (`GradePercentSQL`), run in Postgres and
 // compared with the Swift fold over the same rows: points, pass count over
 // total tests, the fall-through between them, a mark above the total, a mark
-// inside the full-mark tolerance, and a partial mark that rounds to 100.
+// inside the full-mark tolerance, a mark just outside it, and a partial mark
+// that rounds to 100.
 
 import Core
 import Fluent
@@ -35,7 +36,10 @@ import Vapor
         Columns(earned: 210, total: 200, pass: nil, tests: nil),  // above the total: 105
         Columns(earned: 199.9999999999, total: 200, pass: nil, tests: nil),  // within 1e-9: full, 100
         Columns(earned: 199.99, total: 200, pass: nil, tests: nil),  // 99.995: partial, 99
+        Columns(earned: 199.999999, total: 200, pass: nil, tests: nil),  // 1e-6 short, outside 1e-9: partial, 99
+        Columns(earned: 5, total: 0, pass: 999, tests: 1000),  // total 0, full-mark test falls through: 99
         Columns(earned: 199, total: 200, pass: 200, tests: 200),  // points win over pass/total: 99
+        Columns(earned: 100, total: 200, pass: 3, tests: 4),  // points win over pass/total: 50, not 75
     ]
 
     @Test(arguments: cases)
