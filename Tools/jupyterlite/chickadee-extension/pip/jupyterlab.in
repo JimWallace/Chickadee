@@ -5,4 +5,4 @@
 # every transitive package with hashes, and the workflow installs that file
 # with --require-hashes. When the npm pin moves, the workflow rewrites this
 # line, recompiles jupyterlab.txt and commits both with the rebuilt bytes.
-jupyterlab==4.6.6
+jupyterlab==4.6.7
