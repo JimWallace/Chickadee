@@ -91,7 +91,7 @@ RUN strip --strip-debug -o /out/chickadee-server .build/release/chickadee-server
 # ── Prebuilt binaries from the build context ────────────────
 # Only built when BINARIES=prebuilt; its COPY paths are not evaluated
 # otherwise.  CI downloads the `build-release` artifact into ./artifacts/.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS prebuilt
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS prebuilt
 
 WORKDIR /out
 COPY artifacts/chickadee-server artifacts/chickadee-runner /out/
@@ -109,7 +109,7 @@ RUN ls -lh /out/chickadee-server /out/chickadee-runner
 # Only built for `--target runner`. BuildKit builds only the stages a target
 # reaches, so the server image never evaluates these, and the runner image
 # never compiles or copies the server.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS prebuilt-runner
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS prebuilt-runner
 
 WORKDIR /out
 COPY artifacts/chickadee-runner /out/
@@ -125,7 +125,7 @@ RUN ls -lh /out/chickadee-runner
 # ~95 s for one 27 MB file, against ~5 s. Each copy keeps its original's mtime,
 # which CI set from the last commit, so its ETag changes only with the file.
 # The kernel_packages tarballs are gzip already and are excluded.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS kernel-assets
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS kernel-assets
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \
@@ -153,7 +153,7 @@ RUN cd /src \
 # default target, adds everything else. Keep it last: production and
 # `docker build .` build the default target.
 # ============================================================
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS runtime-base
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime-base
 
 ENV DEBIAN_FRONTEND=noninteractive
 
