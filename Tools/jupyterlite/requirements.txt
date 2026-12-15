@@ -225,9 +225,9 @@ jupyterlite-core==0.8.7 \
     #   -r requirements.in
     #   jupyterlite
     #   jupyterlite-xeus
-jupyterlite-xeus==5.1.0 \
-    --hash=sha256:763af0aa97086bef43d6c0400a432e8c074f69d91fa995115995f625803e7ab9 \
-    --hash=sha256:a91a4bbda91e0fbae95e5fc9f5e00e8feeeb589e7d7bf495446e014d485c38da
+jupyterlite-xeus==6.0.0 \
+    --hash=sha256:41b4149379cf6ddb32cda6591924784d611c4d2e06f94059d843d12e2d2df839 \
+    --hash=sha256:e7e21f6a9d5e86c219d842b561342163eb2ea07c8b2bfab2a9075f325ea511d5
     # via -r requirements.in
 markdown-it-py==4.3.0 \
     --hash=sha256:7aa1511a46c39138de78d9eba92ce47e63124d8003fc98b3a351909e04239efa \
