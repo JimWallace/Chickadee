@@ -72,6 +72,11 @@ let package = Package(
         // binary so CI / fresh checkouts don't pay a SwiftLint-from-source build.
         // Invoked on demand via `scripts/swiftlint.sh`; no `plugins:` entry on
         // any target, so `swift build` / `swift test` are unaffected.
+        // Test-only: the official MCP SDK's client drives our hand-written MCP
+        // server in APITests, as a second implementation to check it against.
+        // The server does not use it (docs/mcp-swift-sdk.md says why, and when
+        // to decide again).
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
         .package(url: "https://github.com/SimplyDanny/SwiftLintPlugins", from: "0.64.0"),
         // The worker's one subprocess-launch primitive. Replaces a hand-rolled
         // fork()/execve()/waitpid() path that existed because Foundation's
@@ -275,6 +280,10 @@ let package = Package(
                 .product(name: "FluentPostgresDriver", package: "fluent-postgres-driver"),
                 .product(name: "Elementary", package: "elementary"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
+                .product(name: "MCP", package: "swift-sdk"),
+                // LiveMCPServer asks the kernel for a free loopback port before
+                // the app is built, because the MCP host allowlist names it.
+                .product(name: "NIOPosix", package: "swift-nio"),
             ],
             path: "Tests/APITests",
             swiftSettings: sourceSettings
