@@ -1,7 +1,7 @@
 // Tests/APITests/Courses/EnrollCSVHelperTests.swift
 //
-// Unit tests for parseUsernamesFromCSV — header detection, quote stripping,
-// encoding fallback, and edge cases.
+// Unit tests for parseUsernamesFromCSV (header detection, quote stripping,
+// encoding fallback, edge cases) and isAcceptableUsernameForEnrollment.
 
 import Fluent
 import Foundation
@@ -196,5 +196,21 @@ import Testing
             """
         let parsed = parseUsernamesFromCSV(Data(csv.utf8))
         #expect(parsed == ["mj39lee", "c7quan", "zsmskmak"])
+    }
+
+    // MARK: - Username shape check
+
+    @Test func acceptableUsernameIsAtMost64Characters() {
+        // Kills the hand mutants that move the length limit to 63 or to 65.
+        #expect(isAcceptableUsernameForEnrollment(String(repeating: "a", count: 64)))
+        #expect(!isAcceptableUsernameForEnrollment(String(repeating: "a", count: 65)))
+        #expect(!isAcceptableUsernameForEnrollment(""))
+    }
+
+    @Test(arguments: ["j2smith", "first.last", "a_b-c", "alice@uwaterloo.ca", "alice+lab1", "20878497"])
+    func acceptableUsernameAllowsQuestEmailAndPlusForms(_ name: String) {
+        // Kills the hand mutant that drops `@` and `+` from the allowed set:
+        // then an email-form account could not be pre-enrolled.
+        #expect(isAcceptableUsernameForEnrollment(name))
     }
 }
