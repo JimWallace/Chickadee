@@ -35,7 +35,10 @@ enum MCPHeader {
 
 /// Resolves which era a POST is speaking — the spec's own rule: "a request
 /// carrying modern per-request `_meta` is served statelessly according to this
-/// revision; an `initialize` request selects legacy semantics."
+/// revision; an `initialize` request selects legacy semantics." The method
+/// plays no part here: a legacy `initialize` carries no modern `_meta`, and an
+/// `initialize` that does is modern and is refused as a removed method
+/// (`MCPMethod.removedInModernRevision`).
 ///
 /// A request whose `MCP-Protocol-Version` header names the modern revision
 /// also counts as modern intent even if its `_meta` is absent, so a modern
@@ -50,7 +53,8 @@ func mcpEra(of meta: MCPRequestMeta, request: Request) -> MCPEra {
 }
 
 /// Validates a modern request at the transport, returning the error to reject
-/// it with, or nil when it is well-formed. Applies only to modern requests
+/// it with, or nil when it is well-formed and names a method the modern
+/// revision still has (`MCPMethod.removedInModernRevision`). Applies only to modern requests
 /// (not notifications: this revision defines no client-to-server notification
 /// over Streamable HTTP and leaves their header rules unspecified).
 func mcpModernTransportRejection(
@@ -61,6 +65,17 @@ func mcpModernTransportRejection(
         return .invalidParams(
             "\(MCPMetaKey.protocolVersion) is required in _meta on every request of protocol "
                 + "\(MCPProtocol.modernVersion).")
+    }
+
+    // A header that names a different version than the body is a mismatch,
+    // whatever the two values are. It is checked before support: a body
+    // naming an unknown version under a supported header is a split-brain an
+    // intermediary could route on, not an unsupported-version request.
+    let headerVersion = request.headers.first(name: MCPHeader.protocolVersion)
+    if let headerVersion, headerVersion != declared {
+        return .headerMismatch(
+            "\(MCPHeader.protocolVersion) header value \"\(headerVersion)\" does not match the "
+                + "request body value \"\(declared)\".")
     }
 
     // The version must be one this server implements; the error carries the
@@ -75,14 +90,9 @@ func mcpModernTransportRejection(
             "\(MCPMetaKey.clientCapabilities) is required on every request of protocol \(declared).")
     }
 
-    // Header/body agreement.
-    guard let headerVersion = request.headers.first(name: MCPHeader.protocolVersion) else {
+    // Header/body agreement. A present version header already matched above.
+    guard headerVersion != nil else {
         return .headerMismatch("the \(MCPHeader.protocolVersion) header is required.")
-    }
-    guard headerVersion == declared else {
-        return .headerMismatch(
-            "\(MCPHeader.protocolVersion) header value \"\(headerVersion)\" does not match the "
-                + "request body value \"\(declared)\".")
     }
     guard let headerMethod = request.headers.first(name: MCPHeader.method) else {
         return .headerMismatch("the \(MCPHeader.method) header is required.")
@@ -108,6 +118,12 @@ func mcpModernTransportRejection(
                 "\(MCPHeader.name) header value \"\(decoded)\" does not match the request body "
                     + "value \"\(expected)\".")
         }
+    }
+    // A method the modern revision removed does not exist for this request,
+    // though a legacy request still reaches it. `mcpResponseStatus` makes the
+    // -32601 a 404.
+    if MCPMethod(rawValue: rpc.method)?.removedInModernRevision == true {
+        return .methodNotFound(rpc.method)
     }
     return nil
 }
@@ -158,9 +174,9 @@ func mcpResponseStatus(for response: JSONRPCResponse, era: MCPEra) -> HTTPRespon
     case JSONRPCError.headerMismatchCode,
         JSONRPCError.missingRequiredClientCapabilityCode,
         JSONRPCError.unsupportedProtocolVersionCode,
-        -32_602:
+        JSONRPCError.invalidParamsCode:
         return .badRequest
-    case -32_601:
+    case JSONRPCError.methodNotFoundCode:
         // "If the server does not implement the requested RPC method, it MUST
         // respond with 404 Not Found and a JSON-RPC error with code -32601."
         return .notFound

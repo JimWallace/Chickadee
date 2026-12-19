@@ -56,6 +56,20 @@ enum MCPMethod: String, Sendable {
     case resourcesList = "resources/list"
     case resourcesRead = "resources/read"
 
+    /// A method that 2026-07-28 removed. It still exists for a legacy client,
+    /// but a request that declares the modern revision is answered as for an
+    /// unknown method: HTTP 404 and -32601 (`mcpModernTransportRejection`).
+    /// `server/discover` replaces `initialize`; the revision drops `ping`. The
+    /// official MCP conformance suite checks both:
+    /// `sep-2575-http-server-method-not-found-404-initialize` and
+    /// `sep-2575-http-server-method-not-found-404-ping`.
+    var removedInModernRevision: Bool {
+        switch self {
+        case .initialize, .ping: true
+        case .initialized, .serverDiscover, .toolsList, .toolsCall, .resourcesList, .resourcesRead: false
+        }
+    }
+
     /// A method whose modern result is a `CacheableResult`: the 2026-07-28
     /// schema makes `ttlMs` and `cacheScope` REQUIRED on `DiscoverResult`,
     /// `ListToolsResult`, `ListResourcesResult` and `ReadResourceResult`, and
