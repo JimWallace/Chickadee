@@ -151,6 +151,31 @@ import VaporTesting
         }
     }
 
+    /// Another student's graded work, stored items and achievement labels are
+    /// not this student's: the store reads each of them for one user only.
+    @Test func anotherStudentsWorkAndItemsAreNotTheirs() async throws {
+        try await withTestApp { app in
+            _ = try await wrLoginAsStudent(on: app)
+            let studentID = try await wrStudentUser(on: app).requireID()
+            let other = try await makeTestUser(on: app, username: "wu_other").requireID()
+            try await wrInsertSetup(id: "wu_g", on: app)
+            try await wrInsertAssignment(testSetupID: "wu_g", title: "Lab wu_g", isOpen: true, on: app)
+            try await wrInsertSubmission(id: "wu_o1", testSetupID: "wu_g", userID: other, attemptNumber: 1, on: app)
+            try await wrInsertResult(
+                submissionID: "wu_o1", outcomes: [wrMakeOutcome(name: "t.sh", status: .pass)], on: app)
+            try await APIWardrobeUnlock(
+                userID: other, item: .crossFadeRing, source: "achievement:assignment:wu_g:x", label: "Elsewhere"
+            ).save(on: app.db)
+
+            #expect(
+                try await WardrobeUnlockStore.progress(for: studentID, on: app.db)
+                    == WardrobeProgress(
+                        hasGradedSubmission: false, hasFirstTryFullMarks: false, fullMarksAssignments: 0))
+            #expect(try await WardrobeUnlockStore.unlocked(for: studentID, on: app.db).isEmpty)
+            #expect(try await WardrobeUnlockStore.grantLabels(for: studentID, on: app.db).isEmpty)
+        }
+    }
+
     @Test func theExportCarriesTheUnlocks() async throws {
         try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
