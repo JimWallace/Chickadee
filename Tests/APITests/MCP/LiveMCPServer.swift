@@ -16,6 +16,8 @@ import Foundation
 import JWT
 import NIOCore
 import NIOPosix
+import Synchronization
+import Testing
 import Vapor
 
 @testable import APIServer
@@ -60,21 +62,55 @@ func withLiveMCPServer(
         let token = try await authority.mint(
             subject: "interop-agent", scopes: [.read, .write],
             issuer: liveIssuer, audience: liveResource, ttlSeconds: 3600)
+        let inFlight = InFlightRequests()
+        app.middleware.use(inFlight)
         if injectingToken {
             app.middleware.use(BearerInjectionMiddleware(token: token))
         }
         let endpoint = try #require(URL(string: "http://\(host)/mcp"))
 
         // The sync `shutdown()` is `noasync`, and `defer` cannot await, so
-        // the server is shut down on both exits.
+        // the server is stopped on both exits.
         try await app.server.start(address: .hostname("127.0.0.1", port: port))
         do {
             try await body(LiveMCPServer(endpoint: endpoint, token: token))
         } catch {
-            await app.server.shutdown()
+            await stop(app, draining: inFlight)
             throw error
         }
-        await app.server.shutdown()
+        await stop(app, draining: inFlight)
+    }
+}
+
+/// Shuts the server down, then waits for every request still in a handler to
+/// finish before `withApp` tears the app down.
+///
+/// An outside client can give up on a request that the server is still
+/// handling: under CI load the conformance CLI's own timeout can fire first.
+/// The handler keeps running after the server stops listening, and if the app
+/// is torn down under it, its next database call traps in Fluent and kills
+/// the whole test process (#2423 was the same crash in another live-server
+/// test). Sixty seconds stays inside both suites' time limits.
+private func stop(_ app: Application, draining inFlight: InFlightRequests) async {
+    await app.server.shutdown()
+    let deadline = ContinuousClock.now + .seconds(60)
+    while !inFlight.isIdle, ContinuousClock.now < deadline {
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+}
+
+/// Counts the requests that are inside a handler. Registered on every live
+/// MCP app so `stop(_:draining:)` can wait for them.
+private final class InFlightRequests: AsyncMiddleware, Sendable {
+    private let current = Mutex(0)
+
+    /// True when no request is inside a handler.
+    var isIdle: Bool { current.withLock { $0 == 0 } }
+
+    func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
+        current.withLock { $0 += 1 }
+        defer { current.withLock { $0 -= 1 } }
+        return try await next.respond(to: request)
     }
 }
 

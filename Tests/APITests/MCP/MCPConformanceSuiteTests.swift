@@ -14,8 +14,11 @@
 // Tools/mcp-conformance/README.md says which is which and how to update a
 // baseline.
 //
-// The api-tests lane installs the package with `npm ci` before it runs this
-// target. Where the package is not installed, the trait skips the suite.
+// The api-tests lane and the nightly coverage run install the package with
+// `npm ci` before they run this target. Where the package is not installed,
+// the trait skips the suite. The trait is local rather than in
+// HostConditionTraits.swift because it checks a package of this repository,
+// not a tool on the host, and only this suite uses it.
 
 import ChickadeeTestSupport
 import Foundation
