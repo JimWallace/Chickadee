@@ -244,6 +244,60 @@ import VaporTesting
         }
     }
 
+    /// A result post lands only on a match that waits for the arena. A body
+    /// that is not a collection is 422, an unknown ID is 404, and an entrant's
+    /// own submission (not a match) is 404. Each refusal leaves the match
+    /// waiting, so the arena still offers it.
+    @Test func aResultPostLandsOnlyOnAWaitingMatch() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let setup = try await fixture(app, prefix: "refuse", students: 2)
+            try await startTournament(setup: setup, schedule: .bracket, startedBy: nil, on: app.db)
+            let base = "/testsetups/refuse_setup/arena"
+            let assignment = try #require(
+                try await APIAssignment.query(on: app.db).filter(\.$testSetupID == "refuse_setup").first())
+            let (csrf, sessionCookie) = try await csrfFields(
+                for: "/instructor/\(assignment.publicID)/submissions", cookie: cookie, on: app)
+
+            var match: ArenaMatchResponse?
+            try await app.asyncTest(
+                .GET, base + "/next",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: sessionCookie) },
+                afterResponse: { res in match = try? res.content.decode(ArenaMatchResponse.self) })
+            let next = try #require(match)
+
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let valid = try #require(
+                String(data: encoder.encode(collection(setupID: "refuse_setup", passed: true)), encoding: .utf8))
+            let cases: [(matchID: String, collection: String, expected: HTTPStatus)] = [
+                (next.matchSubmissionID, "{\"not\": \"a collection\"}", .unprocessableEntity),
+                ("refuse_no_such_match", valid, .notFound),
+                ("refuse_s2", valid, .notFound),
+            ]
+            for item in cases {
+                try await app.asyncTest(
+                    .POST, base + "/matches/\(item.matchID)/result",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: sessionCookie)
+                        req.headers.add(name: "x-csrf-token", value: csrf)
+                        try req.content.encode(ArenaResultBody(collection: item.collection), as: .json)
+                    },
+                    afterResponse: { res in #expect(res.status == item.expected, "\(item.matchID)") })
+            }
+
+            var after: ArenaMatchResponse?
+            try await app.asyncTest(
+                .GET, base + "/next",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: sessionCookie) },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    after = try? res.content.decode(ArenaMatchResponse.self)
+                })
+            #expect(after?.matchSubmissionID == next.matchSubmissionID)
+        }
+    }
+
     /// The present page shows the arena control only on a browser-graded
     /// tournament, and loads the grading stack with it.
     @Test func thePresentPageCarriesTheArenaOnlyWhenBrowserGraded() async throws {

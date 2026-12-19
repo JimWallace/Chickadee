@@ -82,6 +82,33 @@ import VaporTesting
         }
     }
 
+    /// An attachment ID that the item does not hold is 404 for an enrolled
+    /// student, on both the download and the view route. An attachment of
+    /// another item is not served through this item.
+    @Test func anAttachmentTheItemDoesNotHoldIsNotFound() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "AT_MISS", mode: .auto)
+            let courseID = try course.requireID()
+            let (item, _) = try await makeItemWithAttachment(courseID: courseID)
+            let (_, otherAttachmentID) = try await makeItemWithAttachment(
+                courseID: courseID, bytes: Data("OTHER-ITEM".utf8))
+            let itemID = try item.requireID()
+            let cookie = try await loginUser(username: "at_miss_student", password: "pw", role: "student", on: app)
+
+            for attachmentID in [UUID(), otherAttachmentID] {
+                for suffix in ["", "/view"] {
+                    try await app.asyncTest(
+                        .GET, "/content-files/\(itemID)/\(attachmentID)\(suffix)",
+                        beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                        afterResponse: { res in
+                            #expect(res.status == .notFound, "\(attachmentID)\(suffix)")
+                            #expect(!res.body.string.contains("OTHER-ITEM"))
+                        })
+                }
+            }
+        }
+    }
+
     @Test func outsiderIsDeniedAttachment() async throws {
         try await withApp(app) { _ in
             // The item's course is CLOSED so a stranger isn't auto-enrolled.

@@ -352,6 +352,38 @@ import VaporTesting
         }
     }
 
+    /// An upload-only language (C++ here) has no notebook to scaffold. With
+    /// no notebook on file, `create-solution` is 422 with the sentence that
+    /// says why, and it writes no draft solution notebook.
+    @Test func createSolutionRefusesAnUploadOnlyAssignmentWithNoNotebook() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsCourseInstructor(
+                username: "testinstructor_editor", courseCode: "EDIT101", on: app)
+            let setup = try await insertSetup(id: "ed_csol_cpp")
+            setup.manifest = """
+                {"schemaVersion":1,"gradingMode":"worker","submissionMode":"uploadOnly","language":"cpp",\
+                "requiredFiles":[],"testSuites":[],"timeLimitSeconds":10,"makefile":null}
+                """
+            try await setup.save(on: app.db)
+            let a = try await insertAssignment(testSetupID: "ed_csol_cpp", title: "C++ Lab")
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(a.publicID)/create-solution",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(["_csrf": csrf], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .unprocessableEntity)
+                    #expect(res.body.string.contains("no in-browser notebook editor"))
+                })
+            let draftPath = draftSolutionNotebookPath(
+                testSetupsDirectory: app.testSetupsDirectory, setupID: "ed_csol_cpp")
+            #expect(!FileManager.default.fileExists(atPath: draftPath))
+        }
+    }
+
     /// `create-solution` writes exactly one thing — the draft notebook — and
     /// then redirects to `/testsetups/:id/notebook?file=solution`.  For a while
     /// that redirect 404'd: `solutionNotebookData` resolved a solution from the
