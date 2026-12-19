@@ -49,6 +49,10 @@ import VaporTesting
             enrollments: [Enrollment(role: .ta, archived: true)],
             includingArchived: true, expected: true),
         Case(
+            label: "Instructor in a live course, archived excluded",
+            enrollments: [Enrollment(role: .instructor, archived: false)],
+            includingArchived: false, expected: true),
+        Case(
             label: "Instructor in an archived course only, archived excluded",
             enrollments: [Enrollment(role: .instructor, archived: true)],
             includingArchived: false, expected: false),
