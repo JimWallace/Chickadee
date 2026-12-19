@@ -532,6 +532,45 @@ import VaporTesting
         }
     }
 
+    /// The ingest effects (`ResultIngestEffects.apply`) give the worker's
+    /// match reports to `recordActivityMatch`, and only for a build that
+    /// passed. A failed build leaves the claimed row open and writes no
+    /// standings row. The next result, with a build that passed, completes
+    /// the row from the same report.
+    @Test func theIngestEffectsLandTheMatchReportsOnlyForABuildThatPassed() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "ingest", manifest: try robinManifest())
+            _ = try await arInsertSubmission(
+                id: "ingest_b1", testSetupID: fx.setupID, userID: try fx.b.requireID(), on: app)
+            let vsB = try #require(try await claim(app, fx: fx, user: fx.a, submissionID: "ingest_a1").first)
+            let submission = try #require(try await APISubmission.find("ingest_a1", on: app.db))
+            let matches = [report(vsB, submissionID: "ingest_a1", won: true, score: 1)]
+            let effects = ResultIngestEffects(application: app, db: app.db, logger: app.logger)
+
+            func collection(_ build: BuildStatus) -> TestOutcomeCollection {
+                let outcomes = build == .passed ? [outcome("match", metric: 1)] : []
+                return TestOutcomeCollection(
+                    submissionID: "ingest_a1", testSetupID: fx.setupID, attemptNumber: 1, buildStatus: build,
+                    compilerOutput: nil, outcomes: outcomes, totalTests: outcomes.count,
+                    passCount: outcomes.count, failCount: 0, errorCount: 0, timeoutCount: 0,
+                    executionTimeMs: 10, runnerVersion: "test", timestamp: Date())
+            }
+
+            await effects.apply(submission: submission, collection: collection(.failed), matches: matches)
+            let open = try #require(
+                try await APIMatchResult.query(on: app.db).filter(\.$submissionID == "ingest_a1").first())
+            #expect(open.completedAt == nil)
+            #expect(try await standing(app, fx: fx, user: fx.a) == nil)
+
+            await effects.apply(submission: submission, collection: collection(.passed), matches: matches)
+            let done = try #require(
+                try await APIMatchResult.query(on: app.db).filter(\.$submissionID == "ingest_a1").first())
+            #expect(done.completedAt != nil)
+            #expect(done.won == true)
+            #expect(try await standing(app, fx: fx, user: fx.a)?.wins == 1)
+        }
+    }
+
     /// A re-claim through the batch path (`openMatches`) reopens the
     /// submission's own row in place, with the new seed. Another
     /// submission's row against the same opponent stays as it was.

@@ -214,6 +214,34 @@ import VaporTesting
             #expect(rows.first?.metric == 50)
         }
     }
+
+    /// A leaderboard write that fails at ingest (`ResultIngestEffects.apply`)
+    /// schedules a repair of the assignment's board, and a write that lands
+    /// schedules none. The failing database forwards every Fluent query but
+    /// is not a SQL database, so only the raw best-so-far write fails.
+    @Test func aFailedWriteAtIngestSchedulesARepairOfThatBoard() async throws {
+        try await withTestApp { app in
+            // A long delay keeps the repair waiting while the test reads it.
+            app.storage[LeaderboardRepairQueueKey.self] = LeaderboardRepairQueue(delays: [.seconds(3600)])
+            let lost = try await fixture(app, prefix: "lost", studentCount: 1)
+            let landed = try await fixture(app, prefix: "landed", studentCount: 1)
+
+            for (fx, db) in [(lost, ForwardingTestDatabase(base: app.db) as any Database), (landed, app.db)] {
+                let student = try #require(fx.students.first)
+                let submission = try await arInsertSubmission(
+                    id: "\(fx.setupID)_sub", testSetupID: fx.setupID, userID: student, on: app)
+                await ResultIngestEffects(application: app, db: db, logger: app.logger).apply(
+                    submission: submission,
+                    collection: wrMakeCollection(submissionID: try submission.requireID(), outcomes: [metricOutcome(7)])
+                )
+            }
+
+            #expect(try await leaderboardEntries(testSetupID: lost.setupID, on: app.db).isEmpty)
+            #expect(await app.leaderboardRepairQueue.isWaiting(lost.setupID))
+            #expect(try await leaderboardEntries(testSetupID: landed.setupID, on: app.db).map(\.metric) == [7])
+            #expect(await app.leaderboardRepairQueue.isWaiting(landed.setupID) == false)
+        }
+    }
 }
 
 // MARK: - The repair queue
