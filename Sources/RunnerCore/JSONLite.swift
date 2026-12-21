@@ -142,7 +142,22 @@ private struct JSONParser {
         }
     }
 
+    /// The scalar of a `\u` escape whose `\u` is already consumed. A character
+    /// outside the Basic Multilingual Plane is written as a UTF-16 surrogate
+    /// pair, `\ud83c\udf89` for 🎉, which is what Python's `json.dumps` emits
+    /// for one by default; the pair is read as one scalar. A lone surrogate is
+    /// not a scalar, so it still fails the parse.
     private mutating func parseUnicodeEscape() -> Unicode.Scalar? {
+        guard let unit = parseHexQuad() else { return nil }
+        guard (0xD800...0xDBFF).contains(unit) else { return Unicode.Scalar(unit) }
+        guard pos + 2 <= chars.count, chars[pos] == "\\", chars[pos + 1] == "u" else { return nil }
+        pos += 2
+        guard let low = parseHexQuad(), (0xDC00...0xDFFF).contains(low) else { return nil }
+        return Unicode.Scalar(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))
+    }
+
+    /// Four hex digits, as one UTF-16 code unit.
+    private mutating func parseHexQuad() -> UInt32? {
         guard pos + 4 <= chars.count else { return nil }
         var value: UInt32 = 0
         for _ in 0..<4 {
@@ -150,7 +165,7 @@ private struct JSONParser {
             value = value * 16 + digit
             pos += 1
         }
-        return Unicode.Scalar(value)
+        return value
     }
 
     /// ASCII hex digit value (0–15), or nil.  JSON `\uXXXX` escapes are ASCII
