@@ -13,6 +13,7 @@ import Foundation
 import SQLKit
 import Testing
 import Vapor
+import VaporTesting
 
 @testable import APIServer
 
@@ -207,6 +208,63 @@ import Vapor
                 .all()
             #expect(audits.count == 1)
             #expect(audits.first?.targetID == assignment.id?.uuidString)
+        }
+    }
+
+    /// The web Type select goes through the same check as MCP: a change the
+    /// manifest allows is saved with a notice, and a change that breaks a
+    /// rule redirects with the rule's sentence and writes nothing.
+    @Test func theWebTypeSelectSavesOrRefusesWithTheRule() async throws {
+        try await withTestApp { app in
+            let cookie = try await wrLoginAsInstructor(on: app)
+            let instructor = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first())
+            try await wrEnrollUser(instructor, on: app)
+            try await wrInsertSetup(id: "setup_rule_web_ok", manifest: Self.workerManifest, on: app)
+            try await wrInsertSetup(id: "setup_rule_web_no", manifest: Self.browserManifest, on: app)
+            let workerLab = try await wrInsertAssignment(
+                testSetupID: "setup_rule_web_ok", title: "Worker Lab", isOpen: false, on: app)
+            let browserLab = try await wrInsertAssignment(
+                testSetupID: "setup_rule_web_no", title: "Browser Lab", isOpen: false, on: app)
+            for lab in [workerLab, browserLab] {
+                lab.assignmentType = .lab
+                try await lab.save(on: app.db)
+            }
+
+            func post(_ assignment: APIAssignment, type: String) async throws -> String? {
+                let (csrf, staffCookie) = try await csrfFields(
+                    for: "/instructor/\(assignment.publicID)/edit", cookie: cookie, on: app)
+                var location: String?
+                try await app.asyncTest(
+                    .POST, "/instructor/\(assignment.publicID)/assignment-type",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: staffCookie)
+                        try req.content.encode(["_csrf": csrf, "assignmentType": type], as: .urlEncodedForm)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == .seeOther)
+                        location = res.headers.first(name: .location)
+                    })
+                return location
+            }
+
+            let saved = try #require(try await post(workerLab, type: "assignment"))
+            #expect(saved.contains("notice=Assignment+type+saved"))
+            let storedOK = try #require(try await APIAssignment.find(workerLab.id, on: app.db))
+            #expect(storedOK.assignmentType == .assignment)
+
+            let refused = try #require(try await post(browserLab, type: "assignment"))
+            #expect(refused.contains("error="))
+            #expect(!refused.contains("notice="))
+            let decoded = refused.removingPercentEncoding?.replacingOccurrences(of: "+", with: " ") ?? ""
+            #expect(decoded.contains("An Assignment is graded by the native worker"))
+            let storedNo = try #require(try await APIAssignment.find(browserLab.id, on: app.db))
+            #expect(storedNo.assignmentType == .lab, "a refused change writes nothing")
+
+            let audits = try await APIAuditLogEntry.query(on: app.db)
+                .filter(\.$action == AuditAction.assignmentTypeChanged.rawValue)
+                .all()
+            #expect(audits.map(\.targetID) == [workerLab.id?.uuidString])
         }
     }
 
