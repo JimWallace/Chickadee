@@ -906,6 +906,37 @@ import Vapor
         }
     }
 
+    /// A family that the authored list leaves out is still saved: its guard
+    /// and cases go after every authored item, so no generated test is lost.
+    @Test func apply_familyMissingFromAuthoredItemsIsAppendedAtTheEnd() async throws {
+        try await withPatternFamilyFixture { fixture in
+            try await updateScriptInZip(
+                zipPath: fixture.setup.zipPath,
+                filename: "publictest_a.py", content: "passed('a')\n"
+            )
+            let a = AuthoredRawScript(
+                script: "publictest_a.py", tier: .pub, points: 1,
+                displayName: nil, dependsOn: []
+            )
+            _ = try await applyPatternFamilies(
+                to: fixture.setup,
+                nextFamilies: [pfBMIFamily()],
+                authoredItems: [.script(a)],
+                on: fixture.app.db
+            )
+            let props = try pfDecodeManifest(fixture.setup.manifest)
+            #expect(
+                props.testSuites.map(\.script) == [
+                    "publictest_a.py",
+                    "publictest_bmi_category_exists.py",
+                    "publictest_bmi_category_01.py",
+                    "publictest_bmi_category_02.py",
+                    "publictest_bmi_category_03.py",
+                ])
+            #expect(props.testSuites.dropFirst().allSatisfy { $0.generatedBy == "bmi_category" })
+        }
+    }
+
     /// Regression guard for the v0.4.95 "family results render at the end
     /// instead of in-line" bug.  Before the fix, `topologicallySorted` was
     /// a FIFO Kahn that let trailing no-dep scripts "cut in line" ahead of

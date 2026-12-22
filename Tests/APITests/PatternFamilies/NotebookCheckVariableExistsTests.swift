@@ -81,6 +81,22 @@ import Vapor
         #expect(source.contains(#""DataFrame""#))
     }
 
+    /// `Series` and `ndarray` walk the MRO for their own name and import
+    /// nothing, so the generated test does not pull pandas or numpy into the
+    /// kernel.
+    @Test(arguments: ["Series", "ndarray"])
+    func render_withSeriesOrNdarray_walksMROForThatName(typeName: String) {
+        let check = NotebookCheck(
+            id: "var_v", kind: .variableExists, variable: "v", expectedType: typeName)
+        let source = renderNotebookCheck(check, language: .python).script.source
+
+        #expect(
+            source.contains(
+                #"any(getattr(b, "__name__", "") == "\#(typeName)" for b in type(actual).__mro__)"#))
+        #expect(!source.contains("import pandas"))
+        #expect(!source.contains("import numpy"))
+    }
+
     @Test func render_withUnknownType_fallsBackToMROWalk() {
         // Validator allows any non-empty type name; the renderer's MRO
         // fallback handles unknown names (student-defined classes, new
