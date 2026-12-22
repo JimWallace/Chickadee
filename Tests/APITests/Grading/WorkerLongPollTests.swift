@@ -188,26 +188,47 @@ import VaporTesting
         await signal.close()
     }
 
-    /// The watcher takes its first count when the wait begins, so a row that
-    /// becomes pending before the first interval ends still wakes the wait.
-    /// Mutation batch 37: without that first count, the first interval's
-    /// count became the baseline, and the row woke no poll.
-    @Test func aRiseBeforeTheFirstIntervalEndsWakesAWait() async throws {
-        let source = CountSource()
-        await source.set(2)
+    /// Holds each pending count until the test opens it.
+    private actor CountGate {
+        private var isOpen = false
+        private var held: [CheckedContinuation<Void, Never>] = []
+        func pass() async {
+            guard !isOpen else { return }
+            await withCheckedContinuation { held.append($0) }
+        }
+        func open() {
+            isOpen = true
+            for continuation in held { continuation.resume() }
+            held.removeAll()
+        }
+    }
+
+    /// The watcher takes its first count when the first poll begins to wait,
+    /// not one interval later, and one watcher serves every held poll. The
+    /// count here waits at a gate, so the number of counts begun is the
+    /// number of watchers that have counted. Mutation batch 37: without the
+    /// first count, a row that became pending during the first interval was
+    /// read as the baseline and woke no poll; without the `watcher == nil`
+    /// test, each held poll started its own watcher, each of which read the
+    /// database every interval, and `close()` waited for the last one only.
+    @Test func oneWatcherTakesItsFirstCountWhenTheFirstWaitBegins() async throws {
         let reads = ReadLog()
-        let signal = PendingWorkSignal(watchInterval: .milliseconds(300)) {
+        let gate = CountGate()
+        let signal = PendingWorkSignal(watchInterval: .seconds(60)) {
             await reads.start()
-            return await source.count
+            await gate.pass()
+            return 2
         }
         let generation = await signal.currentGeneration
-        let waiter = Task { await signal.wait(after: generation, until: ContinuousClock.now + .seconds(10)) }
-        try await waitUntilHeld(signal)
-        try await waitUntil("the watcher never took its first count") { await reads.started >= 1 }
-        await source.set(3)
-        await waiter.value
-        #expect(await signal.currentGeneration != generation)
+        let first = Task { await signal.wait(after: generation, until: Self.farDeadline()) }
+        let second = Task { await signal.wait(after: generation, until: Self.farDeadline()) }
+        try await waitUntilHeld(signal, count: 2)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await reads.started == 1)
+        await gate.open()
         await signal.close()
+        await first.value
+        await second.value
     }
 
     /// The watcher counts only while a poll is held, and the next held poll

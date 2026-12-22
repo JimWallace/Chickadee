@@ -135,6 +135,13 @@ import VaporTesting
             #expect(!courseKeysCollide(code: "CS152", term: nil, with: termed))
             #expect(!courseKeysCollide(code: "CS152", term: winter27, with: termed))
             #expect(courseKeysCollide(code: "cs152", term: fall26, with: termed))
+            // The same rule from the other side: a termed course beside an
+            // existing course with no term. Mutation batch 37: without the
+            // `other.term != nil` test, the bare code of the course with no
+            // term was read as its key, and the pair was refused.
+            let bare = APICourse(code: "CS152", name: "Course", term: nil)
+            #expect(!courseKeysCollide(code: "CS152", term: fall26, with: bare))
+            #expect(!courseKeysCollide(code: "cs152", term: winter27, with: bare))
         }
     }
 
@@ -176,6 +183,17 @@ import VaporTesting
             try await course("CS243", fall26)
             let found = try await findActiveCourse(byKey: "CS243-F26", viewer: nil, on: app.db)
             #expect(found?.id == legacy.id)
+        }
+    }
+
+    /// A bare code matches however the user types it. Mutation batch 37:
+    /// with the code compared byte for byte, "cs248" found no course, and a
+    /// hand-typed vanity link answered 404.
+    @Test func aBareCodeIgnoresCase() async throws {
+        try await withApp(app) { app in
+            let only = try await course("CS248", fall26)
+            #expect(try await findActiveCourse(byKey: "cs248", viewer: nil, on: app.db)?.id == only.id)
+            #expect(try await findActiveCourse(byKey: "Cs248", viewer: nil, on: app.db)?.id == only.id)
         }
     }
 
