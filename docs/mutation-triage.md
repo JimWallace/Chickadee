@@ -190,6 +190,23 @@ and the macOS kqueue path for as long as the source lives. It is pinned where
 it is observable: `terminateSource(draining:)` hands the source back before it
 is resumed, and the test reads the disposition there.
 
+**Muter does not mutate SQL text.** A query in a string literal holds the
+logic of many services (`StudentSubmissionAggregates`,
+`BestGradePercentByStudentAndSetup`, `GradePercentSQL`), and Muter makes few
+or no mutants in such a file: 1 in `StudentSubmissionAggregates` and 0 in
+`GradePercentSQL` (2026-12-14). A high score there says nothing. Apply hand
+mutants one at a time: remove one `WHERE` filter, change a comparison or a
+constant, swap `MAX` and `MIN`, swap two `CASE` branches. Confirm that each
+one survives the old tests before you write the test that kills it. In those
+two batches, 18 of 26 hand mutants survived the old tests.
+
+**Run one mutation run at a time against the local test Postgres.** On
+2026-12-14 two runs (Muter and hand mutants) shared `chickadee-postgres`. Its
+backends ran out of memory three times and it reached its 100-connection
+limit. A test that fails on a database error counts as a killed mutant, so
+one run reported 17 of 17 killed; a quiet re-run gave 16 real kills and one
+phantom. Read each kill's log for an assertion failure before you trust it.
+
 ## What a finished survivor looks like
 
 Either a test that has been seen to fail under its mutation, or a sentence
