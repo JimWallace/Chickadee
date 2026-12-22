@@ -1,0 +1,48 @@
+# Expected conformance failures at 2025-11-25 (the handshake era).
+#
+# MCPConformanceSuiteTests passes this file to the conformance CLI. A failure
+# not listed here fails the test, and so does a listed entry that now passes.
+# See README.md before you change it.
+#
+# Every entry below needs something Chickadee does not have, by design. None of
+# them is a protocol defect. The scenarios that test the protocol itself
+# (server-initialize, ping, tools-list, resources-list,
+# dns-rebinding-protection) pass and are not listed.
+
+server:
+  # The suite's "everything server" fixture: each scenario calls a tool named
+  # test_* that only that fixture has.
+  - tools-call-simple-text
+  - tools-call-image
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-mixed-content
+  - tools-call-error
+  - tools-call-with-progress
+  - tools-call-sampling
+  - tools-call-elicitation
+  - elicitation-sep1034-defaults
+  - elicitation-sep1330-enums
+
+  # Fixture resources (test://static-text and the others). Chickadee serves
+  # resources only for its own content.
+  - resources-read-text
+  - resources-read-binary
+  - resources-templates-read
+
+  # Features Chickadee does not offer: prompts, completions, logging and
+  # resource subscriptions (docs/archive/mcp-2026-07-28-revision.md).
+  - prompts-list
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-embedded-resource
+  - prompts-get-with-image
+  - completion-complete
+  - logging-set-level
+  - tools-call-with-logging
+  - resources-subscribe
+  - resources-unsubscribe
+
+  # A warning, not a failure: the transport is stateless and issues no
+  # Mcp-Session-Id, so the session half of the scenario has nothing to test.
+  - server-sse-multiple-streams:server-sse-multiple-streams-session
