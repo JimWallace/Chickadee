@@ -12,7 +12,7 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.3",
     "@emscripten-forge/mambajs-core": "^0.25.1",
-    "@emscripten-forge/untarjs": "^5.3.3",
+    "@emscripten-forge/untarjs": "^6.0.0",
     "jupyter-iframe-commands-host": "^0.3.0"
   },
   "devDependencies": {
