@@ -25,9 +25,6 @@ import VaporTesting
         app = try await makeTestApp(prefix: "chickadee-claim-paging")
     }
 
-    /// `count` pending fresh student submissions on one setup. Every row from
-    /// `tiedFrom` on shares one submission time, so the page boundary falls
-    /// inside a run of equal times.
     private let setupID = "setup_paging"
 
     private func seedSetup(on app: Application) async throws {
