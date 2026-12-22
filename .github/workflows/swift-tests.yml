@@ -523,6 +523,13 @@ jobs:
           build-cache: require
           tools: zip unzip
 
+      # MCPConformanceSuiteTests runs the official MCP conformance suite
+      # against the live /mcp endpoint. Its trait skips the suite where the
+      # package is not installed, and the lane fails on any skip, so the
+      # install is what keeps it running (docs/mcp-swift-sdk.md).
+      - name: Install the MCP conformance suite
+        run: npm ci --prefix Tools/mcp-conformance --no-audit --no-fund
+
       - name: Run APITests
         # Swift Testing schedules many class-suite instances in parallel
         # regardless of the swift test --parallel flag, and during the
