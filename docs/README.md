@@ -104,6 +104,7 @@ not exist.
 ## MCP and AI
 
 - [admin-mcp.md](admin-mcp.md) — the read-only admin diagnostics MCP surface
+- [mcp-swift-sdk.md](mcp-swift-sdk.md) — why the server does not use the official Swift MCP SDK, how the SDK and the conformance suite test it instead, and when to decide again
 - [ai-assisted-feedback.md](ai-assisted-feedback.md) — an instructor's own AI agent drafts feedback on written reasoning through MCP, behind two opt-in gates and staff review
 - [assignment-review.md](assignment-review.md) — the `chickadee-review` Claude Code plugin: rule-based checks plus read-only reviewer agents for one assignment, and its pilot log (#2747)
 - [mcp-client-allowlist-brief.md](mcp-client-allowlist-brief.md) — the implementation brief for the MCP client allowlist
