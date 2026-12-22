@@ -59,32 +59,34 @@ import VaporTesting
         )
     }
 
-    private var evaluator: ClaimEvaluator {
+    private func evaluator(logger: Logger) -> ClaimEvaluator {
         ClaimEvaluator(
             assignmentRequirements: app.assignmentRequirements,
             compatibilityMatcher: CompatibilityMatcher(),
             db: app.db,
             application: app,
-            logger: app.logger
+            logger: logger
         )
     }
 
-    /// Runs the walk for `runner`; every claim it attempts succeeds.
+    /// Runs the walk for `runner`; every claim it attempts succeeds. `log`
+    /// holds what the walk logged.
     private func walk(
         _ candidates: [(APISubmission, APITestSetup, TestProperties)], runner: String
-    ) async throws -> (claimed: String?, attempted: [String]) {
+    ) async throws -> (claimed: String?, attempted: [String], log: CapturedLog) {
         var attempted: [String] = []
+        let log = CapturedLog()
         let claimed = try await evaluateAndClaimCandidate(
             candidates: candidates,
             body: payload(workerID: runner),
             runnerProfile: nil,
-            evaluator: evaluator,
+            evaluator: evaluator(logger: log.logger),
             claim: { id in
                 attempted.append(id)
                 return candidates.first { $0.0.id == id }?.0
             }
         )
-        return (claimed?.submission.id, attempted)
+        return (claimed?.submission.id, attempted, log)
     }
 
     @Test func anotherRunnerSkipsATargetedJobAndClaimsTheNext() async throws {
@@ -104,6 +106,7 @@ import VaporTesting
             let candidates = [try candidate(id: "sub_for_starling", target: "Starling")]
             let result = try await walk(candidates, runner: "Starling")
             #expect(result.claimed == "sub_for_starling")
+            #expect(result.log.matching(message: "targeted_job_fallback").isEmpty, "the target is not a fallback")
         }
     }
 
@@ -116,6 +119,12 @@ import VaporTesting
             ]
             let result = try await walk(candidates, runner: "Sparrow")
             #expect(result.claimed == "sub_waited")
+            // The fallback is logged, so an operator can see that a targeted
+            // job went to another runner.
+            let fallback = try #require(result.log.single(message: "targeted_job_fallback"))
+            #expect(fallback.metadata["submission_id"] == "sub_waited")
+            #expect(fallback.metadata["target_runner_id"] == "Starling")
+            #expect(fallback.metadata["runner_id"] == "Sparrow")
         }
     }
 

@@ -71,13 +71,29 @@ import VaporTesting
     }
 
     private var evaluator: ClaimEvaluator {
+        evaluator(db: app.db, logger: app.logger)
+    }
+
+    private func evaluator(db: any Database, logger: Logger) -> ClaimEvaluator {
         ClaimEvaluator(
             assignmentRequirements: app.assignmentRequirements,
             compatibilityMatcher: CompatibilityMatcher(),
-            db: app.db,
+            db: db,
             application: app,
-            logger: app.logger
+            logger: logger
         )
+    }
+
+    /// The statements that one walk over `candidates` sends, where every
+    /// claim loses. PostgresKit logs each statement on the logger of the
+    /// database it runs on (`StatementCounter.swift`).
+    private func statements(walking candidates: [ClaimCandidate]) async throws -> [String] {
+        let log = CapturedLog()
+        let db = try #require(app.databases.database(logger: log.logger, on: app.eventLoopGroup.any()))
+        _ = try await evaluateAndClaimCandidate(
+            candidates: candidates, body: payload(workerID: "w1"), runnerProfile: nil,
+            evaluator: evaluator(db: db, logger: app.logger), claim: { _ in nil })
+        return log.matching(message: StatementCountingLogHandler.statementMessage).compactMap { $0.metadata["sql"] }
     }
 
     /// A candidate another runner claims between our scan and our claim must
@@ -157,6 +173,65 @@ import VaporTesting
             let job = try #require(claimed)
             #expect(job.submission.id == "sub_walk_second")
             #expect(job.setup.id == "setup_walk_second")
+        }
+    }
+
+    /// The requirement row of one setup is loaded once per walk. A runner
+    /// that loses claim races, or cannot grade the head of the queue, walks
+    /// many candidates of one assignment, and a load per candidate cost two
+    /// statements each. A candidate on another setup still loads its own row,
+    /// so the cache never hands one assignment's requirements to another.
+    @Test func eachSetupsRequirementsAreLoadedOncePerWalk() async throws {
+        try await withApp(app) { _ in
+            let one = try await statements(walking: [try candidate(id: "sub_cache_a1", setupID: "setup_cache_a")])
+            #expect(!one.isEmpty)
+
+            let sameSetup = try await statements(walking: [
+                try candidate(id: "sub_cache_a1", setupID: "setup_cache_a"),
+                try candidate(id: "sub_cache_a2", setupID: "setup_cache_a"),
+            ])
+            #expect(sameSetup.count == one.count, "the second candidate of a setup sends no statement")
+
+            let twoSetups = try await statements(walking: [
+                try candidate(id: "sub_cache_a1", setupID: "setup_cache_a"),
+                try candidate(id: "sub_cache_b1", setupID: "setup_cache_b"),
+            ])
+            #expect(twoSetups.count == 2 * one.count, "a candidate on another setup loads its own requirements")
+        }
+    }
+
+    /// A walk that claims nothing reports one blocked job, the first one it
+    /// saw, so the "no compatible runner" warning names the head of the
+    /// queue and the counter goes up by one per poll, not per candidate.
+    /// Each candidate still logs its own requirements line.
+    @Test func aWalkThatClaimsNothingReportsTheFirstBlockedCandidateOnce() async throws {
+        try await withApp(app) { app in
+            var candidates: [ClaimCandidate] = []
+            for id in ["sub_blocked_first", "sub_blocked_second"] {
+                var (submission, setup, manifest) = try candidate(id: id, setupID: "setup_\(id)")
+                manifest.minimumRunnerVersion = "99.0.0"
+                candidates.append((submission, setup, manifest))
+            }
+            let log = CapturedLog()
+            let counters = app.diagnostics.compatibilityCounters
+            let before = await counters.snapshot().jobsBlockedNoCompatibleRunner
+
+            var attempted: [String] = []
+            let claimed = try await evaluateAndClaimCandidate(
+                candidates: candidates, body: payload(workerID: "w1"), runnerProfile: nil,
+                evaluator: evaluator(db: app.db, logger: log.logger),
+                claim: { id in
+                    attempted.append(id)
+                    return nil
+                })
+
+            #expect(claimed == nil)
+            #expect(attempted.isEmpty)
+            #expect(await counters.snapshot().jobsBlockedNoCompatibleRunner == before + 1)
+            let blocked = log.matching(event: ObservabilityEvent.noCompatibleRunnerAvailable.rawValue)
+            #expect(blocked.map { $0.metadata["submission_id"] } == ["sub_blocked_first"])
+            let loaded = log.matching(event: ObservabilityEvent.assignmentRequirementsLoaded.rawValue)
+            #expect(loaded.map { $0.metadata["submission_id"] } == ["sub_blocked_first", "sub_blocked_second"])
         }
     }
 }
