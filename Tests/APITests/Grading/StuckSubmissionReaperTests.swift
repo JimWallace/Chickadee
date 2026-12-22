@@ -146,10 +146,10 @@ import VaporTesting
         }
     }
 
-    /// Only an `assigned` row goes back to the queue. A finished or pending
-    /// row with an old `assignedAt` keeps its status and its runner. Without
-    /// the status filter the sweep put a graded submission back to pending,
-    /// and a runner graded it again.
+    /// Only an `assigned` row goes back to the queue. A finished row with an
+    /// old `assignedAt` keeps its status and its runner. Without the status
+    /// filter, the sweep would put a graded submission back to pending, and a
+    /// runner would grade it again.
     @Test func onlyAnAssignedRowIsReaped() async throws {
         try await withApp(app) { _ in
             let now = Date()

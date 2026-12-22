@@ -200,6 +200,25 @@ import VaporTesting
         }
     }
 
+    /// The compatibility answer is kept per setup, not per walk. A runner
+    /// that cannot grade the head of the queue still claims a job of another
+    /// assignment behind it.
+    @Test func aBlockedSetupDoesNotBlockTheNextSetup() async throws {
+        try await withApp(app) { _ in
+            var (blockedSubmission, blockedSetup, blockedManifest) = try candidate(
+                id: "sub_head_blocked", setupID: "setup_head_blocked")
+            blockedManifest.minimumRunnerVersion = "99.0.0"
+            let gradable = try candidate(id: "sub_behind_ok", setupID: "setup_behind_ok")
+
+            let claimed = try await evaluateAndClaimCandidate(
+                candidates: [(blockedSubmission, blockedSetup, blockedManifest), gradable],
+                body: payload(workerID: "w1"), runnerProfile: nil, evaluator: evaluator,
+                claim: { id in id == "sub_behind_ok" ? gradable.0 : nil })
+
+            #expect(try #require(claimed).submission.id == "sub_behind_ok")
+        }
+    }
+
     /// A walk that claims nothing reports one blocked job, the first one it
     /// saw, so the "no compatible runner" warning names the head of the
     /// queue and the counter goes up by one per poll, not per candidate.
