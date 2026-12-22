@@ -179,6 +179,42 @@ import VaporTesting
         }
     }
 
+    /// The preference reads the viewer's own enrollments. Mutation batch 37:
+    /// with the `userID` filter removed, another user's enrollment in the
+    /// newer offering made both offerings "enrolled", and the newest term
+    /// won over the viewer's own course.
+    @Test func aBareCodeTakesTheViewersOfferingNotAnotherUsers() async throws {
+        try await withApp(app) { app in
+            let older = try await course("CS245", fall26)
+            let newer = try await course("CS245", winter27)
+            let viewer = try await makeTestUser(on: app, username: "lookup_viewer")
+            let other = try await makeTestUser(on: app, username: "lookup_other")
+            try await makeTestEnrollment(
+                on: app, userID: try viewer.requireID(), courseID: try older.requireID(), role: .student)
+            try await makeTestEnrollment(
+                on: app, userID: try other.requireID(), courseID: try newer.requireID(), role: .student)
+            let found = try await findActiveCourse(byKey: "CS245", viewer: viewer.id, on: app.db)
+            #expect(found?.id == older.id)
+        }
+    }
+
+    /// A viewer who is enrolled in none of the offerings still gets one: the
+    /// newest term. Mutation batch 37: with the `!enrolled.isEmpty` guard
+    /// removed, the empty enrolled set replaced the pool and the lookup
+    /// found no course, so the vanity link answered 404.
+    @Test func aViewerInNoneOfTheOfferingsGetsTheNewestTerm() async throws {
+        try await withApp(app) { app in
+            try await course("CS246", fall26)
+            let newer = try await course("CS246", winter27)
+            let elsewhere = try await course("CS247", fall26)
+            let viewer = try await makeTestUser(on: app, username: "lookup_elsewhere")
+            try await makeTestEnrollment(
+                on: app, userID: try viewer.requireID(), courseID: try elsewhere.requireID(), role: .student)
+            let found = try await findActiveCourse(byKey: "CS246", viewer: viewer.id, on: app.db)
+            #expect(found?.id == newer.id)
+        }
+    }
+
     @Test func archivedCoursesAreNotFound() async throws {
         try await withApp(app) { app in
             try await course("CS244", fall26, archived: true)
