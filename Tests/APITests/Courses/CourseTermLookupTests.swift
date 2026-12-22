@@ -115,6 +115,12 @@ import VaporTesting
             try await course("CS150", fall26)
             #expect(try await activeCourseCodeIsTaken("CS150-F26", term: nil, excluding: nil, on: app.db))
             #expect(try await activeCourseCodeIsTaken("cs150-f26", term: nil, excluding: nil, on: app.db))
+            // The new course has a term of its own, so only its code, not
+            // its key, matches the key of CS150 in Fall 2026. Mutation
+            // batch 37: with the last `||` in `courseKeysCollide` changed to
+            // `&&`, the last clause counted only when the one before it held
+            // too, and the pair was allowed.
+            #expect(try await activeCourseCodeIsTaken("CS150-F26", term: winter27, excluding: nil, on: app.db))
         }
     }
 
@@ -135,6 +141,13 @@ import VaporTesting
             #expect(!courseKeysCollide(code: "CS152", term: nil, with: termed))
             #expect(!courseKeysCollide(code: "CS152", term: winter27, with: termed))
             #expect(courseKeysCollide(code: "cs152", term: fall26, with: termed))
+            // The same rule from the other side: a termed course beside an
+            // existing course with no term. Mutation batch 37: without the
+            // `other.term != nil` test, the bare code of the course with no
+            // term was read as its key, and the pair was refused.
+            let bare = APICourse(code: "CS152", name: "Course", term: nil)
+            #expect(!courseKeysCollide(code: "CS152", term: fall26, with: bare))
+            #expect(!courseKeysCollide(code: "cs152", term: winter27, with: bare))
         }
     }
 
@@ -176,6 +189,53 @@ import VaporTesting
             try await course("CS243", fall26)
             let found = try await findActiveCourse(byKey: "CS243-F26", viewer: nil, on: app.db)
             #expect(found?.id == legacy.id)
+        }
+    }
+
+    /// A bare code matches however the user types it. Mutation batch 37:
+    /// with the code compared byte for byte, "cs248" found no course, and a
+    /// hand-typed vanity link answered 404.
+    @Test func aBareCodeIgnoresCase() async throws {
+        try await withApp(app) { app in
+            let only = try await course("CS248", fall26)
+            #expect(try await findActiveCourse(byKey: "cs248", viewer: nil, on: app.db)?.id == only.id)
+            #expect(try await findActiveCourse(byKey: "Cs248", viewer: nil, on: app.db)?.id == only.id)
+        }
+    }
+
+    /// The preference reads the viewer's own enrollments. Mutation batch 37:
+    /// with the `userID` filter removed, another user's enrollment in the
+    /// newer offering made both offerings "enrolled", and the newest term
+    /// won over the viewer's own course.
+    @Test func aBareCodeTakesTheViewersOfferingNotAnotherUsers() async throws {
+        try await withApp(app) { app in
+            let older = try await course("CS245", fall26)
+            let newer = try await course("CS245", winter27)
+            let viewer = try await makeTestUser(on: app, username: "lookup_viewer")
+            let other = try await makeTestUser(on: app, username: "lookup_other")
+            try await makeTestEnrollment(
+                on: app, userID: try viewer.requireID(), courseID: try older.requireID(), role: .student)
+            try await makeTestEnrollment(
+                on: app, userID: try other.requireID(), courseID: try newer.requireID(), role: .student)
+            let found = try await findActiveCourse(byKey: "CS245", viewer: viewer.id, on: app.db)
+            #expect(found?.id == older.id)
+        }
+    }
+
+    /// A viewer who is enrolled in none of the offerings still gets one: the
+    /// newest term. Mutation batch 37: with the `!enrolled.isEmpty` guard
+    /// removed, the empty enrolled set replaced the pool and the lookup
+    /// found no course, so the vanity link answered 404.
+    @Test func aViewerInNoneOfTheOfferingsGetsTheNewestTerm() async throws {
+        try await withApp(app) { app in
+            try await course("CS246", fall26)
+            let newer = try await course("CS246", winter27)
+            let elsewhere = try await course("CS247", fall26)
+            let viewer = try await makeTestUser(on: app, username: "lookup_elsewhere")
+            try await makeTestEnrollment(
+                on: app, userID: try viewer.requireID(), courseID: try elsewhere.requireID(), role: .student)
+            let found = try await findActiveCourse(byKey: "CS246", viewer: viewer.id, on: app.db)
+            #expect(found?.id == newer.id)
         }
     }
 

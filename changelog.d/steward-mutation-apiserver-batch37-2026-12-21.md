@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 37).** New tests check how a bare course code picks one offering, and the watcher that wakes held runner polls. A bare code takes the viewer's own offering, not an offering another user is enrolled in, and the newest term when the viewer is in none of them. The watcher wakes a held poll only when the pending count rises, compares each count with the one before it, takes its first count when the wait begins, stops when no poll is held, starts again for the next poll, and `close()` returns only after its last count. No behaviour changes.

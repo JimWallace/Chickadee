@@ -130,6 +130,197 @@ import VaporTesting
         #expect(await signal.currentGeneration == generation)
         await signal.close()
     }
+
+    /// Counts the reads of a pending count, and how many of them finished.
+    private actor ReadLog {
+        var started = 0
+        var finished = 0
+        func start() { started += 1 }
+        func finish() { finished += 1 }
+    }
+
+    private func waitUntil(
+        _ what: String, _ condition: @Sendable () async -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while !(await condition()) {
+            guard ContinuousClock.now < deadline else { throw IssueRecorded(what) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    /// Returns once the watcher has taken a whole count that began after
+    /// this call: a count that begins proves that the one before it ended.
+    private func waitForAFreshCount(_ reads: ReadLog) async throws {
+        let seen = await reads.started
+        try await waitUntil("the watcher stopped counting") { await reads.started >= seen + 2 }
+    }
+
+    /// Only a rise is news. Mutation batch 37: with `count > lastCount`
+    /// changed to `!=`, a fall in the count (a runner claimed a job) woke
+    /// every held poll for a claim that could not succeed.
+    @Test func theWatcherDoesNotWakeAWaitForAFallingCount() async throws {
+        let source = CountSource()
+        await source.set(3)
+        let reads = ReadLog()
+        let signal = PendingWorkSignal(watchInterval: .milliseconds(20)) {
+            await reads.start()
+            return await source.count
+        }
+        let generation = await signal.currentGeneration
+        let waiter = Task { await signal.wait(after: generation, until: ContinuousClock.now + .seconds(5)) }
+        try await waitUntilHeld(signal)
+        try await waitForAFreshCount(reads)
+        await source.set(2)
+        try await waitForAFreshCount(reads)
+        #expect(await signal.currentGeneration == generation)
+        #expect(await signal.heldCount == 1)
+        await signal.notify()
+        await waiter.value
+        await signal.close()
+    }
+
+    /// The watcher compares each count with the one before it, not with the
+    /// first. Mutation batch 37: when `lastCount` was not updated, a fall
+    /// from 3 to 2 and a rise back to 3 compared 3 with 3, and the new row
+    /// woke no poll.
+    @Test func aRiseAfterAFallWakesAWait() async throws {
+        let source = CountSource()
+        await source.set(3)
+        let reads = ReadLog()
+        let signal = PendingWorkSignal(watchInterval: .milliseconds(20)) {
+            await reads.start()
+            return await source.count
+        }
+        let generation = await signal.currentGeneration
+        let waiter = Task { await signal.wait(after: generation, until: ContinuousClock.now + .seconds(10)) }
+        try await waitUntilHeld(signal)
+        try await waitForAFreshCount(reads)
+        await source.set(2)
+        try await waitForAFreshCount(reads)
+        await source.set(3)
+        await waiter.value
+        #expect(await signal.currentGeneration != generation)
+        await signal.close()
+    }
+
+    /// Holds each pending count until the test opens it.
+    private actor CountGate {
+        private var isOpen = false
+        private var held: [CheckedContinuation<Void, Never>] = []
+        func pass() async {
+            guard !isOpen else { return }
+            await withCheckedContinuation { held.append($0) }
+        }
+        func open() {
+            isOpen = true
+            for continuation in held { continuation.resume() }
+            held.removeAll()
+        }
+    }
+
+    /// The watcher takes its first count when the first poll begins to wait,
+    /// not one interval later, and one watcher serves every held poll. The
+    /// count here waits at a gate, so the number of counts begun is the
+    /// number of watchers that have counted. Mutation batch 37: without the
+    /// first count, a row that became pending during the first interval was
+    /// read as the baseline and woke no poll; without the `watcher == nil`
+    /// test, each held poll started its own watcher, each of which read the
+    /// database every interval, and `close()` waited for the last one only.
+    @Test func oneWatcherTakesItsFirstCountWhenTheFirstWaitBegins() async throws {
+        let reads = ReadLog()
+        let gate = CountGate()
+        let signal = PendingWorkSignal(watchInterval: .seconds(60)) {
+            await reads.start()
+            await gate.pass()
+            return 2
+        }
+        let generation = await signal.currentGeneration
+        let first = Task { await signal.wait(after: generation, until: Self.farDeadline()) }
+        let second = Task { await signal.wait(after: generation, until: Self.farDeadline()) }
+        try await waitUntilHeld(signal, count: 2)
+        try await waitUntil("the watcher did not count when the wait began") { await reads.started >= 1 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await reads.started == 1)
+        await gate.open()
+        await signal.close()
+        await first.value
+        await second.value
+    }
+
+    /// The watcher counts only while a poll is held, and the next held poll
+    /// starts it again. Mutation batch 37: with the `waiters.isEmpty` check
+    /// removed, the watcher read the database every interval with no poll
+    /// held; when it did not clear `watcher` as it ended, no later poll
+    /// started a watcher, and a row made pending without `notify()` woke
+    /// nothing.
+    @Test func theWatcherStopsWithTheLastWaitAndTheNextWaitStartsItAgain() async throws {
+        let source = CountSource()
+        await source.set(2)
+        let reads = ReadLog()
+        let signal = PendingWorkSignal(watchInterval: .milliseconds(20)) {
+            await reads.start()
+            return await source.count
+        }
+        await signal.wait(after: await signal.currentGeneration, until: ContinuousClock.now + .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(150))
+        let readsAfterTheWait = await reads.started
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await reads.started == readsAfterTheWait)
+
+        let generation = await signal.currentGeneration
+        let waiter = Task { await signal.wait(after: generation, until: ContinuousClock.now + .seconds(10)) }
+        try await waitUntilHeld(signal)
+        try await waitForAFreshCount(reads)
+        await source.set(3)
+        await waiter.value
+        #expect(await signal.currentGeneration != generation)
+        await signal.close()
+    }
+
+    /// `close()` stops the watcher's sleep, so shutdown does not wait for the
+    /// next interval. Mutation batch 37: without `running?.cancel()`, close
+    /// waited out the watcher's interval, here 20 seconds, before it
+    /// returned.
+    @Test func closeDoesNotWaitForTheWatchersInterval() async throws {
+        let reads = ReadLog()
+        let signal = PendingWorkSignal(watchInterval: .seconds(20)) {
+            await reads.start()
+            return 2
+        }
+        let generation = await signal.currentGeneration
+        let waiter = Task { await signal.wait(after: generation, until: Self.farDeadline()) }
+        try await waitUntilHeld(signal)
+        try await waitUntil("the watcher never took its first count") { await reads.started >= 1 }
+        let closing = ContinuousClock.now
+        await signal.close()
+        #expect(ContinuousClock.now - closing < .seconds(10))
+        await waiter.value
+    }
+
+    /// `close()` returns after the watcher's last count, so no count reads
+    /// the database after shutdown closes it. The count here ignores
+    /// cancellation, as a database query in flight does. Mutation batch 37:
+    /// when `close()` did not await the watcher, it returned with a count
+    /// still running.
+    @Test func closeReturnsAfterTheWatchersLastCount() async throws {
+        let reads = ReadLog()
+        let signal = PendingWorkSignal(watchInterval: .milliseconds(20)) {
+            await reads.start()
+            await Task.detached { try? await Task.sleep(for: .milliseconds(200)) }.value
+            await reads.finish()
+            return 2
+        }
+        let generation = await signal.currentGeneration
+        let waiter = Task { await signal.wait(after: generation, until: Self.farDeadline()) }
+        try await waitUntilHeld(signal)
+        try await waitUntil("the watcher never began a second count") { await reads.started >= 2 }
+        await signal.close()
+        let finished = await reads.finished
+        let started = await reads.started
+        #expect(finished == started)
+        await waiter.value
+    }
 }
 
 @Suite(.serialized, .timeLimit(.minutes(2))) final class WorkerLongPollRouteTests {
