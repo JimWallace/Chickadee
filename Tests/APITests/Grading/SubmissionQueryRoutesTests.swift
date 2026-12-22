@@ -371,6 +371,32 @@ import VaporTesting
         }
     }
 
+    /// Another student cannot read a stored result: the route refuses before
+    /// it decodes the collection, so no test name reaches the body.
+    @Test func getResultsForbiddenForNonOwnerNonStaff() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsStudent("student_results_intruder", on: app)
+            let other = try await makeTestUser(
+                on: app, username: "student_results_victim", role: "student")
+            try await insertSubmission(
+                id: "sub_results_other", testSetupID: "setup_results_other",
+                userID: try other.requireID())
+            try await insertResult(
+                submissionID: "sub_results_other",
+                collection: makeCollection(
+                    submissionID: "sub_results_other",
+                    outcomes: [makeOutcome(name: "test_private_case")]))
+
+            try await app.asyncTest(
+                .GET, "/api/v1/submissions/sub_results_other/results",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in
+                    #expect(res.status == .forbidden)
+                    #expect(!res.body.string.contains("test_private_case"))
+                })
+        }
+    }
+
     @Test func getResultsNotFoundWhenNoneStored() async throws {
         try await withApp(app) { _ in
             let cookie = try await loginAsAdmin("testadmin", on: app)
