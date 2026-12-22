@@ -42,6 +42,13 @@ update fails.
    removes it to release a PR that a later rebase made build-only. On such a
    regeneration commit the `contract-change` check is red until the run for that commit
    applies the label. `dependency-failure.yml` does not watch that check.
+
+   The removal of `minor-release` starts the workflow again (`unlabeled`), and
+   that run judges the PR from its files. It puts the label back on a contract
+   path. Otherwise it enables auto-merge under the rules for a push that is not
+   Dependabot's: on an update that feeds committed output, only when the head
+   is a regeneration commit. When the head is Dependabot's bare bump, comment
+   `@dependabot recreate` instead.
 3. **An issue reports each failure.** The label is `dependency-update-failed`,
    and there is one issue per problem (`scripts/dependency-issue.sh`).
    - `dependency-failure.yml` reports a red check on a Dependabot PR, with the

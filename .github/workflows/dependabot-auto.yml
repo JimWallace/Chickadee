@@ -71,6 +71,18 @@ name: Dependabot auto-merge
 # (docs/release-gate.md). The weekly sweep in dependency-health.yml leaves a
 # `minor-release` pull request alone.
 #
+# RELEASING A LABEL. A person who judges that a labelled update no longer
+# changes the contract removes `minor-release`. That removal starts this
+# workflow (`unlabeled`), so `plan` judges the PR again from its files. Without
+# it nothing would run: Dependabot refuses to rebase a branch that carries a
+# regeneration commit, so no new push comes (#3358 waited 15 days, #3456). The
+# run's sender is the person, so it regenerates nothing and follows NO BARE
+# BUMP MERGES. If the files still hold a contract path, `plan` puts the label
+# back. A removal of any other label starts no job. Such a run enables
+# auto-merge on an update that feeds committed output only when the head is a
+# regeneration commit; when the head is Dependabot's bare bump, ask Dependabot
+# to recreate the PR instead, so that its own push regenerates and decides.
+#
 # The decision reads the bytes, not the surface. All three surfaces above CAN
 # regenerate into the contract, but a build-only bump (a bundler, a test tool)
 # often rebuilds to identical bytes. So the bump itself is judged by its own
@@ -82,10 +94,12 @@ name: Dependabot auto-merge
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, unlabeled]
 
 concurrency:
-  group: dependabot-auto-${{ github.event.pull_request.number }}
+  # The removal of a label other than `minor-release` runs no job. It gets a
+  # group of its own, so it cannot replace a real run that waits in this one.
+  group: dependabot-auto-${{ github.event.pull_request.number }}${{ github.event.action == 'unlabeled' && github.event.label.name != 'minor-release' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -98,6 +112,8 @@ jobs:
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]'
       && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'unlabeled'
+          || github.event.label.name == 'minor-release')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
