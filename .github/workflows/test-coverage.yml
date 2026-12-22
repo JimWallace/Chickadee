@@ -114,6 +114,11 @@ jobs:
           build-cache: none
           tools: zip unzip curl file make
 
+      # MCPConformanceSuiteTests skips where the package is not installed,
+      # and the no-skip step below fails on any skip (docs/mcp-swift-sdk.md).
+      - name: Install the MCP conformance suite
+        run: npm ci --prefix Tools/mcp-conformance --no-audit --no-fund
+
       - name: Run tests with coverage
         # Swift Testing schedules many class-suite instances in parallel
         # regardless of the swift test --parallel flag.  Each test app opens
