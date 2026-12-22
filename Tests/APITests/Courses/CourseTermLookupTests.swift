@@ -115,6 +115,12 @@ import VaporTesting
             try await course("CS150", fall26)
             #expect(try await activeCourseCodeIsTaken("CS150-F26", term: nil, excluding: nil, on: app.db))
             #expect(try await activeCourseCodeIsTaken("cs150-f26", term: nil, excluding: nil, on: app.db))
+            // The new course has a term of its own, so only its code, not
+            // its key, matches the key of CS150 in Fall 2026. Mutation
+            // batch 37: with the last `||` in `courseKeysCollide` changed to
+            // `&&`, the last clause counted only when the one before it held
+            // too, and the pair was allowed.
+            #expect(try await activeCourseCodeIsTaken("CS150-F26", term: winter27, excluding: nil, on: app.db))
         }
     }
 
