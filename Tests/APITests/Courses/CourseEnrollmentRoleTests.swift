@@ -334,6 +334,40 @@ import Vapor
         }
     }
 
+    /// Only another *instructor* of the *same* course keeps the course from
+    /// being orphaned. A TA of the course, or an instructor of a different
+    /// course, does not count.
+    @Test func ensureNotLastInstructorCountsOnlyInstructorsOfThatCourse() async throws {
+        let app = try await Application.make(.testing)
+        try await withApp(app) { app in
+            try await configureTestDatabase(app)
+
+            let course = APICourse(code: "CS101", name: "Intro", enrollmentMode: .closed)
+            let other = APICourse(code: "CS246", name: "OOP", enrollmentMode: .closed)
+            for course in [course, other] { try await course.save(on: app.db) }
+            let courseID = try course.requireID()
+
+            let instructor = makeUser(role: .student)
+            let ta = makeUser(role: .student)
+            let otherInstructor = makeUser(role: .student)
+            for user in [instructor, ta, otherInstructor] { try await user.save(on: app.db) }
+            try await APICourseEnrollment(
+                userID: try instructor.requireID(), courseID: courseID, role: .instructor
+            ).save(on: app.db)
+            try await APICourseEnrollment(
+                userID: try ta.requireID(), courseID: courseID, role: .ta
+            ).save(on: app.db)
+            try await APICourseEnrollment(
+                userID: try otherInstructor.requireID(), courseID: try other.requireID(), role: .instructor
+            ).save(on: app.db)
+
+            await #expect(throws: AppError.self) {
+                try await ensureNotLastInstructor(
+                    caller: instructor, courseID: courseID, removing: try instructor.requireID(), db: app.db)
+            }
+        }
+    }
+
     // MARK: - Helpers
 
     /// Test-only stand-in for the retired global `student` / `instructor`
