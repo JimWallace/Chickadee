@@ -69,6 +69,11 @@ Tools/vendor/node_modules/
 # probe means the code changed rather than Playwright did.
 Tools/browser-grading-smoke/node_modules/
 
+# MCP conformance suite (Tools/mcp-conformance): package.json and the lockfile
+# are checked in, so every run tests against the same scenarios and the
+# expected-failures baselines stay true.
+Tools/mcp-conformance/node_modules/
+
 # Visual-regression working dirs (Tools/visual-regression; committed baselines
 # live in Tools/visual-regression/baselines/).
 Tools/visual-regression/node_modules/
