@@ -55,6 +55,14 @@ import Testing
         #expect(NoPublicTestCheck().findings(in: try snapshot(suite(""))).isEmpty)
     }
 
+    @Test func noPublicTestIsAnAssignmentFindingThatStatesTheConsequence() throws {
+        let manifest = suite(#"{"tier":"secret","script":"a.py"}"#)
+        let finding = try #require(NoPublicTestCheck().findings(in: try snapshot(manifest)).first)
+        #expect(finding.location == .assignment)
+        #expect(finding.message.hasPrefix("No test is in the public tier."))
+        #expect(finding.message.hasSuffix("so students may see no test output while they work."))
+    }
+
     // MARK: - points.zeroPoints
 
     @Test func zeroPointsNamesEachZeroPointEntry() throws {

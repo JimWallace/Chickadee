@@ -98,6 +98,32 @@ import Testing
         #expect(findings.first?.message.contains("2 points") == true)
     }
 
+    @Test func starterPassNamesTheTestAndIgnoresAnErrorATimeoutAndAMissingOutcome() throws {
+        let manifest = try manifest(
+            """
+            {"schemaVersion":1,"testSuites":[\
+            {"tier":"public","script":"test_a.py","points":2,"name":"Part A"},\
+            {"tier":"public","script":"test_b.py","points":1},\
+            {"tier":"public","script":"test_c.py","points":1},\
+            {"tier":"public","script":"test_d.py","points":1}\
+            ],"timeLimitSeconds":10}
+            """)
+        var snapshot = AuthoringSnapshot(manifest: manifest)
+        snapshot.starterRun = run([outcome("test_a", .pass), outcome("test_b", .error), outcome("test_c", .timeout)])
+        snapshot.solutionRun = run([
+            outcome("test_a", .pass), outcome("test_b", .pass), outcome("test_c", .pass), outcome("test_d", .pass),
+        ])
+        let findings = StarterPassesCheck().findings(in: snapshot)
+        #expect(findings.map(\.location) == [.suiteItem("test_a.py")])
+        #expect(findings.map(\.checkID) == ["starter.passesGradedTest"])
+        #expect(findings.map(\.severity) == [.warning])
+        let finding = try #require(findings.first)
+        #expect(
+            finding.message
+                == "Part A passes on the unmodified starter notebook, so it awards 2 points for no work.")
+        #expect(finding.suggestedFix?.hasPrefix("Make the test check what the student must write") == true)
+    }
+
     @Test func aStarterThatDidNotRunSaysNothing() throws {
         var snapshot = AuthoringSnapshot(manifest: try manifest(twoTests))
         snapshot.starterRun = run([outcome("test_a", .pass)], build: .failed)
