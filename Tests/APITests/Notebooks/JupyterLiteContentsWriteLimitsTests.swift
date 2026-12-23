@@ -126,7 +126,7 @@ import VaporTesting
     }
 
     private func writeFile(_ path: String, bytes: Int) throws {
-        let url = URL(fileURLWithPath: tmpRoot + path)
+        let url = URL(fileURLWithPath: tmpRoot + "/" + path)
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(repeating: 0x61, count: bytes).write(to: url)
@@ -141,7 +141,7 @@ import VaporTesting
             try writeFile("walk/setup_a/notes/todo.txt", bytes: 7)
             try writeFile("walk/setup_a/answer.txt", bytes: 3)
             try writeFile("walk/loose.txt", bytes: 2)
-            let root = URL(fileURLWithPath: tmpRoot + "walk", isDirectory: true).standardizedFileURL
+            let root = URL(fileURLWithPath: tmpRoot + "/walk", isDirectory: true).standardizedFileURL
 
             #expect(
                 UserFolderUsage.countWritableBytes(rootURL: root, protected: ["setup_a": ["data/cases.csv"]])
@@ -159,11 +159,11 @@ import VaporTesting
             try writeFile("real/users/u1/setup_a/answer.txt", bytes: 3)
             try writeFile("real/users/u1/scratch/x", bytes: 4)
             try FileManager.default.createSymbolicLink(
-                atPath: tmpRoot + "linked", withDestinationPath: tmpRoot + "real")
+                atPath: tmpRoot + "/linked", withDestinationPath: tmpRoot + "/real")
             let protected: [String: Set<String>] = ["setup_a": ["cases.csv"]]
 
             for parent in ["real", "linked"] {
-                let root = URL(fileURLWithPath: tmpRoot + parent + "/users/u1", isDirectory: true)
+                let root = URL(fileURLWithPath: tmpRoot + "/" + parent + "/users/u1", isDirectory: true)
                     .standardizedFileURL
                 #expect(UserFolderUsage.countWritableBytes(rootURL: root, protected: protected) == 7)
             }
