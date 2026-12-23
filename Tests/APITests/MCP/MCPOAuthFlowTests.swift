@@ -321,6 +321,176 @@ import VaporTesting
         }
     }
 
+    /// An `/oauth/authorize` path with the standard PKCE request, where each
+    /// entry of `overrides` replaces a query item, and a nil value drops it.
+    private func authorizePath(overriding overrides: [String: String?]) -> String {
+        var components = URLComponents()
+        components.path = "/oauth/authorize"
+        var items: [String: String?] = [
+            "response_type": "code", "client_id": clientID, "redirect_uri": redirectURI,
+            "scope": "content:read", "state": "xyz", "code_challenge": mcpTestCodeChallenge,
+            "code_challenge_method": "S256",
+        ]
+        items.merge(overrides) { _, new in new }
+        components.queryItems = items.sorted { $0.key < $1.key }
+            .compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
+        return components.string ?? "/oauth/authorize"
+    }
+
+    /// Before the client and its redirect URI are known, the authorize screen
+    /// must not redirect anywhere: a redirect to an unchecked URI is an open
+    /// redirect. Each refusal is a plain 400.
+    @Test(
+        arguments: [
+            ["client_id": nil],
+            ["client_id": "no-such-client"],
+            ["redirect_uri": "https://evil.example/callback"],
+        ] as [[String: String?]])
+    func authorizeRefusesAnUnknownClientOrRedirectWithoutRedirecting(_ overrides: [String: String?]) async throws {
+        let (app, _) = try await makeOAuthApp()
+        try await withApp(app) { app in
+            try await seedClient(app)
+            let res = try await app.asyncSendRequest(.GET, authorizePath(overriding: overrides))
+            #expect(res.status == .badRequest)
+            #expect(res.headers.first(name: .location) == nil)
+            #expect(try await MCPConsentRequest.query(on: app.db).count() == 0)
+        }
+    }
+
+    /// After the client and redirect URI check out, a bad response type or a
+    /// PKCE method other than S256 goes back to the client as an OAuth error,
+    /// with the state and the RFC 9207 issuer. No consent record is made.
+    @Test(arguments: [
+        (["response_type": "token"] as [String: String?], "unsupported_response_type"),
+        (["code_challenge_method": "plain"] as [String: String?], "invalid_request"),
+        (["code_challenge": ""] as [String: String?], "invalid_request"),
+    ])
+    func authorizeSendsABadRequestBackToTheClientAsAnError(
+        _ overrides: [String: String?], expectedError: String
+    ) async throws {
+        let (app, _) = try await makeOAuthApp()
+        try await withApp(app) { app in
+            try await seedClient(app)
+            let res = try await app.asyncSendRequest(.GET, authorizePath(overriding: overrides))
+            #expect(res.status == .seeOther)
+            let location = try #require(res.headers.first(name: .location))
+            #expect(location.hasPrefix(redirectURI))
+            #expect(queryValue("error", in: location) == expectedError)
+            #expect(queryValue("state", in: location) == "xyz")
+            #expect(queryValue("iss", in: location) == issuer)
+            #expect(try await MCPConsentRequest.query(on: app.db).count() == 0)
+        }
+    }
+
+    /// A request with no scope asks for the whole ceiling of the surface, so
+    /// the token carries the write scope too.
+    @Test func authorizeWithNoScopeGrantsTheWholeCeiling() async throws {
+        let (app, authority) = try await makeOAuthApp()
+        try await withApp(app) { app in
+            try await seedClient(app)
+            let cookie = try await loginUser(
+                username: "prof", password: "testpassword", role: "instructor", on: app)
+            try await enrollAsTestInstructor(username: "prof", on: app)
+            let consentRes = try await mcpConsent(
+                app, cookie: cookie, authorizePath: authorizePath(overriding: ["scope": nil]))
+            let code = try #require(queryValue("code", in: consentRes.headers.first(name: .location)))
+            let tokenRes = try await tokenPost(
+                app,
+                fields: [
+                    "grant_type": "authorization_code", "code": code,
+                    "redirect_uri": redirectURI, "code_verifier": mcpTestCodeVerifier,
+                ])
+            let access = try #require(jsonField("access_token", in: tokenRes))
+            let scopes = try await authority.verify(access).scopes
+            #expect(scopes.contains("content:read"))
+            #expect(scopes.contains("content:write"))
+        }
+    }
+
+    /// The submit checks the client again: a redirect URI that the client
+    /// dropped after the consent screen rendered gets no code and no redirect.
+    @Test func consentSubmitIsRefusedWhenTheClientDroppedTheRedirect() async throws {
+        let (app, _) = try await makeOAuthApp()
+        try await withApp(app) { app in
+            try await seedClient(app)
+            let cookie = try await loginUser(
+                username: "prof", password: "testpassword", role: "instructor", on: app)
+            try await enrollAsTestInstructor(username: "prof", on: app)
+            let token = try await mintConsentToken(app, cookie: cookie, scope: "content:read")
+            let client = try #require(
+                await MCPOAuthClient.query(on: app.db).filter(\.$clientID == clientID).first())
+            client.redirectURIs = ["https://app.example/other"]
+            try await client.save(on: app.db)
+
+            let res = try await submitMCPConsent(app, token: token)
+            #expect(res.status == .badRequest)
+            #expect(res.headers.first(name: .location) == nil)
+            #expect(try await MCPAuthorizationCode.query(on: app.db).count() == 0)
+        }
+    }
+
+    /// A stored consent request without an S256 challenge cannot become a
+    /// code: the submit sends `invalid_request` back to the client.
+    @Test func consentRecordWithoutAnS256ChallengeGetsNoCode() async throws {
+        let (app, _) = try await makeOAuthApp()
+        try await withApp(app) { app in
+            try await seedClient(app)
+            _ = try await loginUser(
+                username: "prof", password: "testpassword", role: "instructor", on: app)
+            try await enrollAsTestInstructor(username: "prof", on: app)
+            let prof = try #require(
+                await APIUser.query(on: app.db).filter(\.$username == "prof").first())
+            let token = "plain-challenge-consent-token-aaaaaaaaaaaaaaaa"
+            try await MCPConsentRequest(
+                tokenHash: sha256HexDigest(token),
+                userID: try prof.requireID(),
+                clientID: clientID,
+                redirectURI: redirectURI,
+                scope: "content:read",
+                state: "xyz",
+                codeChallenge: mcpTestCodeVerifier,
+                codeChallengeMethod: "plain",
+                expiresAt: Date().addingTimeInterval(300)
+            ).save(on: app.db)
+
+            let res = try await submitMCPConsent(app, token: token)
+            #expect(res.status == .seeOther)
+            let location = res.headers.first(name: .location)
+            #expect(queryValue("error", in: location) == "invalid_request")
+            #expect(queryValue("code", in: location) == nil)
+            #expect(try await MCPAuthorizationCode.query(on: app.db).count() == 0)
+        }
+    }
+
+    /// The token endpoint refuses each malformed request with its RFC 6749
+    /// error code, and issues no grant.
+    @Test(arguments: [
+        (["grant_type": "password", "username": "prof", "password": "x"], "unsupported_grant_type"),
+        (
+            ["grant_type": "authorization_code", "code": "c", "redirect_uri": "https://app.example/callback"],
+            "invalid_request"
+        ),
+        (
+            [
+                "grant_type": "authorization_code", "code": "no-such-code",
+                "redirect_uri": "https://app.example/callback", "code_verifier": mcpTestCodeVerifier,
+            ],
+            "invalid_grant"
+        ),
+        (["grant_type": "refresh_token"], "invalid_request"),
+    ])
+    func tokenEndpointRefusesAMalformedRequest(_ fields: [String: String], expectedError: String) async throws {
+        let (app, _) = try await makeOAuthApp()
+        try await withApp(app) { app in
+            try await seedClient(app)
+            let res = try await tokenPost(app, fields: fields)
+            #expect(res.status == .badRequest)
+            #expect(jsonField("error", in: res) == expectedError)
+            #expect(jsonField("access_token", in: res) == nil)
+            #expect(try await MCPGrant.query(on: app.db).count() == 0)
+        }
+    }
+
     /// Runs consent → code → token and returns the refresh token.
     private func obtainRefreshToken(_ app: Application, cookie: String) async throws -> String {
         let consentRes = try await consent(

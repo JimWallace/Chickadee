@@ -1,3 +1,4 @@
+import Core
 import Fluent
 import Testing
 import VaporTesting
@@ -103,6 +104,63 @@ import VaporTesting
                 afterResponse: { res async in
                     #expect(res.status == .unauthorized)
                 })
+        }
+    }
+
+    /// A timestamp that is not a whole number of seconds is refused before the
+    /// nonce is recorded, so the same nonce still works on a correct request.
+    @Test(arguments: ["soon", "1.5e9", "+-17"])
+    func rejectsANonNumericTimestampWithoutSpendingTheNonce(_ timestamp: String) async throws {
+        let path = "/internal/worker/ping"
+        let body = ByteBuffer(string: #"{"ok":true}"#)
+        let nonce = UUID().uuidString
+        var headers = signedHeaders(
+            method: .POST, path: path, body: body,
+            timestamp: Int64(Date().timeIntervalSince1970), nonce: nonce)
+        headers.replaceOrAdd(name: WorkerHMACSigning.Header.timestamp, value: timestamp)
+        let validHeaders = signedHeaders(
+            method: .POST, path: path, body: body,
+            timestamp: Int64(Date().timeIntervalSince1970), nonce: nonce)
+
+        try await withApp(try await makeApp()) { app in
+            let refused = try await app.asyncSendRequest(
+                .POST, path,
+                beforeRequest: { req async in
+                    req.headers = headers
+                    req.body = body
+                })
+            #expect(refused.status == .unauthorized)
+            #expect(refused.body.string.contains("Invalid worker timestamp."))
+
+            let accepted = try await app.asyncSendRequest(
+                .POST, path,
+                beforeRequest: { req async in
+                    req.headers = validHeaders
+                    req.body = body
+                })
+            #expect(accepted.status == .ok)
+        }
+    }
+
+    /// A server with a blank shared secret accepts no worker request, not
+    /// even one signed with that blank secret.
+    @Test func rejectsEveryRequestWhenTheSecretIsBlank() async throws {
+        let path = "/internal/worker/ping"
+        let body = ByteBuffer(string: #"{"ok":true}"#)
+        let headers = workerHMACHeaders(
+            method: .POST, path: path, body: body, workerSecret: "  ",
+            workerID: workerID, timestamp: Int64(Date().timeIntervalSince1970), nonce: UUID().uuidString)
+
+        try await withApp(try await makeApp()) { app in
+            await app.workerSecretStore.setRuntimeOverride("  ")
+            let res = try await app.asyncSendRequest(
+                .POST, path,
+                beforeRequest: { req async in
+                    req.headers = headers
+                    req.body = body
+                })
+            #expect(res.status == .unauthorized)
+            #expect(res.body.string.contains("Worker auth is not configured."))
         }
     }
 

@@ -260,6 +260,39 @@ import VaporTesting
         }
     }
 
+    /// The protocol-version header must be present and must equal the body
+    /// version, and an `Mcp-Name` sentinel must decode. Each failure is a
+    /// header mismatch that names its header.
+    @Test func protocolVersionAndNameHeadersMustAgreeWithTheBody() async throws {
+        try await withApp(try await makeApp()) { app in
+            var noVersion = modernHeaders(method: "ping")
+            noVersion.remove(name: MCPHeader.protocolVersion)
+            let otherVersion = modernHeaders(method: "ping", version: MCPProtocol.version)
+            let callBody = modernBody(method: "tools/call", extraParams: #""name":"list_courses","arguments":{},"#)
+            let cases: [(HTTPHeaders, String, String)] = [
+                (noVersion, modernBody(method: "ping"), "header is required"),
+                (otherVersion, modernBody(method: "ping"), "does not match"),
+                (
+                    modernHeaders(method: "tools/call", name: "=?base64?not valid base64!?="), callBody,
+                    "not valid base64"
+                ),
+            ]
+            for (headers, body, phrase) in cases {
+                try await app.asyncTest(.POST, "/mcp", headers: headers, body: ByteBuffer(string: body)) {
+                    res async throws in
+                    #expect(res.status == .badRequest)
+                    let error = try errorFields(res.body.string)
+                    #expect(error["code"] == .int(JSONRPCError.headerMismatchCode))
+                    guard case .string(let message)? = error["message"] else {
+                        Issue.record("header mismatch carried no message: \(res.body.string)")
+                        return
+                    }
+                    #expect(message.contains(phrase))
+                }
+            }
+        }
+    }
+
     @Test func base64SentinelNameHeaderIsDecodedBeforeComparing() async throws {
         // A value that cannot ride in a plain ASCII header travels in the
         // =?base64?…?= sentinel; the server must decode before comparing.
