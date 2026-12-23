@@ -13,6 +13,16 @@ import Testing
 
 @Suite struct MCPTimeLimitOverrideTests {
 
+    /// The other tests read the bounds from the constant, so they cannot see
+    /// a change to the bounds. The range is the MCP contract that every
+    /// description states, so it is pinned here.
+    @Test func theRangeIsOneToSixHundredSeconds() throws {
+        #expect(mcpTimeLimitRange == 1...600)
+        #expect(mcpTimeLimitRangeText == "1–600")
+        #expect(try validateTimeLimitSeconds(600) == 600)
+        #expect(throws: MCPToolError.self) { try validateTimeLimitSeconds(0) }
+    }
+
     @Test func anOmittedOverrideIsUnchanged() throws {
         #expect(try parseTimeLimitOverride(nil, field: "f") == .unchanged)
     }
@@ -81,6 +91,7 @@ import Testing
                     Issue.record("\(path) is not a schema object")
                     continue
                 }
+                #expect(members["type"] == .string("integer"), "\(path) is not an integer")
                 #expect(members["minimum"] == .int(0), "\(path) has no lower bound of 0")
                 #expect(members["maximum"] == .int(mcpTimeLimitRange.upperBound), "\(path) has the wrong upper bound")
                 guard case .string(let description)? = members["description"] else {
