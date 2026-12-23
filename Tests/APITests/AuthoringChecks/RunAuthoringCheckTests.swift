@@ -145,6 +145,21 @@ import Testing
         #expect(findings.first?.suggestedFix?.contains("at least 12 s") == true)
     }
 
+    @Test func timingMarginReadsTheEntryLimitAndReportsOnlyOverHalf() throws {
+        var snapshot = AuthoringSnapshot(manifest: try manifest(twoTests))
+        // test_a: exactly half of the assignment's 10 s, which is not over half.
+        // test_b: 2.14 s of its own 4 s, which is over half of 4 s but not of 10 s.
+        snapshot.solutionRun = run([outcome("test_a", .pass, ms: 5000), outcome("test_b", .pass, ms: 2140)])
+        let findings = TimingMarginCheck().findings(in: snapshot)
+        #expect(findings.map(\.location) == [.suiteItem("test_b.py")])
+        let finding = try #require(findings.first)
+        #expect(finding.checkID == "timing.margin")
+        #expect(finding.severity == .warning)
+        #expect(finding.message.contains("took 2.1 s of the 4 s limit on test_b.py,"))
+        // 2.14 s at a margin of one half asks for 4.28 s, rounded up.
+        #expect(finding.suggestedFix == "Raise the time limit to at least 5 s, or make the test faster.")
+    }
+
     @Test func timingMarginIgnoresATimedOutTest() throws {
         var snapshot = AuthoringSnapshot(manifest: try manifest(twoTests))
         snapshot.solutionRun = run([outcome("test_b", .timeout, ms: 4000)])
