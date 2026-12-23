@@ -208,6 +208,37 @@ import VaporTesting
                 .all()
             #expect(audits.count == 1)
             #expect(audits.first?.targetID == assignment.id?.uuidString)
+            let metadata = try #require(audits.first?.metadataDictionary)
+            #expect(metadata["previous"] == "classActivity")
+            #expect(metadata["current"] == "assignment")
+            #expect(metadata["via"] == "mcp")
+        }
+    }
+
+    /// A row that stores no type records its previous type as "none", and a
+    /// change to the type the row already declares writes no audit record.
+    @Test func aTypeChangeRecordsNoneForNoTypeAndSkipsAnUnchangedType() async throws {
+        try await withTestApp { app in
+            let assignment = try await seedMCPAssignment(
+                on: app, setupID: "setup_rule_none", manifest: Self.workerManifest)
+            assignment.assignmentTypeRaw = nil
+            try await assignment.save(on: app.db)
+
+            let out = try await UpdateAssignmentTool().execute(
+                .init(assignmentPublicID: assignment.publicID, assignmentType: "lab"), mcpContext(app))
+            #expect(out.assignmentType == "lab")
+            _ = try await UpdateAssignmentTool().execute(
+                .init(assignmentPublicID: assignment.publicID, assignmentType: "lab"), mcpContext(app))
+
+            let stored = try #require(try await APIAssignment.find(assignment.id, on: app.db))
+            #expect(stored.declaredAssignmentType == .lab)
+            let audits = try await APIAuditLogEntry.query(on: app.db)
+                .filter(\.$action == AuditAction.assignmentTypeChanged.rawValue)
+                .all()
+            #expect(audits.count == 1, "a change to the same type writes no audit record")
+            let metadata = try #require(audits.first?.metadataDictionary)
+            #expect(metadata["previous"] == "none")
+            #expect(metadata["current"] == "lab")
         }
     }
 
