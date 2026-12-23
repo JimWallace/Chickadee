@@ -422,6 +422,44 @@ import VaporTesting
         let bare = MCPRequestMeta.extract(fromParams: .object(["name": .string("x")]))
         #expect(!bare.declaresModernProtocol)
         #expect(bare.protocolVersion == nil)
+        #expect(!bare.hasClientCapabilities)
+        #expect(bare.clientName == nil)
+        #expect(bare.clientVersion == nil)
+    }
+
+    @Test func metaExtractionUsesTheSpecKeysAndOnlyFieldsOfTheRightType() {
+        // The spec fixes these key names, so a client that sends them as text
+        // must match. A version or client info of the wrong JSON type reads as
+        // absent.
+        #expect(MCPMetaKey.protocolVersion == "io.modelcontextprotocol/protocolVersion")
+        #expect(MCPMetaKey.clientInfo == "io.modelcontextprotocol/clientInfo")
+        #expect(MCPMetaKey.clientCapabilities == "io.modelcontextprotocol/clientCapabilities")
+        #expect(MCPMetaKey.serverInfo == "io.modelcontextprotocol/serverInfo")
+
+        let capabilitiesOnly = MCPRequestMeta.extract(
+            fromParams: .object([
+                "_meta": .object([
+                    "io.modelcontextprotocol/protocolVersion": .int(20_260_728),
+                    "io.modelcontextprotocol/clientInfo": .string("ExampleClient"),
+                    "io.modelcontextprotocol/clientCapabilities": .object([:]),
+                ])
+            ]))
+        #expect(capabilitiesOnly.protocolVersion == nil)
+        #expect(!capabilitiesOnly.declaresModernProtocol)
+        #expect(capabilitiesOnly.hasClientCapabilities)
+        #expect(capabilitiesOnly.clientName == nil)
+
+        let nameOnly = MCPRequestMeta.extract(
+            fromParams: .object([
+                "_meta": .object([
+                    "io.modelcontextprotocol/protocolVersion": .string("2026-07-28"),
+                    "io.modelcontextprotocol/clientInfo": .object(["name": .string("ExampleClient")]),
+                ])
+            ]))
+        #expect(nameOnly.protocolVersion == "2026-07-28")
+        #expect(!nameOnly.hasClientCapabilities)
+        #expect(nameOnly.clientName == "ExampleClient")
+        #expect(nameOnly.clientVersion == nil)
     }
 
     @Test func malformedBase64SentinelIsRejectedNotPassedThrough() {
