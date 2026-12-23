@@ -148,7 +148,7 @@ import VaporTesting
         let path = "/internal/worker/ping"
         let body = ByteBuffer(string: #"{"ok":true}"#)
         let headers = workerHMACHeaders(
-            method: .POST, path: path, body: body, workerSecret: "  ",
+            method: .POST, path: path, body: body, workerSecret: "",
             workerID: workerID, timestamp: Int64(Date().timeIntervalSince1970), nonce: UUID().uuidString)
 
         try await withApp(try await makeApp()) { app in

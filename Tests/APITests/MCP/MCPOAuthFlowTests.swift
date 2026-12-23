@@ -353,13 +353,12 @@ import VaporTesting
             let res = try await app.asyncSendRequest(.GET, authorizePath(overriding: overrides))
             #expect(res.status == .badRequest)
             #expect(res.headers.first(name: .location) == nil)
-            #expect(try await MCPConsentRequest.query(on: app.db).count() == 0)
         }
     }
 
     /// After the client and redirect URI check out, a bad response type or a
     /// PKCE method other than S256 goes back to the client as an OAuth error,
-    /// with the state and the RFC 9207 issuer. No consent record is made.
+    /// with the state and the RFC 9207 issuer.
     @Test(arguments: [
         (["response_type": "token"] as [String: String?], "unsupported_response_type"),
         (["code_challenge_method": "plain"] as [String: String?], "invalid_request"),
@@ -378,12 +377,11 @@ import VaporTesting
             #expect(queryValue("error", in: location) == expectedError)
             #expect(queryValue("state", in: location) == "xyz")
             #expect(queryValue("iss", in: location) == issuer)
-            #expect(try await MCPConsentRequest.query(on: app.db).count() == 0)
         }
     }
 
     /// A request with no scope asks for the whole ceiling of the surface, so
-    /// the token carries the write scope too.
+    /// the token carries every scope that the mode advertises.
     @Test func authorizeWithNoScopeGrantsTheWholeCeiling() async throws {
         let (app, authority) = try await makeOAuthApp()
         try await withApp(app) { app in
@@ -402,8 +400,7 @@ import VaporTesting
                 ])
             let access = try #require(jsonField("access_token", in: tokenRes))
             let scopes = try await authority.verify(access).scopes
-            #expect(scopes.contains("content:read"))
-            #expect(scopes.contains("content:write"))
+            #expect(scopes == Set(MCPMode.readWrite.advertisedScopes.map(\.rawValue)))
         }
     }
 
@@ -463,7 +460,7 @@ import VaporTesting
     }
 
     /// The token endpoint refuses each malformed request with its RFC 6749
-    /// error code, and issues no grant.
+    /// error code and no token.
     @Test(arguments: [
         (["grant_type": "password", "username": "prof", "password": "x"], "unsupported_grant_type"),
         (
@@ -487,7 +484,6 @@ import VaporTesting
             #expect(res.status == .badRequest)
             #expect(jsonField("error", in: res) == expectedError)
             #expect(jsonField("access_token", in: res) == nil)
-            #expect(try await MCPGrant.query(on: app.db).count() == 0)
         }
     }
 

@@ -269,26 +269,35 @@ import VaporTesting
             noVersion.remove(name: MCPHeader.protocolVersion)
             let otherVersion = modernHeaders(method: "ping", version: MCPProtocol.version)
             let callBody = modernBody(method: "tools/call", extraParams: #""name":"list_courses","arguments":{},"#)
-            let cases: [(HTTPHeaders, String, String)] = [
-                (noVersion, modernBody(method: "ping"), "header is required"),
-                (otherVersion, modernBody(method: "ping"), "does not match"),
-                (
-                    modernHeaders(method: "tools/call", name: "=?base64?not valid base64!?="), callBody,
-                    "not valid base64"
-                ),
+            struct Case {
+                let headers: HTTPHeaders
+                let body: String
+                let header: String
+                let phrase: String
+            }
+            let cases = [
+                Case(
+                    headers: noVersion, body: modernBody(method: "ping"),
+                    header: MCPHeader.protocolVersion, phrase: "header is required"),
+                Case(
+                    headers: otherVersion, body: modernBody(method: "ping"),
+                    header: MCPHeader.protocolVersion, phrase: "does not match"),
+                Case(
+                    headers: modernHeaders(method: "tools/call", name: "=?base64?not valid base64!?="),
+                    body: callBody, header: MCPHeader.name, phrase: "not valid base64"),
             ]
-            for (headers, body, phrase) in cases {
-                try await app.asyncTest(.POST, "/mcp", headers: headers, body: ByteBuffer(string: body)) {
-                    res async throws in
-                    #expect(res.status == .badRequest)
-                    let error = try errorFields(res.body.string)
-                    #expect(error["code"] == .int(JSONRPCError.headerMismatchCode))
-                    guard case .string(let message)? = error["message"] else {
-                        Issue.record("header mismatch carried no message: \(res.body.string)")
-                        return
-                    }
-                    #expect(message.contains(phrase))
+            for check in cases {
+                let res = try await app.asyncSendRequest(
+                    .POST, "/mcp", headers: check.headers, body: ByteBuffer(string: check.body))
+                #expect(res.status == .badRequest)
+                let error = try errorFields(res.body.string)
+                #expect(error["code"] == .int(JSONRPCError.headerMismatchCode))
+                guard case .string(let message)? = error["message"] else {
+                    Issue.record("header mismatch carried no message: \(res.body.string)")
+                    continue
                 }
+                #expect(message.contains(check.header))
+                #expect(message.contains(check.phrase))
             }
         }
     }
