@@ -14,7 +14,7 @@ import Vapor
 
 @testable import APIServer
 
-@Suite(.serialized) struct SolutionResolverTests {
+@Suite(.serialized, .timeLimit(.minutes(2))) struct SolutionResolverTests {
 
     private let draftNotebook = #"""
         {"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[
@@ -64,6 +64,12 @@ import Vapor
         try await withTestApp { app in
             let (assignment, _) = try await draftOnlyAssignment(on: app)
             #expect(try await loadExistingSolution(assignment: assignment, on: app.db) == nil)
+            // The draft is on disk under this setups directory, and the
+            // validation sources still do not search it.
+            #expect(
+                try await resolveSolution(
+                    at: SolutionLocation(assignment), sources: SolutionSource.validationRuns, db: app.db,
+                    testSetupsDirectory: app.testSetupsDirectory) == nil)
         }
     }
 
@@ -218,6 +224,24 @@ import Vapor
                     at: SolutionLocation(assignment), sources: SolutionSource.any, db: app.db,
                     testSetupsDirectory: app.testSetupsDirectory))
             #expect(found.source == .draft)
+        }
+    }
+
+    /// From the setup zip, only an entry named `solution.*` is the solution,
+    /// not the first entry. `zip -r` takes the order from the file system;
+    /// on APFS `data.csv` comes first, so the test sees a "first entry" bug.
+    @Test func theZipSolutionIsTheEntryNamedSolution() async throws {
+        try await withTestApp { app in
+            let (assignment, setup) = try await draftOnlyAssignment(on: app)
+            try await writeZipFixture(
+                at: setup.zipPath, entries: [("data.csv", "a,b\n1,2\n"), ("solution.ipynb", draftNotebook)])
+
+            let found = try #require(
+                try await resolveSolution(
+                    at: SolutionLocation(assignment), setup: setup, sources: [.setupZip], db: app.db,
+                    testSetupsDirectory: app.testSetupsDirectory))
+            #expect(found.filename == "solution.ipynb")
+            #expect(found.data == Data(draftNotebook.utf8))
         }
     }
 

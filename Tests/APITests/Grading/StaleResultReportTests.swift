@@ -252,6 +252,10 @@ import VaporTesting
             name: "a pending row is not claimed", status: .pending, holder: nil, assigned: false,
             reportingRunner: "runner-a", token: .none, expected: .notClaimed),
         ClaimCase(
+            name: "a pending row with a claim time and a runner is not claimed", status: .pending,
+            holder: "runner-a", assigned: true, reportingRunner: "runner-a", token: .current,
+            expected: .notClaimed),
+        ClaimCase(
             name: "an assigned row with no claim time is not claimed", status: .assigned, holder: "runner-a",
             assigned: false, reportingRunner: "runner-a", token: .none, expected: .notClaimed),
         ClaimCase(
