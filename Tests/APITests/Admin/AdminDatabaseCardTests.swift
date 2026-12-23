@@ -307,4 +307,74 @@ import VaporTesting
             #expect(one == "Previously MCP pool no separate role, locale provider libc.")
         }
     }
+
+    @Test func eachFieldHasItsKeyLabelAndText() async throws {
+        try await withApp(app) { _ in
+            let off = fingerprint()
+            #expect(
+                off.fields.map(\.key) == [
+                    "server_version", "data_checksums", "max_connections", "pg_stat_statements", "server_encoding",
+                    "collation", "mcp_pool_separate_role", "locale_provider",
+                ])
+            #expect(
+                off.fields.map(\.label) == [
+                    "PostgreSQL", "Data checksums", "Max connections", "pg_stat_statements", "Encoding", "Collation",
+                    "MCP pool", "Locale provider",
+                ])
+            #expect(
+                off.fields.map(\.value) == [
+                    "16.4", "on", "200", "not loaded", "UTF8", "C", "no separate role", nil,
+                ])
+            let on = DatabaseFingerprint(
+                serverVersion: "17.2", dataChecksums: false, maxConnections: 50, statStatementsLoaded: true,
+                serverEncoding: "SQL_ASCII", collation: "en", mcpPoolSeparateRole: true, localeProvider: "icu")
+            #expect(
+                on.fields.map(\.value) == [
+                    "17.2", "off", "50", "loaded", "SQL_ASCII", "en", "separate role", "icu",
+                ])
+        }
+    }
+
+    @Test func aLabelReadsInASentenceInLowerCaseUnlessItsFirstWordIsANameInCapitals() async throws {
+        try await withApp(app) { _ in
+            func inSentence(_ label: String) -> String {
+                DatabaseFingerprint.Change(key: "k", label: label, old: "a", new: "b").labelInSentence
+            }
+            #expect(inSentence("Max connections") == "max connections")
+            #expect(inSentence("PostgreSQL") == "PostgreSQL")
+            #expect(inSentence("MCP pool") == "MCP pool")
+            #expect(inSentence("Locale Provider") == "locale Provider", "only the first word is checked")
+            #expect(inSentence("pg_stat_statements") == "pg_stat_statements")
+            #expect(inSentence("").isEmpty)
+        }
+    }
+
+    @Test func aFieldThatIsNilOnEitherSideIsNotAChange() async throws {
+        try await withApp(app) { _ in
+            let untracked = fingerprint()
+            let tracked = withProvider(fingerprint())
+            #expect(tracked.changes(from: untracked).isEmpty)
+            #expect(untracked.changes(from: tracked).isEmpty)
+            #expect(tracked.changes(from: tracked).isEmpty, "an equal value is not a change")
+            #expect(tracked.auditMetadata(from: tracked) == ["changed": ""])
+        }
+    }
+
+    @Test func theAuditMetadataNamesEachChangedKeyAndItsOldAndNewValue() async throws {
+        try await withApp(app) { _ in
+            let before = fingerprint()
+            let after = fingerprint(version: "18.1", maxConnections: 300)
+            #expect(
+                after.changes(from: before) == [
+                    .init(key: "server_version", label: "PostgreSQL", old: "16.4", new: "18.1"),
+                    .init(key: "max_connections", label: "Max connections", old: "200", new: "300"),
+                ])
+            #expect(
+                after.auditMetadata(from: before) == [
+                    "changed": "server_version, max_connections",
+                    "server_version": "16.4 → 18.1",
+                    "max_connections": "200 → 300",
+                ])
+        }
+    }
 }
