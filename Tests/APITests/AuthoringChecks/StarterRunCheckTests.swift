@@ -67,6 +67,15 @@ import Testing
         #expect(StarterDidNotRunCheck().findings(in: ran).isEmpty)
     }
 
+    @Test func aStarterThatDidNotRunIsAnAssignmentWarningWithAFix() throws {
+        let snapshot = try snapshot(starter: run([]))
+        let finding = try #require(StarterDidNotRunCheck().findings(in: snapshot).first)
+        #expect(finding.severity == .warning)
+        #expect(finding.location == .assignment)
+        #expect(finding.message.contains("did not run against the suite: no test ran. "))
+        #expect(finding.suggestedFix?.hasPrefix("Make the starter notebook build as handed out.") == true)
+    }
+
     // MARK: - starter.errorsInsteadOfFails
 
     @Test func gradedTestsThatErrorOnTheStarterAreListedOnce() throws {
