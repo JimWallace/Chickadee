@@ -20,7 +20,10 @@ final class APIResult: Model, Content, @unchecked Sendable {
     // persist together; read the blob via `loadCollectionJSON(on:)`.
 
     /// "worker" (official, authoritative) or "browser" (student preview).
-    /// Nil on rows created before this migration — treated as "worker".
+    /// The `results.source` column is NOT NULL (`CreateResults`), so a saved
+    /// row always has a value and an insert that leaves it nil is refused.
+    /// The property stays optional only because it is an `@OptionalField`;
+    /// readers that fall back to "worker" on nil never see that case.
     @OptionalField(key: "source")
     var source: String?
 
