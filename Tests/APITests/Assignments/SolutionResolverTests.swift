@@ -143,4 +143,100 @@ import Vapor
                     assignment: assignment, db: app.db, testSetupsDirectory: directory))
         }
     }
+
+    /// Stores a submission of `kind` whose file holds `contents`, submitted
+    /// `secondsAgo` seconds ago.
+    private func storeSubmission(
+        _ id: String, setupID: String, kind: String, filename: String, contents: String,
+        secondsAgo: Double, on app: Application
+    ) async throws {
+        let path = app.submissionsDirectory + "\(id).ipynb"
+        try Data(contents.utf8).write(to: URL(fileURLWithPath: path))
+        try await APISubmission(
+            id: id, testSetupID: setupID, zipPath: path, attemptNumber: 1,
+            filename: filename, userID: nil, kind: kind
+        ).save(on: app.db)
+        try await APISubmission.query(on: app.db).filter(\.$id == id)
+            .set(\.$submittedAt, to: Date().addingTimeInterval(-secondsAgo)).update()
+    }
+
+    /// With no linked run, a validation run uses the newest validation
+    /// submission of this setup. An older one, a newer student submission and
+    /// a newer validation run of another setup are not it.
+    @Test func theNewestValidationRunOfThisSetupIsTheFallback() async throws {
+        try await withTestApp { app in
+            let (assignment, _) = try await draftOnlyAssignment(on: app)
+            _ = try await makeTestSetup(on: app, id: "setup_other_sol", courseID: assignment.courseID)
+            let validation = APISubmission.Kind.validation
+            try await storeSubmission(
+                "sub_old", setupID: "setup_draft_sol", kind: validation, filename: "old.ipynb",
+                contents: draftNotebook, secondsAgo: 300, on: app)
+            try await storeSubmission(
+                "sub_new", setupID: "setup_draft_sol", kind: validation, filename: "new.ipynb",
+                contents: draftNotebook, secondsAgo: 200, on: app)
+            try await storeSubmission(
+                "sub_student", setupID: "setup_draft_sol", kind: APISubmission.Kind.student,
+                filename: "student.ipynb", contents: draftNotebook, secondsAgo: 100, on: app)
+            try await storeSubmission(
+                "sub_other", setupID: "setup_other_sol", kind: validation, filename: "other.ipynb",
+                contents: draftNotebook, secondsAgo: 50, on: app)
+
+            let found = try #require(
+                try await resolveSolution(
+                    at: SolutionLocation(assignment), sources: SolutionSource.validationRuns, db: app.db,
+                    testSetupsDirectory: app.testSetupsDirectory))
+            #expect(found.source == .newestValidation)
+            #expect(found.filename == "new.ipynb")
+        }
+    }
+
+    /// An empty file is not a solution, in any source: the search goes on to
+    /// the next source.
+    @Test func anEmptyFileIsNotASolution() async throws {
+        try await withTestApp { app in
+            let (assignment, setup) = try await draftOnlyAssignment(on: app)
+            let draftURL = URL(
+                fileURLWithPath: draftSolutionNotebookPath(
+                    testSetupsDirectory: app.testSetupsDirectory, setupID: "setup_draft_sol"))
+            try Data().write(to: draftURL)
+            try await writeZipFixture(
+                at: setup.zipPath, entries: [("test.sh", "exit 0\n"), ("solution.ipynb", "")])
+            try await storeSubmission(
+                "sub_empty", setupID: "setup_draft_sol", kind: APISubmission.Kind.validation,
+                filename: "empty.ipynb", contents: "", secondsAgo: 10, on: app)
+            assignment.validationSubmissionID = "sub_empty"
+            try await assignment.save(on: app.db)
+
+            #expect(
+                try await resolveSolution(
+                    at: SolutionLocation(assignment), sources: SolutionSource.any, db: app.db,
+                    testSetupsDirectory: app.testSetupsDirectory) == nil)
+
+            try Data(draftNotebook.utf8).write(to: draftURL)
+            let found = try #require(
+                try await resolveSolution(
+                    at: SolutionLocation(assignment), sources: SolutionSource.any, db: app.db,
+                    testSetupsDirectory: app.testSetupsDirectory))
+            #expect(found.source == .draft)
+        }
+    }
+
+    /// The search order is fixed by `SolutionSource`, not by the order in
+    /// which a caller lists the sources.
+    @Test func theCallersOrderDoesNotChangeTheSearchOrder() async throws {
+        try await withTestApp { app in
+            let (assignment, _) = try await draftOnlyAssignment(on: app)
+            try await storeSubmission(
+                "sub_linked_order", setupID: "setup_draft_sol", kind: APISubmission.Kind.validation,
+                filename: "validated.ipynb", contents: draftNotebook, secondsAgo: 10, on: app)
+            assignment.validationSubmissionID = "sub_linked_order"
+            try await assignment.save(on: app.db)
+
+            let found = try #require(
+                try await resolveSolution(
+                    at: SolutionLocation(assignment), sources: [.draft, .linkedValidation], db: app.db,
+                    testSetupsDirectory: app.testSetupsDirectory))
+            #expect(found.source == .linkedValidation)
+        }
+    }
 }
