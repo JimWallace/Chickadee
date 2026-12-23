@@ -84,6 +84,52 @@ import Testing
         #expect(messages.contains { $0.contains("\"Shape\"") && $0.contains("does not evaluate") })
     }
 
+    /// A test-passes condition with no target names no test. Each dangling
+    /// condition of one achievement is reported.
+    @Test func eachDanglingTestPassConditionIsReported() throws {
+        let findings = AchievementReachabilityCheck().findings(
+            in: try snapshot(achievements: [
+                badge(
+                    "Both",
+                    [
+                        .init(signal: .testPass, comparator: .atLeast, value: 1),
+                        .init(
+                            signal: .testPass, comparator: .atLeast, value: 1,
+                            target: .init(kind: .testPass, ref: "test_z.py")),
+                    ])
+            ]))
+        #expect(findings.count == 2)
+        #expect(findings.first?.message.contains("its test-passes condition names no test.") == true)
+        #expect(findings.last?.message.contains("\"test_z.py\", which is not in the suite") == true)
+    }
+
+    /// A class goal whose test-passes condition dangles is also of a shape
+    /// that the sweep does not evaluate. It is reported once, for the
+    /// dangling reference.
+    @Test func aClassGoalWithADanglingTestIsReportedOnce() throws {
+        let findings = AchievementReachabilityCheck().findings(
+            in: try snapshot(achievements: [
+                classGoal(
+                    "Goal",
+                    [
+                        .init(
+                            signal: .testPass, comparator: .atLeast, value: 1,
+                            target: .init(kind: .testPass, ref: "test_z.py"))
+                    ])
+            ]))
+        #expect(findings.count == 1)
+        #expect(findings.first?.message.contains("test_z.py") == true)
+    }
+
+    /// A union goal of a shape that the sweep does not evaluate is reported
+    /// for its shape only, even when its count is also too high.
+    @Test func anUnevaluableUnionGoalIsNotAlsoCheckedForItsCount() throws {
+        let goal = classGoal("Most", [.init(signal: .itemsCovered, comparator: .atMost, value: 9)])
+        let messages = AchievementReachabilityCheck().findings(in: try snapshot(achievements: [goal])).map(\.message)
+        #expect(messages.count == 1)
+        #expect(messages.first?.contains("does not evaluate") == true)
+    }
+
     // MARK: - points.noGradedTest
 
     @Test func noGradedTestFiresOnlyWhenEveryTestIsWorthZero() throws {
@@ -124,6 +170,47 @@ import Testing
             "back = pd.read_csv(\"out.csv\")",
         ]
         #expect(MissingDataFileCheck().findings(in: snapshot).isEmpty)
+    }
+
+    /// A file extension is matched without regard to case, the fix names the
+    /// file, and an absolute path is outside the workspace, so it is not
+    /// reported.
+    @Test func anUppercaseExtensionIsReadAndAnAbsolutePathIsNot() throws {
+        var snapshot = try snapshot()
+        snapshot.setupZipEntries = ["test_a.py"]
+        snapshot.notebookCodeCells = [
+            "df = pd.read_csv(\"Visits.CSV\")\nsys_df = pd.read_csv(\"/srv/data/vitals.csv\")"
+        ]
+        let findings = MissingDataFileCheck().findings(in: snapshot)
+        #expect(findings.map(\.location) == [.notebookCell(0)])
+        #expect(findings.first?.message.contains("opens Visits.CSV") == true)
+        #expect(findings.first?.suggestedFix?.contains("Add Visits.CSV as a support file") == true)
+    }
+
+    /// A binary or append mode, and a writer whose name is capitalized, make
+    /// the file. A read in an earlier cell of a file that a later cell writes
+    /// is not reported either.
+    @Test func everyWriteFormMakesTheFileInAnyCell() throws {
+        var snapshot = try snapshot()
+        snapshot.setupZipEntries = ["test_a.py"]
+        snapshot.notebookCodeCells = [
+            "first = pd.read_csv(\"later.csv\")",
+            "with open(\"raw.dat\", \"wb\") as f:\n    pass\nwith open(\"log.txt\", \"a\") as f:\n    pass",
+            "with pd.ExcelWriter(\"report.xlsx\") as w:\n    pass\nsummary.to_csv(\"later.csv\")",
+            "raw = open(\"raw.dat\")\nlog = open(\"log.txt\")\nreport = pd.read_excel(\"report.xlsx\")",
+        ]
+        #expect(MissingDataFileCheck().findings(in: snapshot).isEmpty)
+    }
+
+    /// The write test is per line: a write on one line of a cell does not
+    /// hide a read on another line of the same cell.
+    @Test func aWriteHidesOnlyTheFilesOnItsOwnLine() throws {
+        var snapshot = try snapshot()
+        snapshot.setupZipEntries = ["test_a.py"]
+        snapshot.notebookCodeCells = ["df = pd.read_csv(\"visits.csv\")\ndf.to_csv(\"out.csv\")"]
+        let findings = MissingDataFileCheck().findings(in: snapshot)
+        #expect(findings.map(\.location) == [.notebookCell(0)])
+        #expect(findings.first?.message.contains("opens visits.csv") == true)
     }
 
     @Test func anUnreadableZipSkipsTheFileCheck() throws {
