@@ -57,6 +57,23 @@ import Testing
         #expect(findings[1].message.contains("could not be read"))
     }
 
+    @Test func variantFailureSkipsAPendingVariantAndListsEveryOutcomeThatDidNotPass() throws {
+        var snapshot = AuthoringSnapshot(manifest: try manifest(twoTests))
+        snapshot.variants = [
+            .init(
+                variantIndex: 0, seedHex: "aa", status: ValidationVariant.Status.pending,
+                run: run([outcome("test_a", .fail)])),
+            .init(
+                variantIndex: 1, seedHex: "bb", status: ValidationVariant.Status.failed,
+                run: run([outcome("test_a", .error), outcome("test_b", .timeout), outcome("test_c", .pass)])),
+        ]
+        let findings = VariantFailureCheck().findings(in: snapshot)
+        #expect(findings.map(\.checkID) == ["validation.variantFailed"])
+        #expect(findings.map(\.severity) == [.error])
+        #expect(findings.map(\.location) == [.assignment])
+        #expect(findings.first?.message.hasSuffix("Failing: test_a, test_b.") == true)
+    }
+
     // MARK: - starter.passesGradedTest
 
     @Test func starterPassReportsOnlyGradedTestsTheSolutionAlsoPasses() throws {
