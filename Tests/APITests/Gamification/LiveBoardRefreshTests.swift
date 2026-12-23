@@ -259,6 +259,116 @@ import VaporTesting
         #expect(snapshot.digest == "d")
     }
 
+    // MARK: - The fingerprint
+
+    @Test func theRowsTokenRoundsOnlyTheLastBitsOfTheSum() {
+        func fingerprint(
+            count: Int = 2, sum: Double = 0.3, latest: Double = 1_800_000_000.25, staff: String? = nil
+        ) -> LiveBoardFingerprint {
+            LiveBoardFingerprint(entryCount: count, metricSum: sum, latestReachedAt: latest, staffCounts: staff)
+        }
+        let base = fingerprint()
+        // Postgres can add the rows in another order, which changes only
+        // the last bits of the sum.
+        #expect(0.1 + 0.2 != 0.3)
+        #expect(fingerprint(sum: 0.1 + 0.2).rowsToken == base.rowsToken)
+        let variants = [
+            fingerprint(count: 3),
+            fingerprint(sum: 0.300_01),
+            fingerprint(latest: 1_800_000_000.5),
+        ]
+        for variant in variants {
+            #expect(variant.rowsToken != base.rowsToken, "\(variant)")
+        }
+        #expect(base.token == base.rowsToken)
+        let staff = fingerprint(staff: "4:9")
+        #expect(staff.rowsToken == base.rowsToken)
+        #expect(staff.token == "\(base.rowsToken):4:9")
+    }
+
+    @Test func theFingerprintReadsOnlyItsOwnBoard() async throws {
+        try await withBoardApp { app in
+            let user = try await makeTestUser(on: app, username: "lbr_fp_user", role: "student")
+            let userID = try user.requireID()
+            try await wrInsertSetup(id: "lbr_fp", on: app)
+            try await wrInsertSetup(id: "lbr_fp_other", on: app)
+            let reached = Date(timeIntervalSince1970: 1_800_000_000.5)
+            try await APILeaderboardEntry(
+                testSetupID: "lbr_fp", userID: userID, submissionID: "lbr_fp_a", metric: 12.5, reachedAt: reached
+            ).save(on: app.db)
+            try await APILeaderboardEntry(
+                testSetupID: "lbr_fp_other", userID: userID, submissionID: "lbr_fp_b", metric: 900,
+                reachedAt: reached.addingTimeInterval(3600)
+            ).save(on: app.db)
+            let groupA = UUID()
+            for (group, metric, offset) in [(groupA, 4.0, 60.0), (groupA, 3.0, 30.0), (UUID(), 50.0, 7200.0)] {
+                let row = APIGroupLeaderboardEntry()
+                row.testSetupID = "lbr_fp"
+                row.groupID = group
+                row.userID = try await makeTestUser(
+                    on: app, username: "lbr_fp_\(Int(metric))", role: "student"
+                ).requireID()
+                row.submissionID = "lbr_fp_g\(Int(metric))"
+                row.metric = metric
+                row.reachedAt = reached.addingTimeInterval(offset)
+                try await row.save(on: app.db)
+            }
+
+            let board = try #require(
+                try await LiveBoardFingerprint.read(
+                    testSetupID: "lbr_fp", groupID: nil, staffCountsIn: nil, on: app.db))
+            #expect(board.entryCount == 1)
+            #expect(board.metricSum == 12.5)
+            #expect(board.latestReachedAt == reached.timeIntervalSince1970)
+            #expect(board.staffCounts == nil)
+
+            let group = try #require(
+                try await LiveBoardFingerprint.read(
+                    testSetupID: "lbr_fp", groupID: groupA, staffCountsIn: nil, on: app.db))
+            #expect(group.entryCount == 2)
+            #expect(group.metricSum == 7)
+            #expect(group.latestReachedAt == reached.addingTimeInterval(60).timeIntervalSince1970)
+
+            let empty = try #require(
+                try await LiveBoardFingerprint.read(
+                    testSetupID: "lbr_fp_none", groupID: nil, staffCountsIn: nil, on: app.db))
+            #expect(empty == LiveBoardFingerprint(entryCount: 0, metricSum: 0, latestReachedAt: 0, staffCounts: nil))
+        }
+    }
+
+    @Test func theStaffCountsAreTheSetupsSubmissionsAndTheCoursesEnrollments() async throws {
+        try await withBoardApp { app in
+            let setup = try await wrInsertSetup(id: "lbr_fpc", on: app)
+            try await wrInsertSetup(id: "lbr_fpc_other", on: app)
+            let other = try await makeTestCourse(on: app, code: "LBRFP2")
+            var users: [APIUser] = []
+            for index in 0..<3 {
+                let user = try await makeTestUser(on: app, username: "lbr_fpc_\(index)", role: "student")
+                try await wrEnrollUser(user, on: app)
+                users.append(user)
+            }
+            try await APICourseEnrollment(
+                userID: try users[0].requireID(), courseID: try other.requireID(), role: .student
+            ).save(on: app.db)
+            for index in 0..<2 {
+                _ = try await makeTestSubmission(
+                    on: app, id: "lbr_fpc_s\(index)", setupID: "lbr_fpc", userID: try users[index].requireID())
+            }
+            for index in 0..<4 {
+                _ = try await makeTestSubmission(
+                    on: app, id: "lbr_fpc_o\(index)", setupID: "lbr_fpc_other", userID: try users[0].requireID())
+            }
+            let enrolled = try await APICourseEnrollment.query(on: app.db)
+                .filter(\.$course.$id == setup.courseID).count()
+            #expect(enrolled != 2)
+
+            let fingerprint = try #require(
+                try await LiveBoardFingerprint.read(
+                    testSetupID: "lbr_fpc", groupID: nil, staffCountsIn: setup.courseID, on: app.db))
+            #expect(fingerprint.staffCounts == "2:\(enrolled)")
+        }
+    }
+
     // MARK: - The pieces
 
     @Test(arguments: [
