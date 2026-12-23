@@ -125,6 +125,51 @@ import VaporTesting
         }
     }
 
+    private func writeFile(_ path: String, bytes: Int) throws {
+        let url = URL(fileURLWithPath: tmpRoot + "/" + path)
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 0x61, count: bytes).write(to: url)
+    }
+
+    /// A protected file in a folder of the setup is left out by its whole
+    /// path below the setup folder. Files at every depth that are not
+    /// protected count.
+    @Test func aProtectedFileInAFolderDoesNotCountTowardTheQuota() async throws {
+        try await withApp(app) { _ in
+            try writeFile("walk/setup_a/data/cases.csv", bytes: 500)
+            try writeFile("walk/setup_a/notes/todo.txt", bytes: 7)
+            try writeFile("walk/setup_a/answer.txt", bytes: 3)
+            try writeFile("walk/loose.txt", bytes: 2)
+            let root = URL(fileURLWithPath: tmpRoot + "/walk", isDirectory: true).standardizedFileURL
+
+            #expect(
+                UserFolderUsage.countWritableBytes(rootURL: root, protected: ["setup_a": ["data/cases.csv"]])
+                    == 12)
+            #expect(UserFolderUsage.countWritableBytes(rootURL: root, protected: [:]) == 512)
+        }
+    }
+
+    /// A user folder reached through a linked parent folder is counted as
+    /// it is through its real path, protected files left out. The walk can
+    /// report the files under either path.
+    @Test func theQuotaCountsAFolderReachedThroughALinkedParent() async throws {
+        try await withApp(app) { _ in
+            try writeFile("real/users/u1/setup_a/cases.csv", bytes: 500)
+            try writeFile("real/users/u1/setup_a/answer.txt", bytes: 3)
+            try writeFile("real/users/u1/scratch/x", bytes: 4)
+            try FileManager.default.createSymbolicLink(
+                atPath: tmpRoot + "/linked", withDestinationPath: tmpRoot + "/real")
+            let protected: [String: Set<String>] = ["setup_a": ["cases.csv"]]
+
+            for parent in ["real", "linked"] {
+                let root = URL(fileURLWithPath: tmpRoot + "/" + parent + "/users/u1", isDirectory: true)
+                    .standardizedFileURL
+                #expect(UserFolderUsage.countWritableBytes(rootURL: root, protected: protected) == 7)
+            }
+        }
+    }
+
     @Test func rateLimitsWritesPerUser() async throws {
         try await withApp(app) { _ in
             limit(perMinute: 2)
