@@ -32,6 +32,20 @@ import Testing
         #expect(findings.first?.message == uploadModeGradingConflictMessage)
     }
 
+    @Test func coherenceCheckReportsEveryViolationInOrderWithTheDeclaredTypeRules() throws {
+        let manifest = suite(
+            #"{"tier":"public","script":"a.py"}"#,
+            extra: #","gradingMode":"browser","submissionMode":"uploadOnly""#)
+        var snapshot = try self.snapshot(manifest)
+        snapshot.assignmentType = .classActivity
+        let findings = ManifestCoherenceCheck().findings(in: snapshot)
+        #expect(
+            findings.map(\.message) == [
+                uploadModeGradingConflictMessage, ManifestCoherence.classActivityRequiresActivityMessage,
+            ])
+        #expect(findings.allSatisfy { $0.location == .assignment && $0.checkID == "manifest.incoherent" })
+    }
+
     @Test func coherenceCheckIsQuietOnACoherentManifest() throws {
         #expect(ManifestCoherenceCheck().findings(in: try snapshot(suite(""))).isEmpty)
     }
