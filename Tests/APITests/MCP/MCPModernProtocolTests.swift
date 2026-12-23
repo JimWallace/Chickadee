@@ -429,7 +429,8 @@ import VaporTesting
 
     @Test func metaExtractionUsesTheSpecKeysAndOnlyFieldsOfTheRightType() {
         // The spec fixes these key names, so a client that sends them as text
-        // must match. A field of the wrong JSON type reads as absent.
+        // must match. A version or client info of the wrong JSON type reads as
+        // absent.
         #expect(MCPMetaKey.protocolVersion == "io.modelcontextprotocol/protocolVersion")
         #expect(MCPMetaKey.clientInfo == "io.modelcontextprotocol/clientInfo")
         #expect(MCPMetaKey.clientCapabilities == "io.modelcontextprotocol/clientCapabilities")
