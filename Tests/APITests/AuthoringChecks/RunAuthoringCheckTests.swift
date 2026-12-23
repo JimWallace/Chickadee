@@ -184,6 +184,34 @@ import Testing
         #expect(MissingMetricCheck().findings(in: noActivity).isEmpty)
     }
 
+    @Test func missingMetricNamesTheActivityAndNeedsOneMetricInARunThatRanTests() throws {
+        let suite =
+            #"{"schemaVersion":1,"testSuites":[{"tier":"public","script":"test_a.py"},"#
+            + #"{"tier":"public","script":"test_b.py"}],"timeLimitSeconds":10,"activity":{"kind":"#
+        var snapshot = AuthoringSnapshot(
+            manifest: try manifest(suite + #""kingOfTheHill","leaderboardVisibility":"visible"}}"#))
+        snapshot.solutionRun = run([outcome("test_a", .pass), outcome("test_b", .fail)])
+        let finding = try #require(MissingMetricCheck().findings(in: snapshot).first)
+        #expect(finding.severity == .warning)
+        #expect(finding.location == .assignment)
+        #expect(finding.message.hasPrefix("The Beat the champion activity ranks on a leaderboard"))
+        #expect(finding.suggestedFix == "Have the ranking test print a JSON last line with a numeric \"metric\".")
+
+        // One test that reports a metric is enough for a ranking position.
+        snapshot.solutionRun = run([outcome("test_a", .pass), outcome("test_b", .pass, metric: 2)])
+        #expect(MissingMetricCheck().findings(in: snapshot).isEmpty)
+
+        // A run with no outcomes tells nothing about the metric.
+        snapshot.solutionRun = run([])
+        #expect(MissingMetricCheck().findings(in: snapshot).isEmpty)
+
+        // Standings rank on wins, not on a metric.
+        var standings = AuthoringSnapshot(
+            manifest: try manifest(suite + #""roundRobin","leaderboardVisibility":"visible"}}"#))
+        standings.solutionRun = run([outcome("test_a", .pass)])
+        #expect(MissingMetricCheck().findings(in: standings).isEmpty)
+    }
+
     // MARK: - The outcome join
 
     @Test func outcomesJoinByFilenameOrStem() throws {
