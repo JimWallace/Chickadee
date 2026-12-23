@@ -46,6 +46,26 @@ import Testing
         #expect(try summary().codes.contains { $0.code == "local-1" && $0.system == nil })
     }
 
+    /// The Data page groups the codes by system, each group in the order its
+    /// system first appears, and every code of a system in its group.
+    @Test func theCodesAreGroupedBySystemInFirstSeenOrder() throws {
+        let vitalSign =
+            #"{"resourceType":"Observation","id":"o3","subject":{"reference":"Patient/p1"},"#
+            + #""code":{"coding":[{"system":"http://loinc.org","code":"8867-4"}]}}"#
+        let profile = try summary(Self.text + vitalSign + "\n")
+        let codes = profile.codes
+        let groups = profile.codeGroups
+        let names = codes.map { $0.systemName ?? "No system" }
+        var firstSeen: [String] = []
+        for name in names where !firstSeen.contains(name) { firstSeen.append(name) }
+        #expect(Set(firstSeen) == ["LOINC", "No system"])
+        #expect(groups.map(\.name) == firstSeen)
+        for group in groups {
+            #expect(group.codes == codes.filter { ($0.systemName ?? "No system") == group.name })
+        }
+        #expect(groups.first { $0.name == "LOINC" }?.codes.map(\.code).sorted() == ["8310-5", "8867-4"])
+    }
+
     @Test func anEditNamesOnlyEntriesTheFileHas() throws {
         let base = try summary()
         #expect(throws: FHIRDictionaryEditIssue.unknownResourceType("Encounter")) {

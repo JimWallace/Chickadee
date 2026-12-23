@@ -64,3 +64,14 @@ func makeTestDaemon(
             minFreeDiskMB: minFreeDiskMB,
             makeTimeoutSeconds: defaults.makeTimeoutSeconds))
 }
+
+/// The decoded payload of every line in `capture` whose event is `event`, in
+/// the order the runner logged them.
+func loggedPayloads(_ event: String, in capture: RunnerLogCapture) -> [[String: Any]] {
+    capture.capturedLines.compactMap { line -> [String: Any]? in
+        guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+            object["event"] as? String == event
+        else { return nil }
+        return object
+    }
+}
