@@ -3,7 +3,7 @@
 // #1155: leader election for periodic sweeps. The property that matters is
 // cross-instance: with two Applications on one database, exactly one holds a
 // given sweep's lease at a time, renewal keeps it, and an expired lease
-// hands off.
+// hands off. A first claim that loses the insert race reads the winner's row.
 
 import Fluent
 import Foundation
@@ -79,6 +79,71 @@ import VaporTesting
                 name: "sweep-e", holder: "proc-2", ttlSeconds: 120, now: now, on: app.db)
             #expect(a)
             #expect(b)
+        }
+    }
+
+    @Test func aLeaseIsFreeAtTheMomentItExpires() async throws {
+        try await withApp(app) { _ in
+            // Whole seconds, so the database stores the expiry exactly.
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            _ = try await SweepLeaseCoordinator.acquireOrRenew(
+                name: "sweep-f", holder: "proc-1", ttlSeconds: 60, now: now, on: app.db)
+            let atExpiry = try await SweepLeaseCoordinator.acquireOrRenew(
+                name: "sweep-f", holder: "proc-2", ttlSeconds: 60,
+                now: now.addingTimeInterval(60), on: app.db)
+            #expect(atExpiry, "a lease is held until its expiry, not at it")
+
+            let row = try #require(try await SweepLease.find("sweep-f", on: app.db))
+            #expect(row.holder == "proc-2")
+            #expect(row.expiresAt == now.addingTimeInterval(120))
+        }
+    }
+
+    @Test func aFirstClaimStoresTheExpiryOneTTLAhead() async throws {
+        try await withApp(app) { _ in
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let first = try await SweepLeaseCoordinator.acquireOrRenew(
+                name: "sweep-g", holder: "proc-1", ttlSeconds: 90, now: now, on: app.db)
+            #expect(first)
+            let row = try #require(try await SweepLease.find("sweep-g", on: app.db))
+            #expect(row.holder == "proc-1")
+            #expect(row.expiresAt == now.addingTimeInterval(90))
+        }
+    }
+
+    /// The insert of a first claim can lose to another server that inserts
+    /// the same sweep name first. Then the row that is there decides.
+    @Test func aFirstClaimThatLosesTheInsertRaceReadsTheWinner() async throws {
+        try await withApp(app) { _ in
+            let now = Date()
+            let rivalWins = ForwardingTestDatabase.racingInsert(into: SweepLease.schema, base: app.db) { db in
+                SweepLease(name: "sweep-h", holder: "proc-2", expiresAt: now.addingTimeInterval(120)).create(on: db)
+            }
+            let claimed = try await SweepLeaseCoordinator.acquireOrRenew(
+                name: "sweep-h", holder: "proc-1", ttlSeconds: 120, now: now, on: rivalWins)
+            #expect(!claimed, "the rival holds the lease")
+            let row = try #require(try await SweepLease.find("sweep-h", on: app.db))
+            #expect(row.holder == "proc-2")
+
+            // The same holder, in another task, inserts first: the lease is still ours.
+            let selfWins = ForwardingTestDatabase.racingInsert(into: SweepLease.schema, base: app.db) { db in
+                SweepLease(name: "sweep-i", holder: "proc-1", expiresAt: now.addingTimeInterval(120)).create(on: db)
+            }
+            let ours = try await SweepLeaseCoordinator.acquireOrRenew(
+                name: "sweep-i", holder: "proc-1", ttlSeconds: 120, now: now, on: selfWins)
+            #expect(ours)
+        }
+    }
+
+    @Test func aFirstClaimWhoseInsertFailsWithNoRowThrows() async throws {
+        try await withApp(app) { _ in
+            let refusing = ForwardingTestDatabase.refusingInserts(into: SweepLease.schema, base: app.db)
+            await #expect(throws: ForwardingTestDatabase.Refused.self) {
+                try await SweepLeaseCoordinator.acquireOrRenew(
+                    name: "sweep-j", holder: "proc-1", ttlSeconds: 120, on: refusing)
+            }
+            let leftover = try await SweepLease.find("sweep-j", on: app.db)
+            #expect(leftover == nil)
         }
     }
 
