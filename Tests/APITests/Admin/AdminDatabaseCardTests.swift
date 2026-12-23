@@ -345,7 +345,7 @@ import VaporTesting
             #expect(inSentence("MCP pool") == "MCP pool")
             #expect(inSentence("Locale Provider") == "locale Provider", "only the first word is checked")
             #expect(inSentence("pg_stat_statements") == "pg_stat_statements")
-            #expect(inSentence("") == "")
+            #expect(inSentence("").isEmpty)
         }
     }
 
