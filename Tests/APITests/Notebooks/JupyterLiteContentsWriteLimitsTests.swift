@@ -103,7 +103,7 @@ import VaporTesting
             // shared dataset linked in: each well over the quota.
             let course = APICourse(code: "LIMIT101", name: "Limit Course")
             try await course.save(on: app.db)
-            let zipPath = tmpRoot + "setup_limits.zip"
+            let zipPath = tmpRoot + "/setup_limits.zip"
             try await writeZipFixture(at: zipPath, entries: [("cases.csv", "a,b\n"), ("tests.py", "pass\n")])
             try await APITestSetup(
                 id: Self.setupID, manifest: Self.manifest, zipPath: zipPath, courseID: try course.requireID()
@@ -111,9 +111,9 @@ import VaporTesting
             let big = Data(repeating: 0x61, count: 500)
             try big.write(to: URL(fileURLWithPath: filesDir + setupDir + "/cases.csv"))
             try big.write(to: URL(fileURLWithPath: filesDir + setupDir + "/view-sub_1.ipynb"))
-            try big.write(to: URL(fileURLWithPath: tmpRoot + "shared.csv"))
+            try big.write(to: URL(fileURLWithPath: tmpRoot + "/shared.csv"))
             try FileManager.default.createSymbolicLink(
-                atPath: filesDir + setupDir + "/shared.csv", withDestinationPath: tmpRoot + "shared.csv")
+                atPath: filesDir + setupDir + "/shared.csv", withDestinationPath: tmpRoot + "/shared.csv")
 
             limit(quota: 100)
             try await put("assignment.ipynb", bytes: 80, expecting: .ok)
