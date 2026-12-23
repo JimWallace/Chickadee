@@ -3,6 +3,7 @@
 // The capped UTF-8 reader shared by get_support_files and
 // get_assignment_version (#2334).
 
+import Core
 import Foundation
 import Testing
 
@@ -33,9 +34,44 @@ import Testing
         #expect(MCPContentByteCap.cappedUTF8(Data([0xFF, 0x41]), cap: 100) == nil)
     }
 
+    @Test func contentOfExactlyTheCapIsNotTruncated() throws {
+        let read = try #require(MCPContentByteCap.cappedUTF8(Data("héllo".utf8), cap: 6))
+        #expect(read.content == "héllo")
+        #expect(read.truncated == false)
+    }
+
+    @Test func aCutAfterThreeBytesOfAFourByteCharacterBacksOffToItsStart() throws {
+        // "😀" is 4 bytes; a cap of 4 keeps "a" and 3 of its bytes, so the
+        // reader must drop 3 bytes, the most that a cut can need.
+        let read = try #require(MCPContentByteCap.cappedUTF8(Data("a😀z".utf8), cap: 4))
+        #expect(read.content == "a")
+        #expect(read.truncated)
+    }
+
+    @Test func aFaultFourBytesBeforeTheCutIsNotText() {
+        // The invalid byte is 4 bytes before the cut: no character is 5 bytes
+        // long, so the reader stops backing off and returns nil, not "abc".
+        var data = Data("abc".utf8)
+        data.append(0xFF)
+        data.append(Data("wxyz".utf8))
+        #expect(MCPContentByteCap.cappedUTF8(data, cap: 7) == nil)
+    }
+
+    @Test func theSchemaStatesTheDefaultAndTheRange() {
+        #expect(
+            MCPContentByteCap.schema
+                == .object([
+                    "type": .string("integer"),
+                    "description": .string(
+                        "Read mode: max content bytes returned (default 65536, clamped 1-512000)."),
+                ]))
+    }
+
     @Test func theCapIsClampedToItsRange() {
         #expect(MCPContentByteCap.resolve(nil) == MCPContentByteCap.defaultBytes)
         #expect(MCPContentByteCap.resolve(0) == 1)
+        #expect(MCPContentByteCap.resolve(1) == 1)
+        #expect(MCPContentByteCap.resolve(MCPContentByteCap.maxBytes) == MCPContentByteCap.maxBytes)
         #expect(MCPContentByteCap.resolve(10_000_000) == MCPContentByteCap.maxBytes)
     }
 }
