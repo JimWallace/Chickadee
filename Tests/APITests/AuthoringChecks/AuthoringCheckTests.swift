@@ -69,6 +69,34 @@ import Testing
         #expect(findings.last?.message.hasPrefix("c.py ") == true)
     }
 
+    @Test func zeroPointsSaysTheTestDoesNotCountAndSuggestsAFix() throws {
+        let manifest = suite(#"{"tier":"public","script":"a.py","points":0}"#)
+        let finding = try #require(ZeroPointsCheck().findings(in: try snapshot(manifest)).first)
+        #expect(finding.checkID == "points.zeroPoints")
+        #expect(finding.message.hasSuffix("does not count toward the grade."))
+        #expect(finding.suggestedFix != nil)
+    }
+
+    // MARK: - points.noGradedTest
+
+    @Test func noGradedTestIsAnAssignmentWarningWithAFix() throws {
+        let manifest = suite(
+            #"{"tier":"public","script":"a.py","points":0},{"tier":"public","script":"b.py","points":0}"#)
+        let findings = NoGradedTestCheck().findings(in: try snapshot(manifest))
+        #expect(findings.count == 1)
+        let finding = try #require(findings.first)
+        #expect(finding.location == .assignment)
+        #expect(finding.severity == .warning)
+        #expect(finding.message.contains("no grade"))
+        #expect(finding.suggestedFix != nil)
+    }
+
+    @Test func noGradedTestIsQuietOnAnEmptySuiteOrWithOneGradedTest() throws {
+        #expect(NoGradedTestCheck().findings(in: try snapshot(suite(""))).isEmpty)
+        let mixed = suite(#"{"tier":"public","script":"a.py","points":0},{"tier":"public","script":"b.py","points":1}"#)
+        #expect(NoGradedTestCheck().findings(in: try snapshot(mixed)).isEmpty)
+    }
+
     // MARK: - The catalog
 
     @Test func catalogIDsAreUniqueAndDotted() {
