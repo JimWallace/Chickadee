@@ -80,6 +80,17 @@ import Testing
         #expect(findings.first?.message.contains(": Mean.") == true)
     }
 
+    @Test func severalErroringTestsShareOneFindingAndAnUnnamedTestIsNamedByItsScript() throws {
+        let snapshot = try snapshot(
+            starter: run([outcome("test_a", .error), outcome("test_b", .error), outcome("test_c", .fail)]))
+        let findings = StarterErrorCheck().findings(in: snapshot)
+        #expect(findings.map(\.checkID) == ["starter.errorsInsteadOfFails"])
+        #expect(findings.map(\.location) == [.assignment])
+        #expect(findings.first?.message.hasPrefix("2 graded tests report an error") == true)
+        #expect(findings.first?.message.contains("starter: Mean, test_b.py. A student") == true)
+        #expect(findings.first?.suggestedFix?.hasPrefix("Give the starter a stub") == true)
+    }
+
     @Test func aTestTheSolutionFailsIsNotListed() throws {
         var snapshot = try snapshot(starter: run([outcome("test_a", .error), outcome("test_b", .fail)]))
         snapshot.solutionRun = run([outcome("test_a", .fail), outcome("test_b", .pass)])
