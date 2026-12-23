@@ -96,4 +96,14 @@ import Testing
         snapshot.solutionRun = run([outcome("test_a", .fail), outcome("test_b", .pass)])
         #expect(StarterErrorCheck().findings(in: snapshot).isEmpty)
     }
+
+    @Test func aTestTheSolutionDidNotPassOrRunIsNotListed() throws {
+        let starter = run([outcome("test_a", .error), outcome("test_b", .error), outcome("test_c", .fail)])
+        var snapshot = try snapshot(starter: starter)
+        // test_a errors on the solution, and the solution never ran test_b.
+        snapshot.solutionRun = run([outcome("test_a", .error)])
+        #expect(StarterErrorCheck().findings(in: snapshot).isEmpty)
+        snapshot.solutionRun = nil
+        #expect(StarterErrorCheck().findings(in: snapshot).isEmpty)
+    }
 }
