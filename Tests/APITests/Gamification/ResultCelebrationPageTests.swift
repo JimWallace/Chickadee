@@ -152,4 +152,104 @@ import VaporTesting
         #expect(first.previousPercent == nil)
         #expect(first.bestPercent == nil)
     }
+
+    @Test func thePreviousAttemptIsTheHighestNumberedEarlierOneInAnyOrder() {
+        let shuffled = CelebrationHistory(
+            current: 4,
+            attempts: [.init(number: 3, percent: 80), .init(number: 1, percent: 100), .init(number: 2, percent: 20)])
+        #expect(shuffled.isLatest)
+        #expect(shuffled.previousPercent == 80)
+        #expect(shuffled.bestPercent == 100)
+
+        // The previous attempt has no percent: there is no previous percent,
+        // and the best still reads the attempts that have one.
+        let ungraded = CelebrationHistory(
+            current: 3, attempts: [.init(number: 1, percent: 90), .init(number: 2, percent: nil)])
+        #expect(ungraded.previousPercent == nil)
+        #expect(ungraded.bestPercent == 90)
+
+        // A second row with the current number is not a later attempt.
+        let same = CelebrationHistory(
+            current: 2, attempts: [.init(number: 1, percent: 40), .init(number: 2, percent: 60)])
+        #expect(same.isLatest)
+        #expect(same.previousPercent == 40)
+    }
+
+    /// One student submission with `attempt` and one result per percent,
+    /// oldest first. Each status list has 4 tests, so a percent is a
+    /// multiple of 25.
+    private func seedGraded(
+        app: Application, id: String, setupID: String, userID: UUID, attempt: Int,
+        results: [(percent: Int, source: String)], kind: String = APISubmission.Kind.student
+    ) async throws -> APISubmission {
+        let submission = try await makeTestSubmission(on: app, id: id, setupID: setupID, userID: userID, kind: kind)
+        submission.attemptNumber = attempt
+        try await submission.save(on: app.db)
+        for (index, result) in results.enumerated() {
+            let passes = result.percent / 25
+            let row = try await wrInsertResult(
+                submissionID: id,
+                outcomes: (0..<4).map { wrMakeOutcome(name: "t\($0).sh", status: $0 < passes ? .pass : .fail) },
+                source: result.source, on: app)
+            row.receivedAt = Date(timeIntervalSince1970: 1_800_000_000 + Double(index) * 60)
+            try await row.save(on: app.db)
+        }
+        return submission
+    }
+
+    @Test func theHistoryTakesTheWorkersResultElseTheNewest() async throws {
+        try await withTestApp { app in
+            try await wrInsertSetup(id: "setup_celh1", on: app)
+            let student = try await makeTestUser(on: app, username: "celh1_student").requireID()
+            // Two worker results: the newer one.
+            _ = try await seedGraded(
+                app: app, id: "sub_celh1a", setupID: "setup_celh1", userID: student, attempt: 1,
+                results: [(25, "worker"), (75, "worker")])
+            // A newer browser result does not replace the worker's.
+            _ = try await seedGraded(
+                app: app, id: "sub_celh1b", setupID: "setup_celh1", userID: student, attempt: 2,
+                results: [(50, "worker"), (100, APIResult.browserSource)])
+            // No worker result: the newest browser result.
+            _ = try await seedGraded(
+                app: app, id: "sub_celh1c", setupID: "setup_celh1", userID: student, attempt: 3,
+                results: [(100, APIResult.browserSource), (25, APIResult.browserSource)])
+            let current = try await seedGraded(
+                app: app, id: "sub_celh1d", setupID: "setup_celh1", userID: student, attempt: 4, results: [])
+
+            let history = try await CelebrationHistory.load(for: current, on: app.db)
+            #expect(history.isLatest)
+            #expect(history.previousPercent == 25)
+            #expect(history.bestPercent == 75)
+        }
+    }
+
+    @Test func theHistoryReadsOnlyTheStudentsOwnSubmissionsToThisSetup() async throws {
+        try await withTestApp { app in
+            try await wrInsertSetup(id: "setup_celh2", on: app)
+            try await wrInsertSetup(id: "setup_celh2_other", on: app)
+            let student = try await makeTestUser(on: app, username: "celh2_student").requireID()
+            let classmate = try await makeTestUser(on: app, username: "celh2_classmate").requireID()
+            _ = try await seedGraded(
+                app: app, id: "sub_celh2a", setupID: "setup_celh2", userID: student, attempt: 1,
+                results: [(50, "worker")])
+            let current = try await seedGraded(
+                app: app, id: "sub_celh2b", setupID: "setup_celh2", userID: student, attempt: 2, results: [])
+            // Later, graded attempts that are not this student's attempts at
+            // this setup.
+            _ = try await seedGraded(
+                app: app, id: "sub_celh2c", setupID: "setup_celh2_other", userID: student, attempt: 3,
+                results: [(100, "worker")])
+            _ = try await seedGraded(
+                app: app, id: "sub_celh2d", setupID: "setup_celh2", userID: classmate, attempt: 3,
+                results: [(100, "worker")])
+            _ = try await seedGraded(
+                app: app, id: "sub_celh2e", setupID: "setup_celh2", userID: student, attempt: 3,
+                results: [(100, "worker")], kind: APISubmission.Kind.validation)
+
+            let history = try await CelebrationHistory.load(for: current, on: app.db)
+            #expect(history.isLatest)
+            #expect(history.previousPercent == 50)
+            #expect(history.bestPercent == 50)
+        }
+    }
 }
