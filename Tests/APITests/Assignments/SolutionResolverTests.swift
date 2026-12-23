@@ -151,16 +151,16 @@ import Vapor
     }
 
     /// Stores a submission of `kind` whose file holds `contents`, submitted
-    /// `secondsAgo` seconds ago.
+    /// `secondsAgo` seconds ago. Its filename is `<id>.ipynb`.
     private func storeSubmission(
-        _ id: String, setupID: String, kind: String, filename: String, contents: String,
+        _ id: String, setupID: String, kind: String, contents: String,
         secondsAgo: Double, on app: Application
     ) async throws {
         let path = app.submissionsDirectory + "\(id).ipynb"
         try Data(contents.utf8).write(to: URL(fileURLWithPath: path))
         try await APISubmission(
             id: id, testSetupID: setupID, zipPath: path, attemptNumber: 1,
-            filename: filename, userID: nil, kind: kind
+            filename: "\(id).ipynb", userID: nil, kind: kind
         ).save(on: app.db)
         try await APISubmission.query(on: app.db).filter(\.$id == id)
             .set(\.$submittedAt, to: Date().addingTimeInterval(-secondsAgo)).update()
@@ -175,16 +175,16 @@ import Vapor
             _ = try await makeTestSetup(on: app, id: "setup_other_sol", courseID: assignment.courseID)
             let validation = APISubmission.Kind.validation
             try await storeSubmission(
-                "sub_old", setupID: "setup_draft_sol", kind: validation, filename: "old.ipynb",
+                "sub_old", setupID: "setup_draft_sol", kind: validation,
                 contents: draftNotebook, secondsAgo: 300, on: app)
             try await storeSubmission(
-                "sub_new", setupID: "setup_draft_sol", kind: validation, filename: "new.ipynb",
+                "sub_new", setupID: "setup_draft_sol", kind: validation,
                 contents: draftNotebook, secondsAgo: 200, on: app)
             try await storeSubmission(
                 "sub_student", setupID: "setup_draft_sol", kind: APISubmission.Kind.student,
-                filename: "student.ipynb", contents: draftNotebook, secondsAgo: 100, on: app)
+                contents: draftNotebook, secondsAgo: 100, on: app)
             try await storeSubmission(
-                "sub_other", setupID: "setup_other_sol", kind: validation, filename: "other.ipynb",
+                "sub_other", setupID: "setup_other_sol", kind: validation,
                 contents: draftNotebook, secondsAgo: 50, on: app)
 
             let found = try #require(
@@ -192,7 +192,7 @@ import Vapor
                     at: SolutionLocation(assignment), sources: SolutionSource.validationRuns, db: app.db,
                     testSetupsDirectory: app.testSetupsDirectory))
             #expect(found.source == .newestValidation)
-            #expect(found.filename == "new.ipynb")
+            #expect(found.filename == "sub_new.ipynb")
         }
     }
 
@@ -209,7 +209,7 @@ import Vapor
                 at: setup.zipPath, entries: [("test.sh", "exit 0\n"), ("solution.ipynb", "")])
             try await storeSubmission(
                 "sub_empty", setupID: "setup_draft_sol", kind: APISubmission.Kind.validation,
-                filename: "empty.ipynb", contents: "", secondsAgo: 10, on: app)
+                contents: "", secondsAgo: 10, on: app)
             assignment.validationSubmissionID = "sub_empty"
             try await assignment.save(on: app.db)
 
@@ -252,7 +252,7 @@ import Vapor
             let (assignment, _) = try await draftOnlyAssignment(on: app)
             try await storeSubmission(
                 "sub_linked_order", setupID: "setup_draft_sol", kind: APISubmission.Kind.validation,
-                filename: "validated.ipynb", contents: draftNotebook, secondsAgo: 10, on: app)
+                contents: draftNotebook, secondsAgo: 10, on: app)
             assignment.validationSubmissionID = "sub_linked_order"
             try await assignment.save(on: app.db)
 
