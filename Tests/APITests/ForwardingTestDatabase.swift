@@ -57,18 +57,22 @@ struct ForwardingTestDatabase: Database {
 
     /// Runs `rival` on the base database once, just before the first insert
     /// into `schema` goes through: the insert then meets the rival's row, as
-    /// it would when another server wins the race to the same key.
+    /// it would when another server wins the race to the same key. Inside a
+    /// transaction the rival runs on that transaction's connection, so use it
+    /// only for code that inserts outside a transaction.
     static func racingInsert(
         into schema: String, base: any Database,
         rival: @escaping @Sendable (any Database) -> EventLoopFuture<Void>
     ) -> ForwardingTestDatabase {
         let inserts = QueryCounter()
-        return ForwardingTestDatabase(base: base, refuse: { _ in false }) { query, db in
-            guard query.schema == schema, case .create = query.action, inserts.next() == 1 else {
-                return db.eventLoop.makeSucceededVoidFuture()
-            }
-            return rival(db)
-        }
+        return ForwardingTestDatabase(
+            base: base, refuse: { _ in false },
+            before: { query, db in
+                guard query.schema == schema, case .create = query.action, inserts.next() == 1 else {
+                    return db.eventLoop.makeSucceededVoidFuture()
+                }
+                return rival(db)
+            })
     }
 
     var context: DatabaseContext { base.context }
@@ -90,7 +94,8 @@ struct ForwardingTestDatabase: Database {
     func transaction<T>(_ closure: @escaping @Sendable (any Database) -> EventLoopFuture<T>) -> EventLoopFuture<T> {
         let refuse = self.refuse
         let before = self.before
-        return base.transaction { inner in closure(ForwardingTestDatabase(base: inner, refuse: refuse, before: before))
+        return base.transaction { inner in
+            closure(ForwardingTestDatabase(base: inner, refuse: refuse, before: before))
         }
     }
 
