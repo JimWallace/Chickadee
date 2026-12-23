@@ -213,4 +213,35 @@ import VaporTesting
             }
         }
     }
+
+    /// The protected set of one setup, and of several in one read. A setup
+    /// that does not exist, or whose manifest does not decode, protects
+    /// nothing and is left out of the several-setup result.
+    @Test func protectedPathsAreTheDeliveredFilesOfEachReadableSetup() async throws {
+        try await withApp(app) { app in
+            try await seedSetup()
+            let course = try #require(try await APICourse.query(on: app.db).first())
+            try await APITestSetup(
+                id: "setup_broken", manifest: "not a manifest", zipPath: tmpRoot + "setup_guard.zip",
+                courseID: try course.requireID()
+            ).save(on: app.db)
+            let delivered: Set<String> = ["cases.csv", "lib/helper.py"]
+
+            let one = try await WorkingCopyProtectedFiles.paths(
+                setupID: Self.setupID, on: app.db, application: app)
+            #expect(one == delivered)
+            let broken = try await WorkingCopyProtectedFiles.paths(
+                setupID: "setup_broken", on: app.db, application: app)
+            #expect(broken.isEmpty)
+            let missing = try await WorkingCopyProtectedFiles.paths(
+                setupID: "setup_missing", on: app.db, application: app)
+            #expect(missing.isEmpty)
+
+            let several = try await WorkingCopyProtectedFiles.paths(
+                setupIDs: [Self.setupID, "setup_broken", "setup_missing"], on: app.db, application: app)
+            #expect(several == [Self.setupID: delivered])
+            let none = try await WorkingCopyProtectedFiles.paths(setupIDs: [], on: app.db, application: app)
+            #expect(none.isEmpty)
+        }
+    }
 }
