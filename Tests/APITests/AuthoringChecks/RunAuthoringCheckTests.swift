@@ -133,6 +133,33 @@ import Testing
         #expect(findings[1].message.contains("ZeroDivisionError"))
     }
 
+    @Test func expressionErrorsKeepTheFirstSeenOrderAndTheWholeError() throws {
+        // Two errors that share a prefix are two findings. The smaller group
+        // comes first because its error was seen first, and the fix names the
+        // first seed of each group.
+        var snapshot = AuthoringSnapshot(manifest: try manifest(twoTests))
+        snapshot.seedEvaluations = [
+            .init(seedHex: "s0", error: "NameError: y"),
+            .init(seedHex: "s1", error: "NameError: x"),
+            .init(seedHex: "s2", error: "NameError: x"),
+            .init(seedHex: "s3", error: nil),
+        ]
+        let findings = ExpressionErrorCheck().findings(in: snapshot)
+        #expect(findings.map(\.checkID) == ["personalization.expressionError", "personalization.expressionError"])
+        #expect(findings.map(\.severity) == [.error, .error])
+        #expect(findings.map(\.location) == [.assignment, .assignment])
+        #expect(
+            findings.map(\.message) == [
+                "The per-student expressions fail for 1 of 4 validation seeds: NameError: y",
+                "The per-student expressions fail for 2 of 4 validation seeds: NameError: x",
+            ])
+        #expect(
+            findings.map(\.suggestedFix) == [
+                "Call preview_personalization with seedHex s0 to reproduce it.",
+                "Call preview_personalization with seedHex s1 to reproduce it.",
+            ])
+    }
+
     // MARK: - timing.margin
 
     @Test func timingMarginUsesTheEntryLimitThenTheAssignmentLimit() throws {
