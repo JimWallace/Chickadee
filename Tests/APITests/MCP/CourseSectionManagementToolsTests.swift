@@ -53,6 +53,46 @@ import Vapor
         }
     }
 
+    /// A rename names its section by id. An id that does not parse and an id
+    /// that names no section are both refused with their own sentence, and
+    /// the existing section keeps its name.
+    @Test func renameRefusesABadOrUnknownSectionID() async throws {
+        try await withTestApp { app in
+            let course = try await fixture(on: app)
+            let section = try await makeSection(
+                on: app, name: "Labs", order: 1, courseID: course.requireID())
+            let unknown = UUID().uuidString
+            let cases = [
+                ("not-a-uuid", #"courseSectionID "not-a-uuid" is not a valid id."#),
+                (" \(unknown) ", #"No course section with id ""# + unknown + #""."#),
+            ]
+            for (id, sentence) in cases {
+                await #expect(throws: MCPToolError.invalidArguments(detail: sentence)) {
+                    _ = try await RenameCourseSectionTool().execute(
+                        .init(courseSectionID: id, name: "Assignments"), mcpContext(app))
+                }
+            }
+            let saved = try #require(try await APICourseSection.find(section.id, on: app.db))
+            #expect(saved.name == "Labs")
+        }
+    }
+
+    /// A delete with an id that does not parse is an error, not the
+    /// idempotent no-op of an unknown id. Nothing is removed.
+    @Test func deleteRefusesAMalformedSectionID() async throws {
+        try await withTestApp { app in
+            let course = try await fixture(on: app)
+            let section = try await makeSection(
+                on: app, name: "Labs", order: 1, courseID: course.requireID())
+            await #expect(
+                throws: MCPToolError.invalidArguments(detail: #"courseSectionID "labs" is not a valid id."#)
+            ) {
+                _ = try await DeleteCourseSectionTool().execute(.init(courseSectionID: "  labs "), mcpContext(app))
+            }
+            #expect(try await APICourseSection.find(section.id, on: app.db) != nil)
+        }
+    }
+
     @Test func deletesASectionAndUngroupsAssignments() async throws {
         try await withTestApp { app in
             let course = try await fixture(on: app)

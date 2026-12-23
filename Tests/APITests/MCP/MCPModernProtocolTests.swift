@@ -260,6 +260,48 @@ import VaporTesting
         }
     }
 
+    /// The protocol-version header must be present and must equal the body
+    /// version, and an `Mcp-Name` sentinel must decode. Each failure is a
+    /// header mismatch that names its header.
+    @Test func protocolVersionAndNameHeadersMustAgreeWithTheBody() async throws {
+        try await withApp(try await makeApp()) { app in
+            var noVersion = modernHeaders(method: "ping")
+            noVersion.remove(name: MCPHeader.protocolVersion)
+            let otherVersion = modernHeaders(method: "ping", version: MCPProtocol.version)
+            let callBody = modernBody(method: "tools/call", extraParams: #""name":"list_courses","arguments":{},"#)
+            struct Case {
+                let headers: HTTPHeaders
+                let body: String
+                let header: String
+                let phrase: String
+            }
+            let cases = [
+                Case(
+                    headers: noVersion, body: modernBody(method: "ping"),
+                    header: MCPHeader.protocolVersion, phrase: "header is required"),
+                Case(
+                    headers: otherVersion, body: modernBody(method: "ping"),
+                    header: MCPHeader.protocolVersion, phrase: "does not match"),
+                Case(
+                    headers: modernHeaders(method: "tools/call", name: "=?base64?not valid base64!?="),
+                    body: callBody, header: MCPHeader.name, phrase: "not valid base64"),
+            ]
+            for check in cases {
+                let res = try await app.asyncSendRequest(
+                    .POST, "/mcp", headers: check.headers, body: ByteBuffer(string: check.body))
+                #expect(res.status == .badRequest)
+                let error = try errorFields(res.body.string)
+                #expect(error["code"] == .int(JSONRPCError.headerMismatchCode))
+                guard case .string(let message)? = error["message"] else {
+                    Issue.record("header mismatch carried no message: \(res.body.string)")
+                    continue
+                }
+                #expect(message.contains(check.header))
+                #expect(message.contains(check.phrase))
+            }
+        }
+    }
+
     @Test func base64SentinelNameHeaderIsDecodedBeforeComparing() async throws {
         // A value that cannot ride in a plain ASCII header travels in the
         // =?base64?…?= sentinel; the server must decode before comparing.
