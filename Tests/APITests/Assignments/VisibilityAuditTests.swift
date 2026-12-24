@@ -89,6 +89,18 @@ import VaporTesting
         }
     }
 
+    /// A change that is not a side effect of another action records no reason.
+    @Test func aChangeWithNoReasonRecordsNoReasonKey() async throws {
+        try await withApp(app) { _ in
+            let fixture = try await fixture(isOpen: false)
+            try await post("/instructor/\(fixture.assignment.publicID)/open", fixture)
+
+            let row = try #require(try await visibilityRows().first)
+            #expect(row["reason"] == nil)
+            #expect(Set(row.keys) == ["visibility", "via", "assignment", "course_id"])
+        }
+    }
+
     @Test func theSaveCloseWritesOneRow() async throws {
         try await withApp(app) { _ in
             let fixture = try await fixture(isOpen: true)
