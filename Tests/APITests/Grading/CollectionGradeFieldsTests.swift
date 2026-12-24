@@ -73,6 +73,18 @@ import Testing
         #expect(fields.gradePercent == 75)
     }
 
+    /// The weighted branch needs both point fields. With a total but no
+    /// earned points, the grade and the export points fall back to the
+    /// counts. Mutants that read a missing `earnedPoints` as 0 in
+    /// `gradePercent` or in `gradePoints` survived (batch 62): they gave 0%
+    /// and 0 points where the counts give 75% and 3.
+    @Test func aTotalWithoutEarnedPointsFallsBackToTheCounts() throws {
+        let fields = try #require(CollectionGradeFields(json: #"{"totalPoints":8,"passCount":3,"totalTests":4}"#))
+        #expect(fields.earnedPoints == nil)
+        #expect(fields.gradePercent == 75)
+        #expect(fields.gradePoints == 3)
+    }
+
     @Test func aNegativeTotalIsNotATotal() {
         let fields = CollectionGradeFields(earnedPoints: 1, totalPoints: -4, passCount: 1, totalTests: 2)
         #expect(fields.gradeTotalPoints == nil)
