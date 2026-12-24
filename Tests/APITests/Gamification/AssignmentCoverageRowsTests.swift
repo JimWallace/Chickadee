@@ -88,6 +88,29 @@ import VaporTesting
         }
     }
 
+    /// Each covered row names its own finder. Two students who each found a
+    /// different item are not shown as one student.
+    @Test func eachCoveredRowNamesItsOwnFinder() async throws {
+        try await withTestApp { app in
+            let setupID = "covrows_two"
+            let first = try await arInsertStudent(username: "covrows_two_a", on: app)
+            let second = try await arInsertStudent(username: "covrows_two_b", on: app)
+            try await cover("variant_01", setupID: setupID, by: first, on: app)
+            try await cover("variant_02", setupID: setupID, by: second, on: app)
+
+            let rows = try await buildAssignmentCoverageRows(
+                testSetupID: setupID,
+                manifest: suite([
+                    TestSuiteEntry(tier: .pub, script: "variant_01.py"),
+                    TestSuiteEntry(tier: .pub, script: "variant_02.py"),
+                ]),
+                formatter: formatter(), on: app.db)
+
+            #expect(rows.map(\.item) == ["variant_01", "variant_02"])
+            #expect(rows.map(\.foundBy) == ["covrows_two_a", "covrows_two_b"])
+        }
+    }
+
     /// The item name is the runner-stamped name: the display name when the
     /// entry has one, not the script stem.
     @Test func aSuiteEntryWithADisplayNameIsMatchedByThatName() async throws {

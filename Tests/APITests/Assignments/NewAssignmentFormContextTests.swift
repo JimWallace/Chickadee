@@ -24,6 +24,19 @@ import Testing
                 + "&dueAt=2027-01-15T17%3A00&startsAt=&sectionID=sec-1")
     }
 
+    /// Every value is percent-encoded, not only the title: a reserved character
+    /// in any field must not start a new query parameter.
+    @Test func everyValueIsPercentEncoded() {
+        let url = NewAssignmentFormContext(
+            title: "T&1", dueAt: "D&2", startsAt: "S&3", sectionID: "sec 4", draftID: "d&5",
+            assignmentType: "t&6"
+        ).redirectURL(notice: "n&7", error: "e&8")
+        #expect(
+            url
+                == "/instructor/new?draftID=d%265&assignmentName=T%261&dueAt=D%262&startsAt=S%263"
+                + "&sectionID=sec%204&type=t%266&notice=n%267&error=e%268")
+    }
+
     /// A bounce keeps the type that the "+ Add" menu chose, and carries the
     /// notice and the error after it.
     @Test func theTypeNoticeAndErrorFollowTheFormFields() {
