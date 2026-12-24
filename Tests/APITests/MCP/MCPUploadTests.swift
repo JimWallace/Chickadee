@@ -143,6 +143,27 @@ import VaporTesting
         }
     }
 
+    @Test func theRowKeepsEveryValueItIsMadeWith() async throws {
+        try await withApp(app) { _ in
+            let id = UUID()
+            let courseID = UUID()
+            let expiresAt = Date(timeIntervalSince1970: 1_800_000_000)
+            let row = MCPUpload(
+                id: id, tokenHash: "hash", subject: "agent-subject", clientID: "agent-a", courseID: courseID,
+                expiresAt: expiresAt)
+            #expect(row.id == id)
+            #expect(row.tokenHash == "hash")
+            #expect(row.subject == "agent-subject")
+            #expect(row.clientID == "agent-a")
+            #expect(row.courseID == courseID)
+            #expect(row.expiresAt == expiresAt)
+            // Nothing is uploaded yet.
+            #expect(row.bytes == nil)
+            #expect(row.sha256 == nil)
+            #expect(row.uploadedAt == nil)
+        }
+    }
+
     @Test func authorScriptStoresTheUploadByteForByteAndUsesItUp() async throws {
         try await withApp(app) { _ in
             let fx = try await fixture()
