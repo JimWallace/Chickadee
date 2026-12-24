@@ -261,6 +261,62 @@ import VaporTesting
         }
     }
 
+    @Test func workbenchIsNotIsolatedWhenDisabled() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(
+                .GET, "/instructor/assignment_123/workbench", headers: ["User-Agent": Self.chromeUA]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
+            }
+        }
+    }
+
+    /// Production passes `true`; the default is the unit-test seam, and it
+    /// must leave the notebook and workbench pages unisolated.
+    @Test func defaultInitDoesNotIsolateTheNotebook() {
+        #expect(COEPMiddleware().isolateNotebook == false)
+    }
+
+    /// A query string is not part of the path, so it does not hide a page
+    /// that needs isolation.
+    @Test(arguments: [
+        "/testsetups/setup_123/notebook?kernel=python",
+        "/instructor/assignment_123/validate?run=1",
+    ])
+    func queryStringDoesNotHideAnIsolatedPage(path: String) async throws {
+        try await withApp(try await makeApp(isolateNotebook: true)) { app in
+            try await app.asyncTest(.GET, path, headers: ["User-Agent": Self.chromeUA]) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == "require-corp")
+            }
+        }
+    }
+
+    /// The notebook, workbench and validate rules match only their own route
+    /// shapes: the right first component, three components, and the page name
+    /// as the last component.
+    @Test(arguments: [
+        "/testsetups/setup_123/extra/notebook",
+        "/submissions/setup_123/notebook",
+        "/instructor/assignment_123/extra/workbench",
+        "/courses/assignment_123/workbench",
+        "/instructor/validate/edit",
+    ])
+    func lookalikeRoutesAreNotIsolated(path: String) async throws {
+        let app = try await makeApp(isolateNotebook: true)
+        app.get(path.split(separator: "/").map { PathComponent(stringLiteral: String($0)) }) { _ in
+            "lookalike"
+        }
+        try await withApp(app) { app in
+            try await app.asyncTest(.GET, path, headers: ["User-Agent": Self.chromeUA]) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Opener-Policy") == nil)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
+            }
+        }
+    }
+
     /// The regression that matters most: the workbench rule must not widen to
     /// the rest of `/instructor/*`.  The standalone edit page is reached by
     /// every instructor on every assignment and has no business being isolated.
