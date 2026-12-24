@@ -65,6 +65,42 @@ import Vapor
         }
     }
 
+    @Test func aCourseStudentWhoIsStaffElsewhereIsRefused() async throws {
+        // Mutation batch 70: a `.student` floor in place of `.ta` survived.
+        // MCP eligibility is coarse (TA or above in any course), so an account
+        // that staffs one course passes it, and only the per-course floor
+        // keeps that account from changing a course it is a student in.
+        try await withTestApp { app in
+            let assignment = try await seedMCPAssignment(
+                on: app, setupID: "setup_tl_floor", manifest: manifest, enroll: false)
+            let staffed = try await makeTestCourse(on: app, code: "CS999", name: "Staffed")
+            let tester = try await mcpTestUser(on: app)
+            try await makeTestEnrollment(
+                on: app, userID: try tester.requireID(), courseID: try staffed.requireID(), role: .ta)
+            try await makeTestEnrollment(
+                on: app, userID: try tester.requireID(), courseID: assignment.courseID, role: .student)
+
+            await #expect(throws: MCPToolError.self) {
+                _ = try await SetTimeLimitTool().execute(
+                    .init(assignmentPublicID: assignment.publicID, seconds: 30), mcpContext(app))
+            }
+            let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+            #expect(setup.decodedManifest()?.timeLimitSeconds == 10)
+        }
+    }
+
+    @Test func theToolIsDeclaredAnIdempotentNonDestructiveWrite() throws {
+        // Mutation batch 70: `destructiveHint: true` and `idempotentHint:
+        // false` both survived. A client reads these hints to decide whether
+        // to ask before a call and whether a retry is safe; setting the same
+        // limit twice has no further effect, and nothing is lost.
+        #expect(SetTimeLimitTool.requiredScopes == [.write])
+        let annotations = try #require(SetTimeLimitTool.annotations)
+        #expect(annotations.readOnlyHint == false)
+        #expect(annotations.destructiveHint == false)
+        #expect(annotations.idempotentHint == true)
+    }
+
     @Test func acceptsBoundaryValues() async throws {
         try await withTestApp { app in
             let assignment = try await fixture(on: app)
