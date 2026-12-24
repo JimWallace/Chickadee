@@ -28,6 +28,13 @@ func makeTestRequest(
     Request(application: app, method: method, url: url, headers: headers, on: app.eventLoopGroup.any())
 }
 
+/// Trivial tail of a middleware chain for unit-testing a single middleware.
+struct PassthroughResponder: AsyncResponder {
+    func respond(to request: Request) async throws -> Response {
+        Response(status: .ok)
+    }
+}
+
 extension Application {
     func asyncTest(
         method runnerMethod: Method = .inMemory,

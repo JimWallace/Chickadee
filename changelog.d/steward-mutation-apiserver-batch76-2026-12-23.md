@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 76).** New tests check the admin MCP dispatcher and the user-activity middleware. The admin `server/discover` result advertises tools only and the admin instructions, `notifications/initialized` with an id gets an empty result, `initialize` echoes a supported legacy version and logs the admin label and the client, and every answer carries the request id. A first visit stamps `last_seen_at` on the caller only, a visit inside the debounce window writes nothing, and activity events skip background polls and keep one row per throttle window with the role. The shared `PassthroughResponder` test helper moved to `TestRequests.swift`. No behaviour changes.
