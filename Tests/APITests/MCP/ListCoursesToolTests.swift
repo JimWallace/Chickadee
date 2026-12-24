@@ -67,10 +67,10 @@ import Vapor
     }
 
     @Test func everyEnrolledCourseIsListedWithItsOwnName() async throws {
-        // Mutation batch 70: a row that reported the course code as its name,
-        // and a list cut to its first course, both survived. Every other test
-        // here shows one course and reads only `code`, and a course's name is
-        // the only field that tells an agent what an opaque code is.
+        // Mutation batch 70: a row that reported the course code as its name
+        // survived. No test read `name`, and a course's name is the only field
+        // that tells an agent what an opaque code is. Two courses, so a list
+        // cut to its first course also fails here.
         try await withTestApp { app in
             let cs136 = try await makeTestCourse(on: app, code: "CS136", name: "Systems")
             let cs246 = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
@@ -83,6 +83,13 @@ import Vapor
             #expect(output.courses.map(\.code) == ["CS136", "CS246"])
             #expect(output.courses.map(\.name) == ["Systems", "OOP"])
         }
+    }
+
+    @Test func aReadOnlyGrantMayListCourses() {
+        // Mutation batch 70: a `[.write]` scope requirement survived. An agent
+        // with a read-only grant calls this tool first to learn where it may
+        // read; requiring write would refuse it that first step.
+        #expect(ListCoursesTool.requiredScopes == [.read])
     }
 
     @Test func unknownSubjectIsDenied() async throws {
