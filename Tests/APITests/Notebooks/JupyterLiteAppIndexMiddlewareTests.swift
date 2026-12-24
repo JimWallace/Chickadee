@@ -62,6 +62,50 @@ import VaporTesting
         }
     }
 
+    @Test(arguments: ["lab", "notebooks", "tree", "edit", "consoles", "repl"])
+    func everyAppDirectorySelfClosesWithAnUncachedHTMLPage(_ directory: String) async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.GET, "/jupyterlite/\(directory)") { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.contentType == .html)
+                #expect(res.headers.first(name: .cacheControl) == "no-store")
+                // The CSP hash admits exactly this script body.
+                #expect(
+                    res.body.string.contains("<script>\(JupyterLiteAppIndexMiddleware.selfCloseScript)</script>"))
+                #expect(
+                    res.body.string.contains(
+                        "You can close this tab and return to your assignment."))
+            }
+        }
+    }
+
+    @Test func headSelfClosesAndOtherMethodsPassThrough() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.HEAD, "/jupyterlite/notebooks") { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: .cacheControl) == "no-store")
+            }
+            try await app.asyncTest(.POST, "/jupyterlite/notebooks") { res async in
+                #expect(res.status == .notFound)
+            }
+        }
+    }
+
+    @Test func thePathIsMatchedAfterPercentDecoding() async throws {
+        try await withApp(try await makeApp()) { app in
+            // An encoded letter still names the notebooks app.
+            try await app.asyncTest(.GET, "/jupyterlite/%6Eotebooks") { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string.contains("window.close()"))
+            }
+            // An encoded slash decodes to `//jupyterlite/lab`, which does not
+            // start with `/jupyterlite/`.
+            try await app.asyncTest(.GET, "/%2Fjupyterlite%2Flab") { res async in
+                #expect(res.status == .notFound)
+            }
+        }
+    }
+
     @Test func nonAppDirPassesThrough() async throws {
         try await withApp(try await makeApp()) { app in
             // /jupyterlite/build/… is a vendored asset tree, not an app dir.
