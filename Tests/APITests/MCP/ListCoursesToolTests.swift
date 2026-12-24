@@ -66,6 +66,25 @@ import Vapor
         }
     }
 
+    @Test func everyEnrolledCourseIsListedWithItsOwnName() async throws {
+        // Mutation batch 70: a row that reported the course code as its name,
+        // and a list cut to its first course, both survived. Every other test
+        // here shows one course and reads only `code`, and a course's name is
+        // the only field that tells an agent what an opaque code is.
+        try await withTestApp { app in
+            let cs136 = try await makeTestCourse(on: app, code: "CS136", name: "Systems")
+            let cs246 = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
+            let tester = try await makeTestUser(on: app, username: "tester", role: "instructor")
+            try await makeTestEnrollment(on: app, userID: tester.requireID(), courseID: try cs136.requireID())
+            try await makeTestEnrollment(on: app, userID: tester.requireID(), courseID: try cs246.requireID())
+
+            let output = try await ListCoursesTool().execute(
+                ListCoursesTool.Input(), mcpContext(app, subject: "tester"))
+            #expect(output.courses.map(\.code) == ["CS136", "CS246"])
+            #expect(output.courses.map(\.name) == ["Systems", "OOP"])
+        }
+    }
+
     @Test func unknownSubjectIsDenied() async throws {
         try await withTestApp { app in
             _ = try await makeTestCourse(on: app, code: "CS136", name: "Systems")
