@@ -136,7 +136,7 @@ import VaporTesting
             useGitHub(app: GitHubAppGrants(permissions: ["statuses": "write"], events: []), installation: nil)
             let log = CapturedLog()
             let grants = await GitHubAppGrants.ofApp(
-                Self.registeredApp(pem: pem),
+                GitHubTestApp.appRow(pem: pem),
                 secrets: GitHubAppSecrets(privateKeyPEM: pem, clientSecret: "client-secret", webhookSecret: nil),
                 req: BackgroundGitHubCallScope(application: app, logger: log.logger))
             #expect(grants == GitHubAppGrants(permissions: ["statuses": "write"], events: []))
@@ -159,7 +159,7 @@ import VaporTesting
             useGitHub(app: nil, installation: nil)
             let log = CapturedLog()
             let grants = await GitHubAppGrants.ofInstallation(
-                Self.installationID, app: Self.registeredApp(pem: pem),
+                Self.installationID, app: GitHubTestApp.appRow(pem: pem),
                 secrets: GitHubAppSecrets(privateKeyPEM: pem, clientSecret: "client-secret", webhookSecret: nil),
                 req: BackgroundGitHubCallScope(application: app, logger: log.logger))
             #expect(grants == nil)
@@ -167,15 +167,6 @@ import VaporTesting
             #expect(record.level == .warning)
             #expect(record.error == "\(GitHubSubmitError.notInstalled)")
         }
-    }
-
-    /// The App row that `GitHubTestApp.register` saves (ID 42), not saved.
-    private static func registeredApp(pem: String) -> APIGitHubApp {
-        APIGitHubApp(
-            conversion: GitHubManifestConversion(
-                id: 42, slug: "chickadee-courses", name: "Chickadee", clientID: "Iv1.client",
-                clientSecret: "client-secret", webhookSecret: nil, pem: pem,
-                htmlURL: "https://github.com/apps/chickadee-courses", owner: nil))
     }
 
     // MARK: - The admin page

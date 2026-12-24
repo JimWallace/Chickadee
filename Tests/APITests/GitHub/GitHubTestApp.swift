@@ -36,6 +36,17 @@ enum GitHubTestApp {
         return directory
     }
 
+    /// The App row (ID 42, `chickadee-courses`), not saved.
+    static func appRow(
+        pem: String, clientSecret: String = "client-secret", webhookSecret: String? = nil
+    ) -> APIGitHubApp {
+        APIGitHubApp(
+            conversion: GitHubManifestConversion(
+                id: 42, slug: "chickadee-courses", name: "Chickadee", clientID: "Iv1.client",
+                clientSecret: clientSecret, webhookSecret: webhookSecret, pem: pem,
+                htmlURL: "https://github.com/apps/chickadee-courses", owner: nil))
+    }
+
     /// Saves the App row (ID 42, `chickadee-courses`). `pem` nil uses the
     /// shared key. `writesSecrets` also writes the secrets file, which every
     /// route that signs or verifies reads.
@@ -47,12 +58,7 @@ enum GitHubTestApp {
         writesSecrets: Bool = true
     ) async throws {
         let pem = try pem ?? privateKeyPEM()
-        try await APIGitHubApp(
-            conversion: GitHubManifestConversion(
-                id: 42, slug: "chickadee-courses", name: "Chickadee", clientID: "Iv1.client",
-                clientSecret: clientSecret, webhookSecret: webhookSecret, pem: pem,
-                htmlURL: "https://github.com/apps/chickadee-courses", owner: nil)
-        ).save(on: app.db)
+        try await appRow(pem: pem, clientSecret: clientSecret, webhookSecret: webhookSecret).save(on: app.db)
         if writesSecrets {
             try GitHubAppSecrets(privateKeyPEM: pem, clientSecret: clientSecret, webhookSecret: webhookSecret)
                 .write(path: app.githubAppSecretsFilePath)
