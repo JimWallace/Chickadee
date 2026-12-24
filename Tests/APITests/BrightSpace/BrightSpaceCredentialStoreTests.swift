@@ -106,6 +106,57 @@ import VaporTesting
         }
     }
 
+    /// The global scope and an instructor scope are replaced and cleared
+    /// apart, and a saved row keeps who captured it beside whose key it is.
+    @Test func globalSaveAndClearLeaveInstructorIdentities() async throws {
+        try await withApp(app) { app in
+            let admin = UUID()
+            let instructor = UUID()
+            try await BrightSpaceCredentialStore.save(
+                valenceUserID: "ins", valenceUserKey: "insKey", identityName: "Ins",
+                capturedByUserID: admin, userID: instructor, on: app.db)
+            try await BrightSpaceCredentialStore.save(
+                valenceUserID: "g", valenceUserKey: "gk", identityName: "Global",
+                capturedByUserID: admin, userID: nil, on: app.db)
+
+            let kept = try #require(try await BrightSpaceCredentialStore.load(userID: instructor, on: app.db))
+            #expect(kept.valenceUserID == "ins")
+            #expect(kept.userID == instructor)
+            #expect(kept.capturedByUserID == admin)
+            let global = try #require(try await BrightSpaceCredentialStore.loadGlobal(on: app.db))
+            #expect(global.capturedByUserID == admin)
+
+            try await BrightSpaceCredentialStore.clearGlobal(on: app.db)
+            #expect(try await BrightSpaceCredentialStore.loadGlobal(on: app.db) == nil)
+            #expect(try await BrightSpaceCredentialStore.load(userID: instructor, on: app.db)?.valenceUserID == "ins")
+        }
+    }
+
+    /// Saves of one scope that run at the same time take turns under the
+    /// advisory lock, so none of them hits the one-row-per-scope index.
+    @Test func concurrentSavesOfOneScopeAllSucceedAndLeaveOneRow() async throws {
+        try await withApp(app) { app in
+            let db = app.db
+            let instructor = UUID()
+            for scope in [nil, instructor] as [UUID?] {
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    for index in 0..<8 {
+                        group.addTask {
+                            try await BrightSpaceCredentialStore.save(
+                                valenceUserID: "v\(index)", valenceUserKey: "k\(index)", identityName: nil,
+                                capturedByUserID: nil, userID: scope, on: db)
+                        }
+                    }
+                    try await group.waitForAll()
+                }
+            }
+
+            #expect(try await APIBrightSpaceCredential.query(on: app.db).count() == 2)
+            #expect(try await BrightSpaceCredentialStore.loadGlobal(on: app.db) != nil)
+            #expect(try await BrightSpaceCredentialStore.load(userID: instructor, on: app.db) != nil)
+        }
+    }
+
     @Test func resolveConfigForCourse_designatedWinsThenGlobalThenNil() async throws {
         try await withApp(app) { app in
             let appCreds = BrightSpaceAppCredentials(
