@@ -22,6 +22,8 @@ private final class RecordingGitHubClient: Client, Sendable {
         let method: HTTPMethod
         let url: String
         let headers: HTTPHeaders
+        let timeout: TimeAmount?
+        let body: String?
     }
 
     struct Answer: Sendable {
@@ -48,7 +50,10 @@ private final class RecordingGitHubClient: Client, Sendable {
 
     func send(_ request: ClientRequest) -> EventLoopFuture<ClientResponse> {
         sent.withLockedValue {
-            $0.append(Sent(method: request.method, url: request.url.string, headers: request.headers))
+            $0.append(
+                Sent(
+                    method: request.method, url: request.url.string, headers: request.headers,
+                    timeout: request.timeout, body: request.body.map { String(buffer: $0) }))
         }
         if answer.fails { return eventLoop.makeFailedFuture(Unreachable()) }
         var headers = HTTPHeaders()
@@ -101,6 +106,38 @@ private final class RecordingGitHubClient: Client, Sendable {
             let snapshot = await app.outboundReachability.snapshot(window: 3600)
             #expect(snapshot.successesInWindow == 4)
             #expect(snapshot.failuresInWindow == 0)
+        }
+    }
+
+    /// `send` passes on the method, the headers and the body that it is given,
+    /// and sets the call timeout on the request. The test above sends only GET,
+    /// POST and DELETE calls and reads only the URL and three headers, so a
+    /// send that changed the method, dropped the bearer token, dropped the
+    /// timeout or did not write the body passed it. Without the timeout, a GitHub connection that stops answering holds
+    /// the caller for as long as the socket lives (#1773).
+    @Test func sendPassesOnTheMethodHeadersAndBodyAndSetsTheTimeout() async throws {
+        try await withApp(app) { app in
+            answer(.init(status: .accepted))
+            let response = try await GitHubTransport(app: app).send(
+                .PATCH, "https://api.github.com/repos/octo/lab",
+                headers: GitHubTransport.apiHeaders(bearer: "app-token")
+            ) { request in
+                try request.content.encode(["name": "lab-2"], as: .json)
+            }
+            #expect(response.status == .accepted)
+
+            let requests = sent.withLockedValue { $0 }
+            #expect(requests.count == 1)
+            let request = try #require(requests.first)
+            #expect(request.method == .PATCH)
+            #expect(request.url == "https://api.github.com/repos/octo/lab")
+            #expect(request.headers.bearerAuthorization?.token == "app-token")
+            #expect(request.headers.first(name: .userAgent) == "Chickadee")
+            #expect(request.timeout == GitHubTransport.callTimeout)
+            let body = try #require(request.body)
+            #expect(try JSONDecoder().decode([String: String].self, from: Data(body.utf8)) == ["name": "lab-2"])
+            let snapshot = await app.outboundReachability.snapshot(window: 3600)
+            #expect(snapshot.successesInWindow == 1)
         }
     }
 
