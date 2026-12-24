@@ -39,8 +39,7 @@ import Vapor
             let course = try await makeTestCourse(on: app, code: "CS241", name: "Systems")
             let courseID = try course.requireID()
             let tester = try await makeTestUser(on: app, username: mcpTestSubject, role: "student")
-            try await APICourseEnrollment(userID: try tester.requireID(), courseID: courseID, role: .ta)
-                .save(on: app.db)
+            try await makeTestEnrollment(on: app, userID: try tester.requireID(), courseID: courseID, role: .ta)
             try await makeTestSetup(on: app, id: "setup_gi_ta", courseID: courseID, manifest: manifest)
             let assignment = try await makeTestAssignment(
                 on: app, testSetupID: "setup_gi_ta", courseID: courseID, title: "Lab")
