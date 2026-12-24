@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 59).** New tests check the two middlewares that serve the editor bundle. The cache middleware gives its policy to a HEAD request and to a 304 revalidation, and gives none to a POST, to a 206 range response or to a response that already has a Cache-Control. Its content-hash test now covers each cacheable extension, an extension in upper case, and names with no hash, a short hash or a hash that is not hex. The brotli middleware finds a copy when the public directory has no trailing slash and when the name is percent-encoded, serves a copy with no known media type as binary, does not serve a directory or a POST, and reads the `q` parameter in any case and after other parameters. No behaviour changes.
