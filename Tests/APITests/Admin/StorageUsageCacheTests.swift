@@ -6,6 +6,7 @@
 
 import Foundation
 import Testing
+import Vapor
 
 @testable import APIServer
 
@@ -87,5 +88,65 @@ import Testing
         }
         #expect(recovered.totalFormatted == "ok", "The next caller retries after a failure")
         #expect(await counter.count == 2)
+    }
+
+    /// A call with no `now` is a call at the current time: it reads a context
+    /// cached a moment ago, and a context it caches is fresh to a call that
+    /// names the current time.
+    @Test func theDefaultNowIsTheCurrentTime() async throws {
+        let counter = ComputeCounter()
+
+        let cachedWithANamedNow = StorageUsageCache(ttl: 60)
+        _ = try await cachedWithANamedNow.context(now: Date()) {
+            await counter.bump()
+            return Self.makeContext(total: "named")
+        }
+        let read = try await cachedWithANamedNow.context {
+            await counter.bump()
+            return Self.makeContext(total: "default")
+        }
+        #expect(read.totalFormatted == "named", "A default-now call reads a context cached just now")
+
+        let cachedWithTheDefaultNow = StorageUsageCache(ttl: 60)
+        _ = try await cachedWithTheDefaultNow.context {
+            await counter.bump()
+            return Self.makeContext(total: "default")
+        }
+        let reread = try await cachedWithTheDefaultNow.context(now: Date()) {
+            await counter.bump()
+            return Self.makeContext(total: "named")
+        }
+        #expect(reread.totalFormatted == "default", "A context cached with the default now is fresh now")
+        #expect(await counter.count == 2)
+    }
+
+    /// The application keeps one cache, with a 60-second TTL, for the storage
+    /// page and the MCP tool, and a cache assigned to it replaces that one.
+    @Test func theApplicationKeepsOneCacheWithASixtySecondTTL() async throws {
+        let app = try await makeTestingApplication { _ in }
+        try await withApp(app) { app in
+            let counter = ComputeCounter()
+            let start = Date(timeIntervalSince1970: 1_000)
+
+            _ = try await app.storageUsageCache.context(now: start) {
+                await counter.bump()
+                return Self.makeContext(total: "1 B")
+            }
+            let fresh = try await app.storageUsageCache.context(now: start.addingTimeInterval(59)) {
+                await counter.bump()
+                return Self.makeContext(total: "2 B")
+            }
+            #expect(fresh.totalFormatted == "1 B", "A second access reads the same cache inside the TTL")
+            let expired = try await app.storageUsageCache.context(now: start.addingTimeInterval(61)) {
+                await counter.bump()
+                return Self.makeContext(total: "3 B")
+            }
+            #expect(expired.totalFormatted == "3 B", "The cache expires after 60 seconds")
+            #expect(await counter.count == 2)
+
+            let replacement = StorageUsageCache(ttl: 5)
+            app.storageUsageCache = replacement
+            #expect(app.storageUsageCache === replacement)
+        }
     }
 }
