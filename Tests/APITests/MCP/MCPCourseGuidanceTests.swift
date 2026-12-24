@@ -63,6 +63,41 @@ import Vapor
         #expect(MCPServerInstructions.text(withCourseGuidance: []) == MCPServerInstructions.text)
     }
 
+    @Test func composedInstructionsAreTheHouseTextTheHeaderAndEachBlockInOrder() {
+        let composed = MCPServerInstructions.text(withCourseGuidance: [
+            MCPCourseGuidance(courseCode: "ZOO200", text: "Name each species.", isCustomized: true),
+            MCPCourseGuidance(courseCode: "INHERIT1", text: "Not shown.", isCustomized: false),
+            MCPCourseGuidance(courseCode: "ART100", text: "Cite each image.", isCustomized: true),
+        ])
+        let header = """
+            Course-specific authoring voice
+
+            The courses below have replaced the authoring-voice guide above with their own. \
+            When authoring content for one of these courses, follow that course's guide in \
+            place of the house guide; the house guide still governs every other course.
+            """
+        let expected = [
+            MCPServerInstructions.text,
+            header,
+            "Course ZOO200:\nName each species.",
+            "Course ART100:\nCite each image.",
+        ].joined(separator: "\n\n")
+        #expect(composed == expected)
+    }
+
+    /// The course segment is the course's URL key, so two offerings of one
+    /// code stay apart: a course with a term is named with that term.
+    @Test func guidanceNamesACourseWithATermByItsURLKey() throws {
+        let term = try #require(AcademicTerm(year: 2026, season: .fall))
+        let course = APICourse(code: "CS136", name: "CS136", term: term)
+        course.mcpInstructions = "Use metric units."
+
+        #expect(
+            mcpCourseGuidance(for: [course]) == [
+                MCPCourseGuidance(courseCode: "CS136-F26", text: "Use metric units.", isCustomized: true)
+            ])
+    }
+
     // MARK: - Guidance resolution (DB)
 
     @Test func staffCoursesWithTextContributeGuidanceInCodeOrder() async throws {
@@ -169,6 +204,20 @@ import Vapor
 
     @Test func unknownSubjectResolvesToNoGuidance() async throws {
         try await withTestApp { app in
+            let guidance = try await mcpCourseGuidance(forSubject: "nobody_here", db: app.db)
+            #expect(guidance.isEmpty)
+        }
+    }
+
+    @Test func unknownSubjectResolvesToNoGuidanceWhenOtherAccountsHaveSome() async throws {
+        try await withTestApp { app in
+            let other = try await makeTestUser(on: app, username: "guidance_other")
+            let course = try await makeTestCourse(on: app, code: "OTH101")
+            course.mcpInstructions = "Only for the other account."
+            try await course.save(on: app.db)
+            try await makeTestEnrollment(
+                on: app, userID: try other.requireID(), courseID: try course.requireID(), role: .instructor)
+
             let guidance = try await mcpCourseGuidance(forSubject: "nobody_here", db: app.db)
             #expect(guidance.isEmpty)
         }
