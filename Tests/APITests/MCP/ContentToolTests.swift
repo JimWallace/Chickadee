@@ -29,6 +29,55 @@ import Vapor
         }
     }
 
+    /// A write tool: one write scope among read scopes makes it one.
+    private struct FeedbackWriteEchoTool: ContentTool {
+        typealias Input = EchoTool.Input
+        typealias Output = EchoTool.Output
+
+        static let name = "feedback_echo"
+        static let description = "Echoes its message back, and needs a write scope."
+        static let inputSchema: JSONValue = EchoTool.inputSchema
+        static let requiredScopes: Set<ContentScope> = [.read, .feedbackWrite]
+
+        func execute(_ input: Input, _ context: ToolContext) async throws -> Output {
+            Output(echoed: input.message)
+        }
+    }
+
+    @Test func defaultAnnotationsMarkOnlyToolsWithNoWriteScopeReadOnly() throws {
+        let readOnly = try #require(EchoTool.annotations)
+        #expect(readOnly.readOnlyHint == true)
+        let write = try #require(FeedbackWriteEchoTool.annotations)
+        #expect(write.readOnlyHint == false)
+        // Erasure carries the annotations to the registry unchanged.
+        #expect(EchoTool().erased().annotations?.readOnlyHint == true)
+        #expect(FeedbackWriteEchoTool().erased().annotations?.readOnlyHint == false)
+    }
+
+    @Test func memberwiseInitCarriesEveryField() async throws {
+        let outputSchema: JSONValue = .object(["type": .string("object")])
+        let tool = AnyContentTool(
+            name: "stub",
+            title: "Stub Title",
+            description: "Stub description.",
+            inputSchema: EchoTool.inputSchema,
+            outputSchema: outputSchema,
+            annotations: MCPToolAnnotations(readOnlyHint: false),
+            requiredScopes: [.write],
+            invoke: { _, _ in .string("ran") })
+        #expect(tool.name == "stub")
+        #expect(tool.title == "Stub Title")
+        #expect(tool.description == "Stub description.")
+        #expect(tool.inputSchema == EchoTool.inputSchema)
+        #expect(tool.outputSchema == outputSchema)
+        #expect(tool.annotations?.readOnlyHint == false)
+        #expect(tool.requiredScopes == [.write])
+        try await withApp(try await Application.make(.testing)) { app in
+            let result = try await tool.invoke(.object([:]), mcpContext(app))
+            #expect(result == .string("ran"))
+        }
+    }
+
     @Test func registryLooksUpByNameAndListsSorted() {
         let registry = ToolRegistry([EchoTool().erased()])
         #expect(registry.tool(named: "echo")?.name == "echo")
