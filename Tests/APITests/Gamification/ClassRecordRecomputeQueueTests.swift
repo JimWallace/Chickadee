@@ -33,12 +33,13 @@ struct ClassRecordRecomputeQueueTests {
 
         func open() { isOpen = true }
 
-        func wait() async {
-            while !isOpen { try? await Task.sleep(for: .milliseconds(1)) }
+        /// Throws when the test is cancelled, so a stall ends at the time limit.
+        func wait() async throws {
+            while !isOpen { try await Task.sleep(for: .milliseconds(1)) }
         }
     }
 
-    /// Records the names of the runs that finished, in order.
+    /// Records, in order, the names that runs and callers append when they end.
     private actor Log {
         private(set) var names: [String] = []
 
@@ -46,8 +47,9 @@ struct ClassRecordRecomputeQueueTests {
     }
 
     /// Waits until `probe` has seen `count` runs start.
-    private func waitForRuns(_ probe: Probe, _ count: Int) async {
-        while await probe.runs < count { try? await Task.sleep(for: .milliseconds(1)) }
+    /// Throws when the test is cancelled, so a stall ends at the time limit.
+    private func waitForRuns(_ probe: Probe, _ count: Int) async throws {
+        while await probe.runs < count { try await Task.sleep(for: .milliseconds(1)) }
     }
 
     @Test func runsForOneAssignmentNeverOverlap() async {
@@ -115,7 +117,7 @@ struct ClassRecordRecomputeQueueTests {
     /// While run A is in progress, call B queues a run. Call C arrives while
     /// B's run is queued and has not started, so C joins it: C's own work
     /// never runs, and C returns only after B's work has finished.
-    @Test func aCallThatArrivesWhileARunIsQueuedJoinsIt() async {
+    @Test func aCallThatArrivesWhileARunIsQueuedJoinsIt() async throws {
         let queue = ClassRecordRecomputeQueue()
         let probe = Probe()
         let gate = Gate()
@@ -123,12 +125,12 @@ struct ClassRecordRecomputeQueueTests {
         let first = Task {
             await queue.run("setup") {
                 await probe.enter()
-                await gate.wait()
+                try? await gate.wait()
                 await probe.leave()
                 await log.append("a")
             }
         }
-        await waitForRuns(probe, 1)
+        try await waitForRuns(probe, 1)
         let second = Task {
             await queue.run("setup") { await log.append("b") }
         }
@@ -149,7 +151,7 @@ struct ClassRecordRecomputeQueueTests {
 
     /// Run A ends while run B waits for it. A call that arrives after B has
     /// started must still wait for B, so A's caller must not forget B.
-    @Test func aCallAfterTheQueuedRunStartsWaitsForIt() async {
+    @Test func aCallAfterTheQueuedRunStartsWaitsForIt() async throws {
         let queue = ClassRecordRecomputeQueue()
         let probe = Probe()
         let firstGate = Gate()
@@ -157,15 +159,15 @@ struct ClassRecordRecomputeQueueTests {
         let first = Task {
             await queue.run("setup") {
                 await probe.enter()
-                await firstGate.wait()
+                try? await firstGate.wait()
                 await probe.leave()
             }
         }
-        await waitForRuns(probe, 1)
+        try await waitForRuns(probe, 1)
         let second = Task {
             await queue.run("setup") {
                 await probe.enter()
-                await secondGate.wait()
+                try? await secondGate.wait()
                 await probe.leave()
             }
         }
@@ -173,7 +175,7 @@ struct ClassRecordRecomputeQueueTests {
         try? await Task.sleep(for: .milliseconds(200))
         await firstGate.open()
         await first.value
-        await waitForRuns(probe, 2)
+        try await waitForRuns(probe, 2)
         let third = Task {
             await queue.run("setup") {
                 await probe.enter()
@@ -187,5 +189,37 @@ struct ClassRecordRecomputeQueueTests {
         await third.value
         #expect(await probe.mostActive == 1)
         #expect(await probe.runs == 3)
+    }
+
+    /// A run for one assignment that is held does not hold a call for another
+    /// assignment: that call runs its work and returns while the first run
+    /// still waits.
+    @Test func aCallForAnotherAssignmentRunsWhileOneIsHeld() async throws {
+        let queue = ClassRecordRecomputeQueue()
+        let probe = Probe()
+        let gate = Gate()
+        let held = Task {
+            await queue.run("a") {
+                await probe.enter()
+                try? await gate.wait()
+                await probe.leave()
+            }
+        }
+        try await waitForRuns(probe, 1)
+        let other = Task {
+            await queue.run("b") {
+                await probe.enter()
+                await probe.leave()
+            }
+        }
+        var waited = 0
+        while await probe.runs < 2, waited < 2_000 {
+            try await Task.sleep(for: .milliseconds(1))
+            waited += 1
+        }
+        #expect(await probe.runs == 2, "The run for b must not wait for the held run for a")
+        await gate.open()
+        await held.value
+        await other.value
     }
 }
