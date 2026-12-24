@@ -136,6 +136,8 @@ import VaporTesting
     /// advisory lock, so none of them hits the one-row-per-scope index.
     @Test func concurrentSavesOfOneScopeAllSucceedAndLeaveOneRow() async throws {
         try await withApp(app) { app in
+            // The test pool has more than one connection per event loop, so
+            // the saves can overlap; with one connection they would not.
             let db = app.db
             let instructor = UUID()
             for scope in [nil, instructor] as [UUID?] {
