@@ -59,9 +59,11 @@ import Testing
 
         let publicKey = try Insecure.RSA.PublicKey(pem: key.publicKey.pemRepresentation)
         let keys = await JWTKeyCollection().add(rsa: publicKey, digestAlgorithm: .sha256)
-        await #expect(throws: JWTError.self) {
+        let error = await #expect(throws: JWTError.self) {
             _ = try await keys.verify(token, as: GitHubAppJWT.self)
         }
+        // The signature is good, so the refusal must be the expiry claim.
+        #expect(error?.errorType == .claimVerificationFailure)
     }
 
     @Test func refusesAKeyThatIsNotAPEM() async {

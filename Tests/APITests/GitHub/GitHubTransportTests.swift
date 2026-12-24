@@ -112,9 +112,8 @@ private final class RecordingGitHubClient: Client, Sendable {
     /// `send` passes on the method, the headers and the body that it is given,
     /// and sets the call timeout on the request. The test above sends only GET,
     /// POST and DELETE calls and reads only the URL and three headers, so a
-    /// send that changed the method, dropped the given headers (the bearer
-    /// token among them), dropped the timeout or did not write the body passed
-    /// it. Without the timeout, a GitHub connection that stops answering holds
+    /// send that changed the method, dropped the bearer token, dropped the
+    /// timeout or did not write the body passed it. Without the timeout, a GitHub connection that stops answering holds
     /// the caller for as long as the socket lives (#1773).
     @Test func sendPassesOnTheMethodHeadersAndBodyAndSetsTheTimeout() async throws {
         try await withApp(app) { app in
