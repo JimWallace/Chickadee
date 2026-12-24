@@ -144,12 +144,14 @@ import VaporTesting
         }
     }
 
-    /// Only GET and HEAD get the copy. FileMiddleware serves no other method.
+    /// Only GET and HEAD get the copy. FileMiddleware does not check the method,
+    /// so a POST gets the original.
     @Test func aPostIsNeverServedACopy() async throws {
         try await withApp(try await makeApp()) { app in
             try await app.asyncTest(.POST, Self.wasmPath, headers: ["Accept-Encoding": "br"]) { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string == Self.identityBody)
                 #expect(res.headers.first(name: .contentEncoding) == nil)
-                #expect(res.body.string != Self.brotliBody)
             }
         }
     }

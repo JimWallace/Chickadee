@@ -97,8 +97,8 @@ import VaporTesting
     }
 
     /// A bundle path gets no policy on a write method, on a status other than
-    /// 200 or 304 (here a 206 range response), or
-    /// when the response already carries its own Cache-Control.
+    /// 200 or 304 (here a 206 range response), or when the response already
+    /// carries its own Cache-Control.
     @Test func otherBundleResponsesAreUntouched() async throws {
         let app = try await makeApp()
         app.post("jupyterlite", "echo") { _ in "posted" }
@@ -110,8 +110,8 @@ import VaporTesting
                 #expect(res.status == .ok)
                 #expect(res.headers.first(name: .cacheControl) == nil)
             }
-            try await app.asyncTest(.GET, "/jupyterlite/jupyter-lite.json", headers: ["Range": "bytes=0-0"]) {
-                res async in
+            let rangeHeaders: HTTPHeaders = ["Range": "bytes=0-0"]
+            try await app.asyncTest(.GET, "/jupyterlite/jupyter-lite.json", headers: rangeHeaders) { res async in
                 #expect(res.status == .partialContent)
                 #expect(res.headers.first(name: .cacheControl) == nil)
             }
