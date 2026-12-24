@@ -24,6 +24,7 @@ import VaporTesting
         }
         let protected = app.grouped(CSRFMiddleware())
         protected.get("read") { _ in "read" }
+        protected.on(.OPTIONS, "read") { _ in "options" }
         protected.post("write") { _ in "written" }
         return app
     }
@@ -123,6 +124,55 @@ import VaporTesting
             let token = "\(salt)-\(digest.map { String(cFormat: "%02x", $0) }.joined())"
             let result = try await post(token: token, cookie: cookie, on: app)
             #expect(result.status == .ok)
+        }
+    }
+
+    /// HEAD and OPTIONS change nothing, so they need no token either. Vapor
+    /// answers HEAD with the GET route.
+    @Test func headAndOptionsNeedNoToken() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.HEAD, "read") { res in
+                #expect(res.status == .ok)
+            }
+            try await app.asyncTest(.OPTIONS, "read") { res in
+                #expect(res.status == .ok)
+                #expect(res.body.string == "options")
+            }
+        }
+    }
+
+    /// A token is a 16-hex-digit salt, a dash and a 64-hex-digit SHA-256
+    /// digest. Each token has a new salt, and each token of the session passes.
+    @Test func eachTokenHasANewSaltAndEveryTokenOfTheSessionPasses() async throws {
+        try await withApp(try await makeApp()) { app in
+            let (first, cookie) = try await fetch("token", on: app)
+            var second = ""
+            try await app.asyncTest(
+                .GET, "token", beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in second = res.body.string })
+            for token in [first, second] {
+                let parts = token.split(separator: "-", omittingEmptySubsequences: false)
+                #expect(parts.count == 2)
+                let hex = Set("0123456789abcdef")
+                #expect(parts.first?.count == 16)
+                #expect(parts.last?.count == 64)
+                #expect(token.allSatisfy { hex.contains($0) || $0 == "-" })
+                #expect(try await post(token: token, cookie: cookie, on: app).status == .ok)
+            }
+            #expect(first.prefix(16) != second.prefix(16))
+        }
+    }
+
+    /// A token with a correct prefix, but shorter or longer than the real
+    /// token, is refused: the comparison checks the length first.
+    @Test func aTruncatedOrExtendedTokenIsRefused() async throws {
+        try await withApp(try await makeApp()) { app in
+            let (token, cookie) = try await fetch("token", on: app)
+            for changed in [String(token.dropLast()), String(token.dropLast(32)), token + "0"] {
+                let result = try await post(token: changed, cookie: cookie, on: app)
+                #expect(result.status == .forbidden)
+                #expect(result.body.contains("Invalid CSRF token."))
+            }
         }
     }
 }
