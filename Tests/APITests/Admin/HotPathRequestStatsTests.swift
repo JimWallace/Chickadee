@@ -205,6 +205,8 @@ import Testing
     /// of the newer request's window, counts since start but is not stored
     /// per minute. A snapshot at the late request's own minute shows this:
     /// its window reaches that minute, but only the newer minute is there.
+    /// The test depends on `snapshot(now:)` having no upper bound: it counts
+    /// every stored minute that is newer than `now`.
     @Test func aLateRequestOutsideTheWindowCountsOnlySinceStart() async throws {
         let start = Date(timeIntervalSince1970: 6_000_000)
         let stats = HotPathRequestStats(startedAt: start)
@@ -224,6 +226,7 @@ import Testing
     /// the oldest minute inside it. A snapshot at the first minute shows
     /// what the store still holds, because its window reaches back past
     /// every stored minute.
+    /// The test depends on `snapshot(now:)` having no upper bound.
     @Test func aNewMinuteRemovesOnlyTheMinutesOutsideTheWindow() async throws {
         let start = Date(timeIntervalSince1970: 6_000_000)
         let stats = HotPathRequestStats(startedAt: start)
