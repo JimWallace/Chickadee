@@ -79,7 +79,7 @@ import VaporTesting
     }
 
     @Test func initializedWithAnIDGetsAnEmptyResult() async throws {
-        let response = try #require(await dispatcher.dispatch(request("initialized", id: .number(7))))
+        let response = try #require(await dispatcher.dispatch(request("notifications/initialized", id: .number(7))))
         #expect(response.error == nil)
         #expect(response.result == .object([:]))
     }
@@ -103,7 +103,9 @@ import VaporTesting
         #expect(result["supportedVersions"]?.arrayValue?.isEmpty == false)
     }
 
-    @Test(arguments: ["initialize", "server/discover", "ping", "initialized", "tools/list", "resources/list"])
+    @Test(arguments: [
+        "initialize", "server/discover", "ping", "notifications/initialized", "tools/list", "resources/list",
+    ])
     func everyAnswerCarriesTheRequestID(_ method: String) async throws {
         let response = try #require(await dispatcher.dispatch(request(method, id: .string("req-42"))))
         #expect(response.id == .string("req-42"))
@@ -174,18 +176,17 @@ import VaporTesting
     }
 
     @Test func initializeLogsTheAdminLabelAndClientOnTheRequestLogger() async throws {
-        try await withApp(app) { app in
+        try await withApp(app) { _ in
             let log = CapturedLog()
-            let request = makeTestRequest(on: app)
-            request.logger = log.logger
-            let context = AdminToolContext(request: request, subject: "root", grantedScopes: [.read])
+            let adminContext = context([.read])
+            adminContext.request.logger = log.logger
             let params: JSONValue = .object([
                 "protocolVersion": .string("2025-06-18"),
                 "clientInfo": .object(["name": .string("probe"), "version": .string("1.2")]),
             ])
             _ = await dispatcher.dispatch(
                 JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "initialize", params: params),
-                context: context)
+                context: adminContext)
             #expect(
                 log.single(
                     message:
