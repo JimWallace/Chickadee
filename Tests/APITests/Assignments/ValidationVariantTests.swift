@@ -102,6 +102,29 @@ import VaporTesting
             .all()
     }
 
+    // MARK: - The row
+
+    /// The verdict words are a wire vocabulary: `get_validation_result`
+    /// reports a variant's `status` to an agent beside the primary run's
+    /// `validationStatus`, and result ingest writes the literal "passed" or
+    /// "failed" onto the row. So each constant is pinned to its word, and a
+    /// new row records what it was given and starts pending.
+    @Test func aNewVariantRecordsItsRunAndStartsPending() async throws {
+        try await withApp(app) { _ in
+            #expect(ValidationVariant.Status.pending == "pending")
+            #expect(ValidationVariant.Status.passed == "passed")
+            #expect(ValidationVariant.Status.failed == "failed")
+
+            let variant = ValidationVariant(
+                testSetupID: "vvsetup_row", variantIndex: 2, seedHex: "ab12", submissionID: "sub_row")
+            #expect(variant.testSetupID == "vvsetup_row")
+            #expect(variant.variantIndex == 2)
+            #expect(variant.seedHex == "ab12")
+            #expect(variant.submissionID == "sub_row")
+            #expect(variant.status == "pending")
+        }
+    }
+
     // MARK: - Enqueue
 
     @Test func enqueuePinsAVariantBatchForADatasetOnlyAssignment() async throws {
