@@ -28,6 +28,15 @@ import VaporTesting
             // A copy outside the kernel tree is never served.
             ("/vendor/jszip.min.js", "identity vendor bytes"),
             ("/vendor/jszip.min.js.br", "brotli vendor bytes"),
+            // A name that the URL must percent-encode.
+            ("/jupyterlite/xeus/chickadee-r/share/two words.wasm", "identity spaced bytes"),
+            ("/jupyterlite/xeus/chickadee-r/share/two words.wasm.br", "brotli spaced bytes"),
+            // An extension with no registered media type.
+            ("/jupyterlite/xeus/chickadee-r/lib/libkernel.so", "identity so bytes"),
+            ("/jupyterlite/xeus/chickadee-r/lib/libkernel.so.br", "brotli so bytes"),
+            // A file whose `.br` name is a directory, not a copy.
+            ("/jupyterlite/xeus/chickadee-lua/bin/xlua.wasm", "identity lua bytes"),
+            ("/jupyterlite/xeus/chickadee-lua/bin/xlua.wasm.br/placeholder", "not a copy"),
         ]
         for (path, contents) in fixtures {
             let absolute = publicDir + path.dropFirst()
@@ -82,6 +91,65 @@ import VaporTesting
                 .GET, Self.wasmPath, headers: ["Accept-Encoding": "br", "If-None-Match": brotliETag]
             ) { res async in
                 #expect(res.status == .notModified)
+            }
+        }
+    }
+
+    @Test func aPublicDirectoryWithoutATrailingSlashStillFindsTheCopy() async throws {
+        let app = try await Application.make(.testing)
+        app.middleware.use(PrecompressedAssetMiddleware(publicDirectory: String(publicDir.dropLast())))
+        app.middleware.use(FileMiddleware(publicDirectory: publicDir))
+        try await withApp(app) { app in
+            try await app.asyncTest(.GET, Self.wasmPath, headers: ["Accept-Encoding": "br"]) { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string == Self.brotliBody)
+                #expect(res.headers.first(name: .contentEncoding) == "br")
+            }
+        }
+    }
+
+    @Test func aPercentEncodedNameFindsItsCopy() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(
+                .GET, "/jupyterlite/xeus/chickadee-r/share/two%20words.wasm", headers: ["Accept-Encoding": "br"]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string == "brotli spaced bytes")
+                #expect(res.headers.first(name: .contentEncoding) == "br")
+            }
+        }
+    }
+
+    @Test func aCopyWithAnUnknownExtensionIsServedAsBinary() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(
+                .GET, "/jupyterlite/xeus/chickadee-r/lib/libkernel.so", headers: ["Accept-Encoding": "br"]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string == "brotli so bytes")
+                #expect(res.headers.contentType == .binary)
+            }
+        }
+    }
+
+    @Test func aDirectoryNamedLikeACopyIsNotServed() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(
+                .GET, "/jupyterlite/xeus/chickadee-lua/bin/xlua.wasm", headers: ["Accept-Encoding": "br"]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string == "identity lua bytes")
+                #expect(res.headers.first(name: .contentEncoding) == nil)
+            }
+        }
+    }
+
+    /// Only GET and HEAD get the copy. FileMiddleware serves no other method.
+    @Test func aPostIsNeverServedACopy() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.POST, Self.wasmPath, headers: ["Accept-Encoding": "br"]) { res async in
+                #expect(res.headers.first(name: .contentEncoding) == nil)
+                #expect(res.body.string != Self.brotliBody)
             }
         }
     }
@@ -158,6 +226,8 @@ import VaporTesting
         (["BR"], true),
         (["br;q=0"], false),
         (["br; q=0.0"], false),
+        (["br;Q=0"], false),
+        (["br;level=5;q=0"], false),
         (["gzip"], false),
         (["brotli"], false),
         ([], false),
