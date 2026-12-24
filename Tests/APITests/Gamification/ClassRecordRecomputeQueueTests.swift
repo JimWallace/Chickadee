@@ -27,6 +27,29 @@ struct ClassRecordRecomputeQueueTests {
         func leave() { active -= 1 }
     }
 
+    /// Holds a run until the test releases it.
+    private actor Gate {
+        private var isOpen = false
+
+        func open() { isOpen = true }
+
+        func wait() async {
+            while !isOpen { try? await Task.sleep(for: .milliseconds(1)) }
+        }
+    }
+
+    /// Records the names of the runs that finished, in order.
+    private actor Log {
+        private(set) var names: [String] = []
+
+        func append(_ name: String) { names.append(name) }
+    }
+
+    /// Waits until `probe` has seen `count` runs start.
+    private func waitForRuns(_ probe: Probe, _ count: Int) async {
+        while await probe.runs < count { try? await Task.sleep(for: .milliseconds(1)) }
+    }
+
     @Test func runsForOneAssignmentNeverOverlap() async {
         let queue = ClassRecordRecomputeQueue()
         let probe = Probe()
@@ -70,5 +93,99 @@ struct ClassRecordRecomputeQueueTests {
             }
         }
         #expect(await probe.runs == 2)
+    }
+
+    /// Each call that arrives when no run is queued gets its own run, and
+    /// `run` returns only after that run has finished.
+    @Test func sequentialCallsEachRunTheirWorkBeforeReturning() async {
+        let queue = ClassRecordRecomputeQueue()
+        let log = Log()
+        await queue.run("setup") {
+            try? await Task.sleep(for: .milliseconds(20))
+            await log.append("first")
+        }
+        #expect(await log.names == ["first"])
+        await queue.run("setup") {
+            try? await Task.sleep(for: .milliseconds(20))
+            await log.append("second")
+        }
+        #expect(await log.names == ["first", "second"])
+    }
+
+    /// While run A is in progress, call B queues a run. Call C arrives while
+    /// B's run is queued and has not started, so C joins it: C's own work
+    /// never runs, and C returns only after B's work has finished.
+    @Test func aCallThatArrivesWhileARunIsQueuedJoinsIt() async {
+        let queue = ClassRecordRecomputeQueue()
+        let probe = Probe()
+        let gate = Gate()
+        let log = Log()
+        let first = Task {
+            await queue.run("setup") {
+                await probe.enter()
+                await gate.wait()
+                await probe.leave()
+                await log.append("a")
+            }
+        }
+        await waitForRuns(probe, 1)
+        let second = Task {
+            await queue.run("setup") { await log.append("b") }
+        }
+        // The queue gives no signal that B is queued, so the test waits for it.
+        try? await Task.sleep(for: .milliseconds(200))
+        let third = Task {
+            await queue.run("setup") { await log.append("c") }
+            await log.append("c returned")
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await log.names.isEmpty)
+        await gate.open()
+        await first.value
+        await second.value
+        await third.value
+        #expect(await log.names == ["a", "b", "c returned"])
+    }
+
+    /// Run A ends while run B waits for it. A call that arrives after B has
+    /// started must still wait for B, so A's caller must not forget B.
+    @Test func aCallAfterTheQueuedRunStartsWaitsForIt() async {
+        let queue = ClassRecordRecomputeQueue()
+        let probe = Probe()
+        let firstGate = Gate()
+        let secondGate = Gate()
+        let first = Task {
+            await queue.run("setup") {
+                await probe.enter()
+                await firstGate.wait()
+                await probe.leave()
+            }
+        }
+        await waitForRuns(probe, 1)
+        let second = Task {
+            await queue.run("setup") {
+                await probe.enter()
+                await secondGate.wait()
+                await probe.leave()
+            }
+        }
+        // The queue gives no signal that B is queued, so the test waits for it.
+        try? await Task.sleep(for: .milliseconds(200))
+        await firstGate.open()
+        await first.value
+        await waitForRuns(probe, 2)
+        let third = Task {
+            await queue.run("setup") {
+                await probe.enter()
+                await probe.leave()
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await probe.runs == 2, "The third run must wait for the second")
+        await secondGate.open()
+        await second.value
+        await third.value
+        #expect(await probe.mostActive == 1)
+        #expect(await probe.runs == 3)
     }
 }
