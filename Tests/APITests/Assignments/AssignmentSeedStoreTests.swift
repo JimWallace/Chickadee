@@ -227,20 +227,27 @@ import VaporTesting
     }
 
     /// 32 bytes, so 64 hex characters, and each byte is drawn on its own: no
-    /// two seeds are equal, and no 8-byte word of a seed is one byte repeated.
+    /// two seeds are equal, no 8-byte word of a seed is one byte repeated,
+    /// and every byte position takes more than one value across the seeds.
     @Test func generateSeedHex_isSixtyFourCharactersOfIndependentBytes() {
         let seeds = (0..<32).map { _ in AssignmentSeedStore.generateSeedHex() }
         #expect(seeds.allSatisfy { $0.count == 64 })
         #expect(Set(seeds).count == seeds.count, "seeds repeat: \(seeds)")
-        for seed in seeds {
+        let bytesBySeed = seeds.map { seed in
             let characters = Array(seed)
-            let bytes = stride(from: 0, to: characters.count - 1, by: 2).map {
+            return stride(from: 0, to: characters.count - 1, by: 2).map {
                 String(characters[$0...($0 + 1)])
             }
+        }
+        for (seed, bytes) in zip(seeds, bytesBySeed) {
             let words = stride(from: 0, to: bytes.count, by: 8).map {
                 Set(bytes[$0..<min($0 + 8, bytes.count)])
             }
-            #expect(words.contains { $0.count > 1 }, "every 8-byte word repeats one byte: \(seed)")
+            #expect(words.allSatisfy { $0.count > 1 }, "an 8-byte word repeats one byte: \(seed)")
+        }
+        for position in 0..<AssignmentSeedStore.seedByteCount {
+            let values = Set(bytesBySeed.compactMap { $0.indices.contains(position) ? $0[position] : nil })
+            #expect(values.count > 1, "byte \(position) is the same in every seed")
         }
     }
 }

@@ -20,7 +20,7 @@ import VaporTesting
 
 @testable import APIServer
 
-@Suite(.serialized) final class AssignmentVersionCaptureScopeTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) final class AssignmentVersionCaptureScopeTests {
 
     let app: Application
 
