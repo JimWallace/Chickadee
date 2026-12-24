@@ -48,6 +48,27 @@ import Testing
         }
     }
 
+    /// A wire token matches exactly: no case folding, no trimming, and an
+    /// empty string is a wrong value, not an absent one. An optional argument
+    /// that is present but wrong is refused with the same message, not
+    /// dropped as if it were absent.
+    @Test(arguments: ["Preview", " open", "open ", ""])
+    func parseRefusesATokenThatIsNotExactlyACase(_ raw: String) {
+        let message = "visibility must be one of: closed, preview, open."
+        #expect {
+            try Visibility.parse(raw, field: "visibility")
+        } throws: { error in
+            guard case MCPToolError.invalidArguments(let detail) = error else { return false }
+            return detail == message
+        }
+        #expect {
+            try Visibility.parseOptional(raw, field: "visibility")
+        } throws: { error in
+            guard case MCPToolError.invalidArguments(let detail) = error else { return false }
+            return detail == message
+        }
+    }
+
     /// The enums Core gained `CaseIterable` for, so their schemas could be derived.
     @Test func theNewlyDerivedSchemasCoverEveryCase() {
         #expect(MCPEnumProse<GradingMode>.tokens == ["browser", "worker"])
