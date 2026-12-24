@@ -6,8 +6,10 @@
 // is scripted or faked, so nothing here reaches the network.
 
 import ChickadeeTestSupport
+import CryptoExtras
 import Fluent
 import Foundation
+import JWT
 import NIOConcurrencyHelpers
 import Testing
 import VaporTesting
@@ -124,6 +126,56 @@ import VaporTesting
                 _ = try await client.installationGrants("app-jwt", 55)
             }
         }
+    }
+
+    /// The App is read with a JWT that the App's own key signed, for the
+    /// App's own ID: GitHub refuses any other.
+    @Test func theAppIsReadWithAJWTThatTheAppKeySignedForTheAppID() async throws {
+        try await withApp(app) { app in
+            let pem = try GitHubTestApp.privateKeyPEM()
+            useGitHub(app: GitHubAppGrants(permissions: ["statuses": "write"], events: []), installation: nil)
+            let log = CapturedLog()
+            let grants = await GitHubAppGrants.ofApp(
+                Self.registeredApp(pem: pem),
+                secrets: GitHubAppSecrets(privateKeyPEM: pem, clientSecret: "client-secret", webhookSecret: nil),
+                req: BackgroundGitHubCallScope(application: app, logger: log.logger))
+            #expect(grants == GitHubAppGrants(permissions: ["statuses": "write"], events: []))
+            #expect(log.records.isEmpty)
+
+            let jwt = try #require(asked.withLockedValue { $0 }.first)
+            let publicKey = try Insecure.RSA.PublicKey(
+                pem: try _RSA.Signing.PrivateKey(pemRepresentation: pem).publicKey.pemRepresentation)
+            let keys = await JWTKeyCollection().add(rsa: publicKey, digestAlgorithm: .sha256)
+            let payload = try await keys.verify(jwt, as: GitHubAppJWT.self)
+            #expect(payload.iss.value == "42")
+        }
+    }
+
+    /// A read that GitHub refuses gives nil, and the reason is logged as a
+    /// warning: the page says only that the permissions could not be read.
+    @Test func aRefusedReadIsLoggedAsAWarningWithItsError() async throws {
+        try await withApp(app) { app in
+            let pem = try GitHubTestApp.privateKeyPEM()
+            useGitHub(app: nil, installation: nil)
+            let log = CapturedLog()
+            let grants = await GitHubAppGrants.ofInstallation(
+                Self.installationID, app: Self.registeredApp(pem: pem),
+                secrets: GitHubAppSecrets(privateKeyPEM: pem, clientSecret: "client-secret", webhookSecret: nil),
+                req: BackgroundGitHubCallScope(application: app, logger: log.logger))
+            #expect(grants == nil)
+            let record = try #require(log.single(message: "GitHub App permissions not read"))
+            #expect(record.level == .warning)
+            #expect(record.error == "\(GitHubSubmitError.notInstalled)")
+        }
+    }
+
+    /// The App row that `GitHubTestApp.register` saves (ID 42), not saved.
+    private static func registeredApp(pem: String) -> APIGitHubApp {
+        APIGitHubApp(
+            conversion: GitHubManifestConversion(
+                id: 42, slug: "chickadee-courses", name: "Chickadee", clientID: "Iv1.client",
+                clientSecret: "client-secret", webhookSecret: nil, pem: pem,
+                htmlURL: "https://github.com/apps/chickadee-courses", owner: nil))
     }
 
     // MARK: - The admin page
