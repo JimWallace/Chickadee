@@ -12,7 +12,8 @@ import Testing
 ///
 ///   * `LegacyMigrationNamespaceGuardTests` rewrites the Fluent migration
 ///     log: it renames a history row into a legacy namespace to prove the
-///     server refuses to boot on it.
+///     server refuses to boot on it, and it drops the migration table to
+///     prove the check passes when there is no history.
 ///   * `MCPAuditFailClosedTests` drops the `audit_log` table outright, to
 ///     prove a write tool fails closed when its audit record cannot persist.
 ///   * `GetValidationResultVariantFallbackTests` drops the
