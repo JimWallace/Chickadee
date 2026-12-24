@@ -113,6 +113,27 @@ import VaporTesting
         }
     }
 
+    /// Each 404 of the gate names the resource of the page, so a refused
+    /// viewer reads the same answer as for a page that does not exist.
+    @Test func eachNotFoundNamesTheResource() async throws {
+        try await withTestApp { app in
+            registerProbe(on: app)
+            let courseID = try await app.testCourseID(enrollmentMode: .auto)
+            try await makeSetup(app, id: "best_setup", courseID: courseID, activity: ClassActivity(kind: .bestMetric))
+            let student = try await arLoginAsStudent(on: app)
+
+            for path in [
+                "/test/activity/nope",
+                "/test/activity/best_setup?bracket=1",
+                "/test/activity/best_setup?audience=staff",
+            ] {
+                let (status, body) = try await probe(app, cookie: student, path: path)
+                #expect(status == .notFound, "\(path)")
+                #expect(body.contains("Probe not found"), "\(path): \(body)")
+            }
+        }
+    }
+
     // MARK: - AvatarIdentity
 
     @Test func avatarIdentityDrawsTheStaffRingAndHidesNames() async throws {
