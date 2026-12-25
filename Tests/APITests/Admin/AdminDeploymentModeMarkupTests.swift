@@ -43,6 +43,26 @@ import Testing
         #expect(!html.contains("Autonomous (default)"))
     }
 
+    /// Each radio carries the name and the summary of its own mode, and its
+    /// value is the word that the daemon reads from its `mode` file
+    /// (docs/release-gate.md). A batch 84 mutation run left a swapped name or
+    /// summary alive, because no test read the text beside a radio. The radios
+    /// show in the order of `DeployMode.allCases`.
+    @Test func eachRadioCarriesTheNameAndSummaryOfItsOwnMode() throws {
+        let html = try #require(Self.renders.first)
+        let options = html.matches(
+            of:
+                /<label class="checkbox-row checkbox-row--described"><input type="radio" name="mode" value="([^"]*)"[^>]*><span><strong>([^<]*)<\/strong><span class="field-note field-note--muted">([^<]*)<\/span>/
+        )
+        let shown = options.map { [String($0.output.1), String($0.output.2), String($0.output.3)] }
+        #expect(
+            shown == [
+                ["autonomous", "Autonomous", "Patches and minors deploy on their own; a major waits."],
+                ["gated-minors", "Gated minors (default)", "Patches deploy on their own; a minor or a major waits."],
+                ["manual", "Manual", "Every release waits for approval."],
+            ])
+    }
+
     @Test func withoutTheDaemonTheModesShowDisabledWithNoForm() throws {
         let html = try #require(Self.renders.last)
         #expect(!html.contains(#"action="/admin/deployment/mode""#))
