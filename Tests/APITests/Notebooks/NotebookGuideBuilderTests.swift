@@ -292,7 +292,7 @@ import Testing
         let guide = NotebookGuideBuilder(
             manifest: props, solution: try solution(), starter: nil, scriptSources: scripts, attempt: nil
         ).build()
-        #expect(guide.tasks.map(\.sectionID) == ["s1", "s2", "s3"])
+        try #require(guide.tasks.map(\.sectionID) == ["s1", "s2", "s3"])
         let empty = guide.tasks[2]
         #expect(empty.label == "Task 3")
         #expect(empty.points == 0)
@@ -322,8 +322,9 @@ import Testing
         let guide = NotebookGuideBuilder(
             manifest: props, solution: try solution(), starter: nil, scriptSources: sources, attempt: nil
         ).build()
-        #expect(guide.tasks[2].sectionID == "s3")
-        #expect(guide.tasks[2].anchors.isEmpty)
+        let plot = try #require(guide.tasks.last)
+        #expect(plot.sectionID == "s3")
+        #expect(plot.anchors.isEmpty)
     }
 
     @Test func aScriptThatNamesSeveralDefinitionsGivesAnAmbiguousAnchor() throws {
