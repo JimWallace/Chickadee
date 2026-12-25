@@ -402,9 +402,9 @@ import VaporTesting
         }
     }
 
-    /// After a rename, the token is made for the installation that the
-    /// lookup by account ID found (#2206).
-    @Test func aRenamedAccountGetsATokenForTheInstallationFoundByID() async throws {
+    /// When the lookup by login misses, the token is made for the
+    /// installation that the lookup by account ID found (#2206).
+    @Test func theTokenIsMadeForTheInstallationFoundByAccountID() async throws {
         useGitHub(installation: nil)
         let tokenFor = NIOLockedValueBox<[Int64]>([])
         app.githubRepoClient.createInstallationToken = { _, installationID in

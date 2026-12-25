@@ -143,7 +143,7 @@ import Vapor
             LTIClientAssertion(
                 clientID: "chickadee-client", audience: LTITestGradeService.tokenURL,
                 issuedAt: Date().addingTimeInterval(-600)))
-        await #expect(throws: (any Error).self) {
+        await #expect(throws: JWTError.self) {
             try await LTITestPlatform.verifyAsPlatform(expired, signedBy: keys, as: LTIClientAssertion.self)
         }
     }
