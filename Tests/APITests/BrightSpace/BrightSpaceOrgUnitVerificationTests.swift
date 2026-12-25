@@ -33,6 +33,21 @@ final class BrightSpaceOrgUnitVerificationTests {
         }
     }
 
+    /// Answers the grade-book listing with `json` and every other request
+    /// with 404.
+    private func scriptGradeBook(_ json: String) {
+        app.brightSpaceAppCredentials = Self.appCredentials
+        _ = app.useScriptedValence { _, url, _ in
+            url.hasSuffix("/grades/") || url.contains("/grades/?")
+                ? ScriptedValenceReply(.ok, json) : ScriptedValenceReply(.notFound)
+        }
+    }
+
+    /// The grade object an assignment is mapped to, read back from the database.
+    private func objectID(_ assignment: APIAssignment) async throws -> String? {
+        try #require(try await APIAssignment.find(assignment.requireID(), on: app.db)).brightspaceGradeObjectID
+    }
+
     /// A course and an instructor whose stored key makes them a valid binder.
     private func courseAndBinder(code: String) async throws -> (APICourse, UUID) {
         let course = try await makeTestCourse(on: app, code: code)
@@ -140,11 +155,7 @@ final class BrightSpaceOrgUnitVerificationTests {
                 [{"Id":101,"Name":"Lab 1"},{"Id":102,"Name":"  lab 2 "},\
                 {"Id":103,"Name":"Lab 1"},{"Id":104,"Name":"   "},{"Id":105,"Name":"Lab 4"}]
                 """
-            app.brightSpaceAppCredentials = Self.appCredentials
-            _ = app.useScriptedValence { _, url, _ in
-                url.hasSuffix("/grades/") || url.contains("/grades/?")
-                    ? ScriptedValenceReply(.ok, gradeObjects) : ScriptedValenceReply(.notFound)
-            }
+            scriptGradeBook(gradeObjects)
             let course = try await makeTestCourse(on: app, code: "BV4")
             let courseUUID = try course.requireID()
             func assignment(_ id: String, title: String, mappedTo existing: String? = nil) async throws -> APIAssignment
@@ -168,9 +179,6 @@ final class BrightSpaceOrgUnitVerificationTests {
                 courseUUID: courseUUID, orgUnitID: "12345", client: client, on: app.db, application: app)
 
             #expect(mapped == 2)
-            func objectID(_ assignment: APIAssignment) async throws -> String? {
-                try #require(try await APIAssignment.find(assignment.requireID(), on: app.db)).brightspaceGradeObjectID
-            }
             #expect(try await objectID(lab1) == "101")
             #expect(try await objectID(lab2) == "102")
             #expect(try await objectID(lab3) == nil)
@@ -187,12 +195,7 @@ final class BrightSpaceOrgUnitVerificationTests {
     // a nil id as unmapped, both survived.
     @Test func autoMapStaysInItsCourseAndFillsAnEmptyMapping() async throws {
         try await withApp(app) { app in
-            app.brightSpaceAppCredentials = Self.appCredentials
-            _ = app.useScriptedValence { _, url, _ in
-                url.hasSuffix("/grades/") || url.contains("/grades/?")
-                    ? ScriptedValenceReply(.ok, #"[{"Id":201,"Name":"Lab 1"},{"Id":202,"Name":"Lab 2"}]"#)
-                    : ScriptedValenceReply(.notFound)
-            }
+            scriptGradeBook(#"[{"Id":201,"Name":"Lab 1"},{"Id":202,"Name":"Lab 2"}]"#)
             let course = try await makeTestCourse(on: app, code: "BV8")
             let other = try await makeTestCourse(on: app, code: "BV9")
             let courseUUID = try course.requireID()
@@ -212,9 +215,6 @@ final class BrightSpaceOrgUnitVerificationTests {
                 courseUUID: courseUUID, orgUnitID: "12345", client: client, on: app.db, application: app)
 
             #expect(mapped == 1)
-            func objectID(_ assignment: APIAssignment) async throws -> String? {
-                try #require(try await APIAssignment.find(assignment.requireID(), on: app.db)).brightspaceGradeObjectID
-            }
             #expect(try await objectID(emptyMapped) == "201")
             #expect(try await objectID(otherCourse) == nil)
         }

@@ -43,6 +43,10 @@ import VaporTesting
             .write(path: secretsPath)
     }
 
+    private func writeCorruptSecrets() throws {
+        try Data("not json".utf8).write(to: URL(fileURLWithPath: secretsPath))
+    }
+
     private func state() async throws -> GitHubAppRegistration.State {
         try await GitHubAppRegistration.state(req: makeTestRequest(on: app))
     }
@@ -84,7 +88,7 @@ import VaporTesting
     @Test func aCorruptFileIsReportedAsUnreadable() async throws {
         try await withApp(app) { _ in
             try await registerRow()
-            try Data("not json".utf8).write(to: URL(fileURLWithPath: secretsPath))
+            try writeCorruptSecrets()
             let state = try await state()
             guard case .unreadable(let path, _)? = state.problem else { throw IssueRecorded("expected .unreadable") }
             #expect(path == secretsPath)
@@ -111,7 +115,7 @@ import VaporTesting
     @Test func anUnreadableFileIsNotMissingAndKeepsItsReason() async throws {
         try await withApp(app) { _ in
             try await registerRow()
-            try Data("not json".utf8).write(to: URL(fileURLWithPath: secretsPath))
+            try writeCorruptSecrets()
             let problem = try #require(try await state().problem)
             #expect(problem.isMissing == false)
             guard case .unreadable(_, let reason) = problem else { throw IssueRecorded("expected .unreadable") }
@@ -152,10 +156,14 @@ import VaporTesting
         }
     }
 
+    // The admin page says "unreadable", not "missing", and names the path.
+    // Mutation batch 95: `isMissing` true for an unreadable file, and an empty
+    // `path` for one, both survived, because the page test covered only a
+    // missing file.
     @Test func theAdminPageNamesAnUnreadableFile() async throws {
         try await withApp(app) { app in
             try await registerRow()
-            try Data("not json".utf8).write(to: URL(fileURLWithPath: secretsPath))
+            try writeCorruptSecrets()
             let cookie = try await loginUser(
                 username: "gh_reg_admin2", password: "testpassword", role: "admin", on: app)
             try await app.asyncTest(
