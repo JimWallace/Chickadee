@@ -432,6 +432,76 @@ import VaporTesting
         }
     }
 
+    /// `begin` deletes the grant's expired uploads before it counts, at the
+    /// time it is given, so expired uploads do not hold the grant back. A
+    /// new upload expires `lifetime` after `begin`.
+    @Test func beginPurgesExpiredUploadsBeforeItCounts() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture()
+            let owner = context().uploadOwner
+            let start = Date()
+            for _ in 0..<MCPUploadService.maxOpenPerOwner {
+                let ticket = try await MCPUploadService.begin(
+                    owner: owner, courseID: fx.courseID, token: MCPOAuthRoutes.randomToken(), on: app.db, now: start)
+                #expect(ticket.expiresAt == start.addingTimeInterval(MCPUploadService.lifetime))
+            }
+            let later = start.addingTimeInterval(MCPUploadService.lifetime + 60)
+            let ticket = try await MCPUploadService.begin(
+                owner: owner, courseID: fx.courseID, token: MCPOAuthRoutes.randomToken(), on: app.db, now: later)
+            #expect(try await MCPUpload.query(on: app.db).all().map(\.id) == [ticket.id])
+        }
+    }
+
+    /// The PUT answers with the size and digest of the bytes, and the row
+    /// keeps the digest.
+    @Test func thePutReportsAndStoresTheSizeAndDigest() async throws {
+        try await withApp(app) { _ in
+            _ = try await fixture()
+            let output = try await begin("UPL1", context())
+            let bytes = Data(Self.csv.utf8)
+            let (status, body) = try await put(bytes, to: output)
+            #expect(status == .ok)
+            let response = try JSONDecoder().decode(MCPUploadRoutes.ReceivedResponse.self, from: Data(body.utf8))
+            #expect(response.sizeBytes == bytes.count)
+            #expect(response.sha256 == sha256HexDigest(bytes))
+            let row = try #require(try await MCPUpload.find(UUID(uuidString: output.uploadID), on: app.db))
+            #expect(row.sha256 == sha256HexDigest(bytes))
+            #expect(row.bytes == bytes)
+        }
+    }
+
+    /// A second PUT is refused as a second PUT, before its body is checked.
+    @Test func aSecondPutIsRefusedBeforeItsBodyIsChecked() async throws {
+        try await withApp(app) { _ in
+            _ = try await fixture()
+            let output = try await begin("UPL1", context())
+            #expect(try await put(Data("a\n".utf8), to: output).0 == .ok)
+            #expect(try await put(Data(), to: output).0 == .conflict)
+        }
+    }
+
+    /// An upload id with spaces or a line end around it still names the
+    /// upload.
+    @Test func aWriteAcceptsAnIDWithWhitespaceAroundIt() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture()
+            let ctx = context()
+            let output = try await begin("UPL1", ctx)
+            #expect(try await put(Data(Self.csv.utf8), to: output).0 == .ok)
+            let written = try await authorSupport(fx, uploadID: "  \(output.uploadID)\n", ctx)
+            #expect(written.created)
+        }
+    }
+
+    /// The staged bytes are read as UTF-8 text, and other bytes are refused.
+    @Test func stagedTextIsTheUTF8Text() throws {
+        let id = UUID()
+        #expect(try MCPUploadService.Staged(id: id, bytes: Data(Self.csv.utf8)).text() == Self.csv)
+        #expect(throws: MCPUploadError.notUTF8) {
+            _ = try MCPUploadService.Staged(id: id, bytes: Data([0x61, 0xFF, 0xFE])).text()
+        }
+    }
+
     @Test func aGrantHoldsABoundedNumberOfOpenUploads() async throws {
         try await withApp(app) { _ in
             _ = try await fixture()
