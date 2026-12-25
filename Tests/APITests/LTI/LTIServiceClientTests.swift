@@ -262,6 +262,24 @@ import Vapor
         #expect(fields["activityProgress"] == .string("Initialized"))
     }
 
+    /// 2023-11-14 22:13:20.250 UTC. The quarter second shows whether the
+    /// fractional seconds are kept. The checks read only the date and the
+    /// time, because the stamp has no time zone designator.
+    static let scoreDate = Date(timeIntervalSince1970: 1_700_000_000.25)
+
+    @Test func aGradedScoreIsCompleteAndCarriesItsOwnTime() {
+        let score = LTIScore.graded(userID: "subject-1", points: 7, maximum: 10, at: Self.scoreDate)
+        #expect(score.activityProgress == "Completed")
+        #expect(score.gradingProgress == "FullyGraded")
+        #expect(score.timestamp.hasPrefix("2023-11-14T22:13:20.250"))
+    }
+
+    @Test func aClearingScoreNamesTheStudentAndCarriesItsOwnTime() {
+        let score = LTIScore.cleared(userID: "subject-1", at: Self.scoreDate)
+        #expect(score.userId == "subject-1")
+        #expect(score.timestamp.hasPrefix("2023-11-14T22:13:20.250"))
+    }
+
     @Test func theLineItemsURLNeedsBothScopes() {
         let url = "https://lms.example.edu/items"
         let both = LTIAGSEndpoint(
