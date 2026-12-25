@@ -180,6 +180,72 @@ private actor ResolveRecorder {
         }
     }
 
+    @Test func theSweepAddsTheChangesOfEveryCourse() async throws {
+        try await withTestApp { app in
+            let first = try await makeCourse(code: "RSADD1", orgUnitID: "ou-add1", username: "rs_add1", on: app)
+            let second = try await makeCourse(code: "RSADD2", orgUnitID: "ou-add2", username: "rs_add2", on: app)
+            let client = SweepClasslistClient(classlist: [
+                BrightSpaceClasslistEntry(orgDefinedID: nil, username: "rs_add1", userID: "d2l-4"),
+                BrightSpaceClasslistEntry(orgDefinedID: nil, username: "rs_add2", userID: "d2l-5"),
+            ])
+
+            let updated = try await sweepLearnRosterReadiness(
+                on: app.db, resolveClient: { _ in client }, logger: app.logger, application: app)
+
+            #expect(updated == 2, "one change in each of two courses")
+            #expect(try await reload(first.enrollment, on: app).learnSyncReadiness == .confirmed)
+            #expect(try await reload(second.enrollment, on: app).learnSyncReadiness == .confirmed)
+        }
+    }
+
+    @Test func courseStaffAreNotClassifiedOrCounted() async throws {
+        try await withTestApp { app in
+            let bound = try await makeCourse(code: "RSSTAFF", orgUnitID: "ou-staff", username: "rs_student", on: app)
+            let assistant = try await makeTestUser(on: app, username: "rs_ta")
+            let staffRow = try await makeTestEnrollment(
+                on: app, userID: try assistant.requireID(), courseID: try bound.course.requireID(), role: .ta)
+            let client = SweepClasslistClient(classlist: [
+                BrightSpaceClasslistEntry(orgDefinedID: nil, username: "rs_student", userID: "d2l-6")
+            ])
+
+            let updated = try await sweepLearnRosterReadiness(
+                on: app.db, resolveClient: { _ in client }, logger: app.logger, application: app)
+
+            #expect(updated == 1, "only the student row is classified")
+            let staff = try await reload(staffRow, on: app)
+            #expect(staff.learnSyncReadiness == .unconfirmed, "a TA is not a roster member")
+            #expect(staff.brightspaceCheckedAt == nil)
+        }
+    }
+
+    @Test func aNewReasonForTheSameStatusCountsAsAChange() async throws {
+        try await withTestApp { app in
+            let bound = try await makeCourse(code: "RSWHY", orgUnitID: "ou-why", username: "rs_why", on: app)
+            let client = SweepClasslistClient(classlist: [
+                BrightSpaceClasslistEntry(orgDefinedID: "20000001", username: "someone_else", userID: "d2l-7")
+            ])
+            func sweep() async throws -> Int {
+                try await sweepLearnRosterReadiness(
+                    on: app.db, resolveClient: { _ in client }, logger: app.logger, application: app)
+            }
+
+            // No student ID and no username match: unreachable, for that reason.
+            #expect(try await sweep() == 1)
+            let before = try await reload(bound.enrollment, on: app)
+            #expect(before.learnSyncReadiness == .unreachable)
+
+            // A student ID that LEARN does not list: still unreachable, for a
+            // different reason, which the instructor must see.
+            let student = try #require(try await APIUser.find(before.userID, on: app.db))
+            student.studentID = "20999999"
+            try await student.save(on: app.db)
+            #expect(try await sweep() == 1, "the stored reason changed")
+            let after = try await reload(bound.enrollment, on: app)
+            #expect(after.learnSyncReadiness == .unreachable)
+            #expect(after.brightspaceSyncDetail != before.brightspaceSyncDetail)
+        }
+    }
+
     // MARK: Monitor
 
     @Test func theMonitorIsOneNamedInstanceAndItsTickLeavesAnUnconnectedCourseAlone() async throws {
@@ -204,6 +270,28 @@ private actor ResolveRecorder {
             let row = try await reload(bound.enrollment, on: app)
             #expect(row.learnSyncReadiness == .unconfirmed)
             #expect(row.brightspaceCheckedAt == nil)
+        }
+    }
+
+    @Test func theMonitorTickReconcilesAConnectedCourse() async throws {
+        try await withTestApp { app in
+            let classlist = ScriptedValenceReply(
+                .ok,
+                #"{"Items": [{"Identifier": "601", "OrgDefinedId": "20123457", "Username": "someone_else"}], "PagingInfo": {"Bookmark": "", "HasMoreItems": false}}"#
+            )
+            let tab = try await openScriptedLearnTab(app, script: scriptedLearn(["/classlist/": classlist]))
+            defer { app.brightSpaceAppCredentials = nil }
+            let student = try await makeTestStudent(on: app, username: "rs_tick")
+            student.studentID = "20123457"
+            try await student.save(on: app.db)
+            let enrollment = try await makeTestEnrollment(
+                on: app, userID: try student.requireID(), courseID: tab.courseID)
+
+            await app.learnRosterReadinessMonitor.sweepOnce(application: app)
+
+            let row = try await reload(enrollment, on: app)
+            #expect(row.learnSyncReadiness == .confirmed, "a tick with app credentials reads the classlist")
+            #expect(row.brightspaceCheckedAt != nil)
         }
     }
 }
