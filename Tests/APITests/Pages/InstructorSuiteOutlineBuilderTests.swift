@@ -144,6 +144,60 @@ import Testing
         #expect(count.anchor == .init(kind: "function", name: "average_heart_rate", source: "pinned", ambiguous: false))
     }
 
+    private func outlineBeforeAnyRun(_ manifest: TestProperties) -> InstructorSuiteOutline {
+        InstructorSuiteOutlineBuilder(
+            manifest: manifest, notebook: NotebookDefinitionScan(definitions: [], sections: [], codeCellIndices: []),
+            scriptSources: [:], validationStatus: nil, solutionRun: nil
+        ).build()
+    }
+
+    @Test func anEmptySectionStaysAndAnEntryInADeletedSectionHasNoSection() {
+        let outline = outlineBeforeAnyRun(
+            TestProperties(
+                testSuites: [
+                    TestSuiteEntry(tier: .pub, script: "test_a.py", points: 3, sectionID: "s1"),
+                    TestSuiteEntry(tier: .pub, script: "test_b.py", points: 4, sectionID: "deleted"),
+                ],
+                language: .python,
+                sections: [
+                    TestSuiteSection(id: "s1", name: "Task 1: Count active days"),
+                    TestSuiteSection(id: "s2", name: "Task 2: Average heart rate"),
+                ]))
+        // The section with no entry stays, worth no points. The entry whose
+        // section was deleted joins the entries in no section.
+        #expect(outline.sections.map(\.id) == ["s1", "s2", nil])
+        #expect(outline.sections.map(\.points) == [3, 0, 4])
+        #expect(outline.sections[1].items.isEmpty)
+        let ids = (outline.sections.flatMap(\.items) + outline.unlinked).map(\.id)
+        #expect(ids.sorted() == ["test_a.py", "test_b.py"])
+        // Two checks, but seven points.
+        #expect(outline.totals == .init(checks: 2, points: 7))
+    }
+
+    @Test func whenEveryEntryHasASectionThereIsNoGroupForNoSection() {
+        let outline = outlineBeforeAnyRun(
+            TestProperties(
+                testSuites: [TestSuiteEntry(tier: .pub, script: "test_a.py", sectionID: "s1")],
+                language: .python, sections: [TestSuiteSection(id: "s1", name: "Task 1: Count active days")]))
+        #expect(outline.sections.map(\.id) == ["s1"])
+    }
+
+    @Test func aFamilyItemNamesItsKindAndItsFamily() throws {
+        let outline = outlineBeforeAnyRun(
+            TestProperties(
+                testSuites: [
+                    TestSuiteEntry(
+                        tier: .pub, script: "test_bmi_category_01.py", name: "  \n", generatedBy: "bmi_category")
+                ],
+                language: .python, patternFamilies: [pfBMIFamily()]))
+        let item = try #require((outline.sections.flatMap(\.items) + outline.unlinked).first)
+        #expect(item.kind == "family")
+        #expect(item.checkKind == "boundary_equality")
+        #expect(item.generatorID == "bmi_category")
+        // A name of only whitespace is no name: the script's stem shows.
+        #expect(item.name == "test_bmi_category_01")
+    }
+
     @Test func beforeAnyRunThereAreNoResultsAndNoIssues() throws {
         let outline = try build(run: nil)
         #expect(outline.sections.flatMap(\.items).allSatisfy { $0.solution == nil })
