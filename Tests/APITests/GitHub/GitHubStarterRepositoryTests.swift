@@ -25,6 +25,10 @@ import VaporTesting
         ("https://github.com/cs101/lab1/", "cs101/lab1"),
         ("https://github.com/cs101/lab1.git", "cs101/lab1"),
         ("github.com/cs101/lab_1.v2", "cs101/lab_1.v2"),
+        ("http://github.com/cs101/lab1", "cs101/lab1"),
+        ("HTTPS://GitHub.com/cs101/lab1", "cs101/lab1"),
+        ("https://github.com/cs101/lab1.GIT", "cs101/lab1"),
+        ("cs101/" + String(repeating: "a", count: 100), "cs101/" + String(repeating: "a", count: 100)),
     ])
     func acceptsANameOrAURL(raw: String, expected: String) {
         #expect(GitHubRepositoryName(raw)?.value == expected)
@@ -33,9 +37,17 @@ import VaporTesting
     @Test(arguments: [
         "", "cs101", "cs101/", "/lab1", "cs101/lab1/tree/main", "-cs101/lab1", "cs101/..", "cs101/.",
         "cs101/lab 1", "https://gitlab.com/cs101/lab1", "cs101/lab1?x=1",
+        "https://github.com/github.com/cs101/lab1", "cs101//lab1", "cs101//", "cs101/.git", "cs101/l\u{E4}b1",
+        "cs101/" + String(repeating: "a", count: 101),
     ])
     func refusesAnythingElse(raw: String) {
         #expect(GitHubRepositoryName(raw) == nil)
+    }
+
+    /// The owner is stored as `GitHubOrganizationName` reads it, not as typed.
+    @Test func theOwnerIsStoredAsTheOrganizationNameReadsIt() throws {
+        let name = try #require(GitHubRepositoryName("cs101 /lab1"))
+        #expect(name.value == "cs101/lab1")
     }
 
     @Test func theURLIsTheRepositoryPage() throws {
