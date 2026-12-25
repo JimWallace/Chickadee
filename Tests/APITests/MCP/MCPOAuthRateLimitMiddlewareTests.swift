@@ -41,17 +41,11 @@ import VaporTesting
     }
 
     private func seed(_ app: Application, key: String, count: Int, at date: Date) async throws {
-        for _ in 0..<count {
-            try await LoginAttempt(scope: LoginAttempt.Scope.ip, attemptKey: key, occurredAt: date)
-                .create(on: app.db)
-        }
+        try await seedLoginAttempts(scope: LoginAttempt.Scope.ip, key: key, count: count, at: date, on: app.db)
     }
 
     private func attemptCount(_ app: Application, key: String) async throws -> Int {
-        try await LoginAttempt.query(on: app.db)
-            .filter(\.$scope == LoginAttempt.Scope.ip)
-            .filter(\.$attemptKey == key)
-            .count()
+        try await loginAttemptCount(scope: LoginAttempt.Scope.ip, key: key, on: app.db)
     }
 
     // Kills: a limiter that never refuses, a cap one higher or one lower than
@@ -74,6 +68,8 @@ import VaporTesting
             #expect(refused.headers.first(name: "Retry-After") == "60")
             #expect(refused.headers.first(name: .cacheControl) == "no-store")
             #expect(refused.headers.contentType == .json)
+            // `try?`, so a mutant that sends no body fails this expectation
+            // and is not counted from a thrown decode error.
             let body = try? refused.content.decode([String: String].self)
             #expect(body == ["error": "rate_limited"])
             #expect(!refused.body.string.contains("reached"))
@@ -117,9 +113,10 @@ import VaporTesting
         }
     }
 
-    // Kills: a window longer or shorter than one minute, and a request
-    // recorded at another time than now. A row 61 s old no longer counts and
-    // is pruned on the write; a row 55 s old still counts.
+    // Kills: a window of 61 s or more, a window of 55 s or less, and a
+    // request recorded well before now (one hour early, in batch 88). A row
+    // 61 s old no longer counts and is pruned on the write; a row 55 s old
+    // still counts.
     @Test func theWindowIsOneMinute() async throws {
         try await withTestApp { app in
             mountProbe(app, perMinute: 2, trustForwardedFor: false)

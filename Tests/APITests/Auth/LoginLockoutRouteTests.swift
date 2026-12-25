@@ -74,16 +74,11 @@ import VaporTesting
     }
 
     private func seed(scope: String, key: String, count: Int, at date: Date) async throws {
-        for _ in 0..<count {
-            try await LoginAttempt(scope: scope, attemptKey: key, occurredAt: date).create(on: app.db)
-        }
+        try await seedLoginAttempts(scope: scope, key: key, count: count, at: date, on: app.db)
     }
 
     private func attemptCount(scope: String, key: String) async throws -> Int {
-        try await LoginAttempt.query(on: app.db)
-            .filter(\.$scope == scope)
-            .filter(\.$attemptKey == key)
-            .count()
+        try await loginAttemptCount(scope: scope, key: key, on: app.db)
     }
 
     private func makeAccount(_ username: String, password: String) async throws -> APIUser {
