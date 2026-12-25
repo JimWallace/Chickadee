@@ -3,7 +3,7 @@
 // The table of LTI login and launch refusals (docs/lti-1-3.md "Launch"): the
 // status that the error page sends, the sentence that it shows, and the line
 // that the server log records. LTILaunchFlowTests drives some of these cases
-// end to end; this suite checks every case without a server.
+// end to end; this suite checks each case in its table without a server.
 
 import Testing
 import Vapor
@@ -11,9 +11,10 @@ import Vapor
 @testable import APIServer
 
 @Suite struct LTILaunchFailureTests {
-    /// Every refusal with the status the error page sends. A login or launch
-    /// that the LMS sent badly is a 400, a launch that does not verify is a
-    /// 401, and a launch that verifies but is not allowed is a 403.
+    /// Each refusal with the status the error page sends. A login or launch
+    /// that the LMS sent badly is a 400, and a launch that does not verify is
+    /// a 401. An unknown or disabled platform, and a launch that verifies but
+    /// is not allowed, is a 403.
     static let statuses: [(LTILaunchFailure, HTTPResponseStatus)] = [
         (.missingLoginParameters, .badRequest),
         (.missingLaunchParameters, .badRequest),
