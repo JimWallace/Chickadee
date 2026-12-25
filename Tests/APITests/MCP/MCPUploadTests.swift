@@ -480,25 +480,30 @@ import VaporTesting
         }
     }
 
-    /// An upload id with spaces or a line end around it still names the
-    /// upload.
-    @Test func aWriteAcceptsAnIDWithWhitespaceAroundIt() async throws {
+    /// `load` itself accepts an upload id with spaces or a line end around
+    /// it. The tools trim the id too, so this calls the service directly.
+    @Test func loadAcceptsAnIDWithWhitespaceAroundIt() async throws {
         try await withApp(app) { _ in
             let fx = try await fixture()
             let ctx = context()
             let output = try await begin("UPL1", ctx)
-            #expect(try await put(Data(Self.csv.utf8), to: output).0 == .ok)
-            let written = try await authorSupport(fx, uploadID: "  \(output.uploadID)\n", ctx)
-            #expect(written.created)
+            let bytes = Data(Self.csv.utf8)
+            #expect(try await put(bytes, to: output).0 == .ok)
+            let staged = try await MCPUploadService.load(
+                "  \(output.uploadID)\n", owner: ctx.uploadOwner, courseID: fx.courseID, on: app.db)
+            #expect(staged.id.uuidString == output.uploadID)
+            #expect(staged.bytes == bytes)
         }
     }
 
     /// The staged bytes are read as UTF-8 text, and other bytes are refused.
-    @Test func stagedTextIsTheUTF8Text() throws {
-        let id = UUID()
-        #expect(try MCPUploadService.Staged(id: id, bytes: Data(Self.csv.utf8)).text() == Self.csv)
-        #expect(throws: MCPUploadError.notUTF8) {
-            _ = try MCPUploadService.Staged(id: id, bytes: Data([0x61, 0xFF, 0xFE])).text()
+    @Test func stagedTextIsTheUTF8Text() async throws {
+        try await withApp(app) { _ throws in
+            let id = UUID()
+            #expect(try MCPUploadService.Staged(id: id, bytes: Data(Self.csv.utf8)).text() == Self.csv)
+            #expect(throws: MCPUploadError.notUTF8) {
+                _ = try MCPUploadService.Staged(id: id, bytes: Data([0x61, 0xFF, 0xFE])).text()
+            }
         }
     }
 
