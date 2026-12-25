@@ -123,6 +123,8 @@ import Testing
     }
 
     /// The course units clause describes the course signals and no other.
+    /// The split on "; " expects that no course phrase contains "; " itself
+    /// (the `classCoverage` phrase does, but it is not a course signal).
     @Test func theCourseUnitsClauseDescribesExactlyTheCourseSignals() {
         let phrases = MCPAchievementSignalProse.courseUnitsClause.components(separatedBy: "; ")
         let course = AchievementSignal.allCases.filter(\.readsTheCourse)
