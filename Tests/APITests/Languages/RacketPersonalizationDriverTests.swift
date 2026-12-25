@@ -113,4 +113,103 @@ import Testing
         let left = try FileManager.default.contentsOfDirectory(atPath: support.path)
         #expect(left == ["helper.rkt"], "an evaluation left files in the support directory: \(left)")
     }
+
+    // MARK: - The rendered source
+
+    // These read the driver's text, so they run where `racket` is not on
+    // PATH too. The tests above run the same scope through the evaluator.
+
+    /// The names that the driver binds in the expression namespace: `seed`,
+    /// each static variable and each expression result. A name that is not a
+    /// Racket identifier is bound as `ck-invalid-name`, so it cannot change
+    /// the driver's own source.
+    @Test func theDriverBindsEveryNameThroughTheIdentifierCheck() {
+        let source = RacketPersonalizationDriver.render(
+            staticVariables: [
+                FamilyVariable(name: "base", value: .int(10)),
+                FamilyVariable(name: "bad name)", value: .int(1)),
+            ],
+            expressions: [
+                PersonalizationExpression(name: "doubled", expression: "(* base 2)"),
+                PersonalizationExpression(name: "also bad)", expression: "1"),
+            ],
+            supportFiles: [])
+        #expect(source.contains("(namespace-set-variable-value! 'seed (ck-seed) #t ns)"))
+        #expect(source.contains("(namespace-set-variable-value! 'base 10 #t ns)"))
+        #expect(source.contains("(namespace-set-variable-value! 'ck-invalid-name 1 #t ns)"))
+        #expect(source.contains("(namespace-set-variable-value! 'doubled ck-value #t ns)"))
+        #expect(source.contains("(namespace-set-variable-value! 'ck-invalid-name ck-value #t ns)"))
+        #expect(!source.contains("'bad name)"))
+        #expect(!source.contains("'also bad)"))
+    }
+
+    /// The expression text and a support file name are embedded as Racket
+    /// string literals, so quotes in them cannot end the driver's own forms.
+    @Test func expressionTextAndSupportFileNamesAreStringLiterals() {
+        let source = RacketPersonalizationDriver.render(
+            staticVariables: [],
+            expressions: [PersonalizationExpression(name: "label", expression: #"(string-append "a" "b")"#)],
+            supportFiles: ["helper.rkt"])
+        #expect(source.contains(#"(let* ([ck-src "(string-append \"a\" \"b\")"]"#))
+        #expect(source.contains(#"(path->complete-path "helper.rkt")"#))
+    }
+
+    /// The support-file block and the static-variable block are written only
+    /// when there is something to put in them.
+    @Test func emptyInputsWriteNoSupportOrStaticBlock() {
+        let empty = RacketPersonalizationDriver.render(staticVariables: [], expressions: [], supportFiles: [])
+        #expect(!empty.contains("dynamic-require"))
+        #expect(!empty.contains(";; Static globals"))
+        let full = RacketPersonalizationDriver.render(
+            staticVariables: [FamilyVariable(name: "base", value: .int(10))], expressions: [],
+            supportFiles: ["helper.rkt"])
+        #expect(full.contains("(dynamic-require mp #f)"))
+        #expect(full.contains(";; Static globals"))
+    }
+
+    /// The first bracket in `source` that does not close with its own kind,
+    /// or nil. Strings, `;` comments and `#\` character literals are skipped,
+    /// as the Racket reader skips them.
+    private static func bracketProblem(in source: String) -> String? {
+        let characters = Array(source)
+        var open: [Character] = []
+        var index = 0
+        while index < characters.count {
+            let character = characters[index]
+            switch character {
+            case ";":
+                while index < characters.count, characters[index] != "\n" { index += 1 }
+            case "\"":
+                index += 1
+                while index < characters.count, characters[index] != "\"" {
+                    if characters[index] == "\\" { index += 1 }
+                    index += 1
+                }
+            case "#" where index + 1 < characters.count && characters[index + 1] == "\\":
+                index += 2
+            case "(", "[":
+                open.append(character == "(" ? ")" : "]")
+            case ")", "]":
+                guard open.popLast() == character else { return "an unmatched \(character) at offset \(index)" }
+            default:
+                break
+            }
+            index += 1
+        }
+        return open.isEmpty ? nil : "\(open.count) unclosed brackets"
+    }
+
+    /// The whole driver reads as one Racket module: every bracket closes with
+    /// its own kind. A lost line of a form fails every evaluation, so every
+    /// student of the assignment gets no personalized values.
+    @Test func everyBracketInTheDriverCloses() {
+        let source = RacketPersonalizationDriver.render(
+            staticVariables: [FamilyVariable(name: "base", value: .array([.int(1), .string("(")]))],
+            expressions: [
+                PersonalizationExpression(name: "doubled", expression: "(* base 2)"),
+                PersonalizationExpression(name: "label", expression: #"(string-append "[" (number->string doubled))"#),
+            ],
+            supportFiles: ["helper.rkt", "more.rkt"])
+        #expect(Self.bracketProblem(in: source) == nil)
+    }
 }
