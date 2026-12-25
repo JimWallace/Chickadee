@@ -4,7 +4,7 @@
 // (#1775): the code exchange's form body, the user read, the revoke's body
 // and Basic authorization, and the installation and membership reads. Vapor's
 // client is replaced with `ScriptedGitHubClient`, so nothing here reaches the
-// network.
+// network. `withRevokedUserToken` is tested with a recording client.
 
 import Foundation
 import NIOConcurrencyHelpers
@@ -58,6 +58,28 @@ import VaporTesting
         }
     }
 
+    /// The token endpoint answers JSON only when the request asks for it, and
+    /// GitHub refuses a request with no user agent.
+    @Test func theCodeExchangeAsksForJSONAndNamesChickadee() async throws {
+        try await withApp(app) { _ throws in
+            let (client, sent, _) = scripted([Self.tokenURL: .json(#"{"access_token":"gho_abc"}"#)])
+            _ = try await client.exchangeCode(Self.exchange)
+            let request = try #require(sent.withLockedValue { $0 }.first)
+            #expect(request.headers.first(name: .accept) == "application/json")
+            #expect(request.headers.first(name: .userAgent) == GitHubTransport.userAgent)
+        }
+    }
+
+    /// A token in an answer that is not 200 is not used.
+    @Test func aTokenInAFailedAnswerIsNotUsed() async throws {
+        try await withApp(app) { _ throws in
+            let (client, _, _) = scripted([
+                Self.tokenURL: .json(#"{"access_token":"gho_abc"}"#, status: .badRequest)
+            ])
+            await #expect(throws: GitHubLinkError.exchangeFailed) { _ = try await client.exchangeCode(Self.exchange) }
+        }
+    }
+
     /// GitHub answers a bad code with 200 and an `error` field.
     @Test(arguments: [
         #"{"error":"bad_verification_code","error_description":"The code passed is incorrect or expired."}"#,
@@ -103,6 +125,81 @@ import VaporTesting
         }
     }
 
+    /// A refused revoke names GitHub's status, in the error and in the log
+    /// text.
+    @Test func aRefusedRevokeNamesTheStatus() async throws {
+        try await withApp(app) { _ throws in
+            let url = "DELETE \(Self.api)/applications/Iv1.client/token"
+            let (client, _, _) = scripted([url: .init(status: .notFound)])
+            await #expect(throws: GitHubTokenRevokeRefused(status: 404)) {
+                try await client.revokeToken("gho_abc", "Iv1.client", "client-secret")
+            }
+            #expect(GitHubTokenRevokeRefused(status: 404).description.contains("(HTTP 404)"))
+        }
+    }
+
+    /// One call of the revoke closure: the token and the App's OAuth client
+    /// credentials.
+    private struct RevokeCall: Equatable {
+        let token: String
+        let clientID: String
+        let clientSecret: String
+    }
+
+    private struct BodyFailed: Error {}
+
+    private func recordingClient(
+        revokeFails: Bool
+    ) -> (GitHubOAuthClient, NIOLockedValueBox<[RevokeCall]>) {
+        let calls = NIOLockedValueBox<[RevokeCall]>([])
+        let client = GitHubOAuthClient(
+            exchangeCode: { _ in "unused" },
+            fetchUser: { _ in GitHubUser(id: 1, login: "unused") },
+            revokeToken: { token, clientID, clientSecret in
+                calls.withLockedValue {
+                    $0.append(RevokeCall(token: token, clientID: clientID, clientSecret: clientSecret))
+                }
+                if revokeFails { throw GitHubTokenRevokeRefused(status: 500) }
+            })
+        return (client, calls)
+    }
+
+    /// The token is revoked with the App's credentials whether the body
+    /// succeeds or throws, and the body's outcome is handed back as it was.
+    @Test func withRevokedUserTokenRevokesAfterEveryOutcome() async throws {
+        try await withApp(app) { app throws in
+            let (client, calls) = recordingClient(revokeFails: false)
+            let success = await client.withRevokedUserToken(
+                "gho_ok", clientID: "Iv1.client", clientSecret: "client-secret", logger: app.logger
+            ) { token in "read with \(token)" }
+            #expect(try success.get() == "read with gho_ok")
+
+            let failure = await client.withRevokedUserToken(
+                "gho_bad", clientID: "Iv1.client", clientSecret: "client-secret", logger: app.logger
+            ) { _ -> String in throw BodyFailed() }
+            #expect(throws: BodyFailed.self) { _ = try failure.get() }
+
+            #expect(
+                calls.withLockedValue { $0 } == [
+                    RevokeCall(token: "gho_ok", clientID: "Iv1.client", clientSecret: "client-secret"),
+                    RevokeCall(token: "gho_bad", clientID: "Iv1.client", clientSecret: "client-secret"),
+                ])
+        }
+    }
+
+    /// Revocation is best effort: a refused revoke does not change the
+    /// body's outcome.
+    @Test func aFailedRevokeKeepsTheBodysOutcome() async throws {
+        try await withApp(app) { app throws in
+            let (client, calls) = recordingClient(revokeFails: true)
+            let outcome = await client.withRevokedUserToken(
+                "gho_ok", clientID: "Iv1.client", clientSecret: "client-secret", logger: app.logger
+            ) { _ in 42 }
+            #expect(try outcome.get() == 42)
+            #expect(calls.withLockedValue { $0 }.count == 1)
+        }
+    }
+
     @Test func userInstallationsMapsEachAccount() async throws {
         try await withApp(app) { _ throws in
             let (client, _, _) = scripted([
@@ -122,6 +219,17 @@ import VaporTesting
                     GitHubUserInstallation(
                         installationID: 5, accountID: 9_001, accountLogin: "octocat", accountType: "User"),
                 ])
+        }
+    }
+
+    /// A list in an answer that is not 200 is not used.
+    @Test func userInstallationsRefusesAFailedAnswer() async throws {
+        try await withApp(app) { _ throws in
+            let (client, _, _) = scripted([
+                "GET \(Self.api)/user/installations?per_page=100": .json(
+                    #"{"total_count":0,"installations":[]}"#, status: .unauthorized)
+            ])
+            await #expect(throws: GitHubLinkError.exchangeFailed) { _ = try await client.userInstallations("gho_abc") }
         }
     }
 
