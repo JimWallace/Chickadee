@@ -171,6 +171,44 @@ import VaporTesting
         #expect(bodies == ["import('./x.js');", "var a = 1;"])
     }
 
+    @Test func typeAttributeIsReadLikeTheBrowserReadsIt() {
+        // The HTML spec matches the attribute name and its value without
+        // regard to case, accepts either quote, and strips the value's
+        // surrounding whitespace before it compares it.  The two data blocks
+        // are the ones that a narrower reading would let in.  The scanner
+        // does not read an unquoted value: it counts that tag as executable,
+        // which is right for `module` and only adds a hash for a data block.
+        let html = """
+            <script TYPE="APPLICATION/JSON">upper-data</script>
+            <script type='application/json'>single-quoted-data</script>
+            <script type=" text/javascript ">padded</script>
+            <script type="application/javascript">legacy</script>
+            <script type="">empty</script>
+            <script type=module>unquoted</script>
+            <script Type="Module">mixed-case</script>
+            """
+        let bodies =
+            EditorInlineScriptHashes
+            .executableInlineScriptBodies(inHTML: Data(html.utf8))
+            .map { String(bytes: $0, encoding: .utf8) }
+        #expect(bodies == ["padded", "legacy", "empty", "unquoted", "mixed-case"])
+    }
+
+    @Test func aScriptBodyThatNamesAScriptTagStartsNoNewElement() {
+        // Inside a script element the browser looks only for the end tag.
+        // An open tag in the body text is text, so the scan resumes after
+        // the end tag, not inside the body.
+        let html = """
+            <script>var tag = "<script";</script>
+            <script>var b = 2;</script>
+            """
+        let bodies =
+            EditorInlineScriptHashes
+            .executableInlineScriptBodies(inHTML: Data(html.utf8))
+            .map { String(bytes: $0, encoding: .utf8) }
+        #expect(bodies == [#"var tag = "<script";"#, "var b = 2;"])
+    }
+
     @Test func hashIsTakenOverTheScriptBodyExactly() {
         // The CSP hash is over the element's text content verbatim — no
         // trimming, no re-encoding.  `echo -n 'var a = 1;' | openssl dgst
@@ -196,6 +234,45 @@ import VaporTesting
         try Data("<html><script src=\"/a.js\"></script></html>".utf8)
             .write(to: editor.appendingPathComponent("index.html"))
         #expect(EditorInlineScriptHashes.derive(publicDirectory: empty.path) == nil)
+    }
+
+    @Test func deriveWalksEveryVisibleHTMLFileAndReturnsSortedHashes() throws {
+        // Entry points in subfolders, one with an upper-case extension, a
+        // repeated bootstrap, and three things that the walk must pass over:
+        // a hidden folder, a non-HTML file, and an entry that cannot be read.
+        let publicDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ck-csp-\(UUID().uuidString)", isDirectory: true)
+        let editor = publicDirectory.appendingPathComponent(
+            EditorInlineScriptHashes.vendoredEditorDirectory, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: publicDirectory) }
+
+        func write(_ html: String, to relativePath: String) throws {
+            let url = editor.appendingPathComponent(relativePath)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(html.utf8).write(to: url)
+        }
+        let served = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"]
+        for (index, body) in served.enumerated() {
+            try write("<html><script>\(body)</script></html>", to: "app\(index)/index.html")
+        }
+        try write("<html><script>golf</script></html>", to: "notebooks/INDEX.HTML")
+        try write("<html><script>alpha</script></html>", to: "repl/index.html")
+        try write("<html><script>hidden</script></html>", to: ".cache/index.html")
+        try write("<script>not-a-page</script>", to: "lab/bootstrap.js")
+        // A folder whose name ends in `.html`: the walk lists it, and reading
+        // it as a file fails, for root too.
+        try FileManager.default.createDirectory(
+            at: editor.appendingPathComponent("broken.html", isDirectory: true),
+            withIntermediateDirectories: true)
+
+        let hashes = try #require(
+            EditorInlineScriptHashes.derive(publicDirectory: publicDirectory.path),
+            "one unreadable entry must not drop the whole allowance")
+        let expected = (served + ["golf"])
+            .map { EditorInlineScriptHashes.sourceExpression(forScriptBody: $0) }
+            .sorted()
+        #expect(hashes == expected)
     }
 
     @Test(Self.requiresVendoredEditor) func vendoredEditorTreeYieldsItsInlineScriptHashes() throws {
