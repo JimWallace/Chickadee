@@ -611,6 +611,37 @@ import VaporTesting
         }
     }
 
+    /// Course-repository mode resolves the caller's own repository, not a
+    /// classmate's for the same assignment, and its token belongs to the
+    /// organization's account, which is the cache entry a refusal drops.
+    @Test func courseModeResolvesTheCallersRepositoryWithTheOrganizationsAccount() async throws {
+        try await withApp(app) { app in
+            try await registerApp()
+            let courseID = try await course()
+            try await APIGitHubCourseOrganization(
+                courseID: courseID, installationID: 55, orgID: Self.orgID, orgLogin: "cs101-org"
+            ).save(on: app.db)
+            _ = try await studentWithTemplate()
+            let classmate = try await makeTestStudent(on: app, username: "gh_classmate")
+            try await APIGitHubCourseRepository(
+                testSetupID: "gh_setup", userID: try classmate.requireID(), repoID: 401,
+                repoFullName: "cs101-org/lab-1-classmate", invited: true
+            ).save(on: app.db)
+            let student = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+            try await APIGitHubCourseRepository(
+                testSetupID: "gh_setup", userID: try student.requireID(), repoID: Self.made.id,
+                repoFullName: Self.made.fullName, invited: true
+            ).save(on: app.db)
+
+            let access = try await GitHubSubmissionAccess.resolveCourseRepository(
+                userID: try student.requireID(), testSetupID: "gh_setup", courseID: courseID,
+                req: makeTestRequest(on: app))
+            #expect(access.courseRepositoryID == Self.made.id)
+            #expect(access.tokenAccountID == Self.orgID)
+            #expect(access.githubUserID == Self.studentGitHubID)
+        }
+    }
+
     @Test func aFailedInvitationIsSentAgainWithoutASecondRepository() async throws {
         useRepos(inviteFails: true)
         try await withApp(app) { app in

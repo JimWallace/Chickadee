@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 93).** New tests check the dataset-spec change that the web `PUT /datasets` routes and MCP `set_dataset` share, and the source of the Racket personalization driver. A whole-file library sample is stored with no sample, in spec order, for a whole-array change and for a one-file change, a removal normalizes nothing, and a one-file edit keeps the library attachment beside it. The Racket driver binds `seed`, each static variable and each expression result through the identifier check, embeds expression text and support file names as string literals, writes the support and static blocks only when they have content, and closes every bracket and string. No behaviour changes.

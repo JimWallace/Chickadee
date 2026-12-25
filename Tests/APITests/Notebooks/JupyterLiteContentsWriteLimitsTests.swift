@@ -76,6 +76,20 @@ import VaporTesting
             maxUserFolderBytes: quota, writesPerMinute: perMinute)
     }
 
+    /// The limits are constants, not configuration, so this test pins the
+    /// numbers. An app that sets no limits reads them: 25 MiB a student (staff
+    /// are not under the quota) and 240 writes a minute. A change to a number
+    /// is a decision, and it changes this test too.
+    @Test func anAppThatSetsNoLimitsUsesTheDefaults() async throws {
+        try await withApp(app) { app in
+            #expect(JupyterLiteContentsWriteLimits.default.maxUserFolderBytes == 26_214_400)
+            #expect(JupyterLiteContentsWriteLimits.default.writesPerMinute == 240)
+            let limits = app.jupyterLiteContentsWriteLimits
+            #expect(limits.maxUserFolderBytes == 26_214_400)
+            #expect(limits.writesPerMinute == 240)
+        }
+    }
+
     @Test func refusesASaveThatWouldPassTheQuota() async throws {
         try await withApp(app) { _ in
             limit(quota: 100)
