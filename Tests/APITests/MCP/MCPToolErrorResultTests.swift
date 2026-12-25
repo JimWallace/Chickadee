@@ -27,4 +27,20 @@ import Testing
             #expect(result == expected, "\(error)")
         }
     }
+
+    /// The outcome that the audit row records for each tool error, and its
+    /// wire value. An unknown tool is a plain failure: no tool ran.
+    @Test func eachToolErrorRecordsItsOwnOutcome() {
+        let cases: [(MCPToolError, MCPToolOutcome, String)] = [
+            (.unknownTool("nope"), .failed, "failed"),
+            (.invalidArguments(detail: "bad"), .invalidArguments, "invalid_arguments"),
+            (.notAuthorized(detail: "no"), .notAuthorized, "not_authorized"),
+            (.executionFailed(detail: "boom"), .executionFailed, "execution_failed"),
+        ]
+        for (error, outcome, rawValue) in cases {
+            #expect(MCPToolOutcome(error) == outcome, "\(error)")
+            #expect(MCPToolOutcome(error).rawValue == rawValue, "\(error)")
+        }
+        #expect(MCPToolOutcome.success.rawValue == "success")
+    }
 }
