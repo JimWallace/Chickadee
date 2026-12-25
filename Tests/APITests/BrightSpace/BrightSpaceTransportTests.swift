@@ -151,6 +151,14 @@ import Testing
         #expect(env.next == "/d2l/api/x?bookmark=z")
     }
 
+    /// `elements` reads `Items` before `Objects`, so an envelope that carries
+    /// both lists gives the `Items` elements.
+    @Test func pagedEnvelope_withBothListsUsesItems() throws {
+        let json = #"{ "Items": [1], "Objects": [2] }"#
+        let env = try JSONDecoder().decode(ValencePagedEnvelope<Int>.self, from: Data(json.utf8))
+        #expect(env.elements == [1])
+    }
+
     // MARK: - Clock-skew error parse
 
     @Test func serverTimeFromTimestampError_extractsServerTime() {
