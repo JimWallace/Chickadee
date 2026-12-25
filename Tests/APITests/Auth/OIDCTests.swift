@@ -1,4 +1,5 @@
 import Fluent
+import Foundation
 import JWT
 import Testing
 import VaporTesting
@@ -275,6 +276,130 @@ import VaporTesting
 
         await #expect(throws: (any Error).self) {
             try await claims.verify(using: NoOpJWTAlgorithm())
+        }
+    }
+
+    // MARK: - ID token claims: lookup, coding and validation
+
+    /// An ID token payload with a different value in every claim, so that a
+    /// lookup that reads the wrong field cannot pass.
+    private static let fullPayloadJSON = """
+        {
+          "sub": "subject-1", "iss": "https://issuer.example", "aud": "client-id",
+          "exp": 4102444800, "iat": 1700000000,
+          "name": "Jane Q. Doe", "preferred_name": "JQ", "given_name": "Jane",
+          "family_name": "Doe", "preferred_username": "jqdoe",
+          "email": "jqdoe@example.com", "nonce": "nonce-1", "azp": "client-id",
+          "winaccountname": "jdoe42", "student_number": 20000001, "groups": ["a", "b"]
+        }
+        """
+
+    /// Batch 87 hand mutants: one `value(for:)` arm that returns nil, one
+    /// profile claim that is not decoded, extras that keep a declared claim
+    /// or keep nothing. The SSO username, user ID and email come from
+    /// `value(for:)` with a configured claim name (`OIDCClaimConfig`), so each
+    /// arm decides which account a login reaches.
+    @Test func valueForReadsEachDeclaredClaimAndOnlyUndeclaredStringClaimsAsExtras() throws {
+        let claims = try JSONDecoder().decode(
+            OIDCIDTokenClaims.self, from: Data(Self.fullPayloadJSON.utf8))
+
+        let expected: [String: String] = [
+            "sub": "subject-1",
+            "email": "jqdoe@example.com",
+            "name": "Jane Q. Doe",
+            "preferred_name": "JQ",
+            "given_name": "Jane",
+            "family_name": "Doe",
+            "preferred_username": "jqdoe",
+            "winaccountname": "jdoe42",
+        ]
+        for (claimName, value) in expected {
+            #expect(claims.value(for: claimName) == value, "claim \(claimName)")
+        }
+        #expect(claims.nonce == "nonce-1")
+        #expect(claims.azp == "client-id")
+        // Only undeclared string claims are extras: a declared claim such as
+        // `iss` or `nonce` is not, and a number or an array is dropped.
+        #expect(claims.extraClaims == ["winaccountname": "jdoe42"])
+        #expect(claims.value(for: "iss") == nil)
+        #expect(claims.value(for: "student_number") == nil)
+        #expect(claims.value(for: "missing") == nil)
+    }
+
+    /// Batch 87 hand mutants: `encode(to:)` drops one optional claim or the
+    /// extras. The test identity providers sign the claims with this encoder,
+    /// so a dropped claim would make every SSO test token lose it.
+    @Test func encodingKeepsEveryClaimThroughARoundTrip() throws {
+        let original = try JSONDecoder().decode(
+            OIDCIDTokenClaims.self, from: Data(Self.fullPayloadJSON.utf8))
+        let data = try JSONEncoder().encode(original)
+        let decoded = try JSONDecoder().decode(OIDCIDTokenClaims.self, from: data)
+
+        #expect(decoded.sub.value == "subject-1")
+        #expect(decoded.iss.value == "https://issuer.example")
+        #expect(decoded.aud.value == ["client-id"])
+        #expect(decoded.name == "Jane Q. Doe")
+        #expect(decoded.preferredName == "JQ")
+        #expect(decoded.givenName == "Jane")
+        #expect(decoded.familyName == "Doe")
+        #expect(decoded.preferredUsername == "jqdoe")
+        #expect(decoded.email == "jqdoe@example.com")
+        #expect(decoded.nonce == "nonce-1")
+        #expect(decoded.azp == "client-id")
+        #expect(decoded.extraClaims == ["winaccountname": "jdoe42"])
+
+        let object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(object["preferred_name"] as? String == "JQ")
+        #expect(object["given_name"] as? String == "Jane")
+        #expect(object["family_name"] as? String == "Doe")
+        #expect(object["preferred_username"] as? String == "jqdoe")
+    }
+
+    private static let validationNow = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private static func claimsForValidation(
+        issuedAt: Date = validationNow, nonce: String? = "nonce-1"
+    ) -> OIDCIDTokenClaims {
+        OIDCIDTokenClaims(
+            sub: .init(value: "subject"),
+            iss: .init(value: "https://issuer.example"),
+            aud: .init(value: ["client-id"]),
+            exp: .init(value: validationNow.addingTimeInterval(600)),
+            iat: .init(value: issuedAt),
+            nonce: nonce
+        )
+    }
+
+    /// Batch 87 hand mutants: `iat <= now + skew` becomes `<`, and the skew
+    /// becomes 600 s. The callback tests use 60 s and 1800 s, far from the
+    /// limit, so neither mutant changed their result.
+    @Test func validateAcceptsAnIssueTimeAtTheSkewLimitAndRefusesOneSecondLater() throws {
+        let skew = OIDCIDTokenClaims.allowedIssuedAtSkew
+        #expect(skew == 300)
+        let atLimit = Self.claimsForValidation(issuedAt: Self.validationNow.addingTimeInterval(skew))
+        try atLimit.validate(
+            issuer: "https://issuer.example", clientID: "client-id",
+            expectedNonce: "nonce-1", now: Self.validationNow)
+
+        let pastLimit = Self.claimsForValidation(
+            issuedAt: Self.validationNow.addingTimeInterval(skew + 1))
+        #expect(throws: OIDCIDTokenRefusal.issuedInFuture) {
+            try pastLimit.validate(
+                issuer: "https://issuer.example", clientID: "client-id",
+                expectedNonce: "nonce-1", now: Self.validationNow)
+        }
+    }
+
+    /// Batch 87 hand mutant: the `!expectedNonce.isEmpty` guard is removed.
+    /// A session that lost its nonce reads as "", and a token with an empty
+    /// nonce would then match it, so the login would not be bound to this
+    /// browser.
+    @Test func validateRefusesAnEmptyExpectedNonceEvenWhenTheTokenNonceIsEmpty() {
+        let claims = Self.claimsForValidation(nonce: "")
+        #expect(throws: OIDCIDTokenRefusal.nonceMismatch) {
+            try claims.validate(
+                issuer: "https://issuer.example", clientID: "client-id",
+                expectedNonce: "", now: Self.validationNow)
         }
     }
 
