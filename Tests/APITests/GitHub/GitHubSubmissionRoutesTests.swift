@@ -377,6 +377,116 @@ import VaporTesting
         }
     }
 
+    // MARK: - The access layer
+
+    /// The linked student, resolved directly. The classmate is linked first,
+    /// so a lookup that loses the user filter finds the wrong link.
+    private func resolvedAccess() async throws -> (GitHubSubmissionAccess, Request) {
+        try await registerApp()
+        let classmate = try await makeTestStudent(on: app, username: "gh_classmate")
+        try await APIGitHubAccountLink(
+            userID: try classmate.requireID(), githubUserID: Self.classmates.ownerID, githubLogin: "classmate"
+        ).save(on: app.db)
+        _ = try await student()
+        let user = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+        let req = makeTestRequest(on: app)
+        return (try await GitHubSubmissionAccess.resolve(userID: try user.requireID(), req: req), req)
+    }
+
+    @Test func theAccessIsResolvedForTheCallersOwnLink() async throws {
+        try await withApp(app) { _ in
+            let (access, _) = try await resolvedAccess()
+            #expect(access.githubUserID == Self.githubUserID)
+            #expect(access.link.githubLogin == "octo-student")
+            #expect(access.tokenAccountID == Self.githubUserID)
+        }
+    }
+
+    /// After a rename, the token is made for the installation that the
+    /// lookup by account ID found (#2206).
+    @Test func aRenamedAccountGetsATokenForTheInstallationFoundByID() async throws {
+        useGitHub(installation: nil)
+        let tokenFor = NIOLockedValueBox<[Int64]>([])
+        app.githubRepoClient.createInstallationToken = { _, installationID in
+            tokenFor.withLockedValue { $0.append(installationID) }
+            return GitHubInstallationToken(token: "installation-token", expiresAt: Date().addingTimeInterval(3_600))
+        }
+        app.githubRepoClient.installationByAccountID = { _, accountID in
+            GitHubUserInstallation(
+                installationID: 77, accountID: accountID, accountLogin: "octo-student", accountType: "User")
+        }
+        try await withApp(app) { _ in
+            _ = try await resolvedAccess()
+            #expect(tokenFor.withLockedValue { $0 } == [77])
+        }
+    }
+
+    @Test func repositoriesAreListedByNameIgnoringCase() async throws {
+        let names = ["octo-student/zeta", "octo-student/Beta", "octo-student/alpha"]
+        app.githubRepoClient.repositories = { _ in
+            names.enumerated().map { index, name in
+                GitHubRepository(
+                    id: Int64(index), fullName: name, ownerID: Self.githubUserID, defaultBranch: "main")
+            }
+        }
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            let listed = try await access.ownedRepositories(req: req).map(\.fullName)
+            #expect(listed == ["octo-student/alpha", "octo-student/Beta", "octo-student/zeta"])
+        }
+    }
+
+    @Test func branchesAreListedInOrder() async throws {
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            #expect(try await access.branches(of: Self.owned, req: req) == ["dev", "main"])
+        }
+    }
+
+    @Test func aRefThatNamesNoCommitIsCommitNotFound() async throws {
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            await #expect(throws: GitHubSubmitError.commitNotFound) {
+                try await access.commit("no-such-branch", in: Self.owned, req: req)
+            }
+        }
+    }
+
+    @Test func theTarballIsAskedForWithTheTarCap() async throws {
+        let caps = NIOLockedValueBox<[Int]>([])
+        app.githubRepoClient.tarball = { _, _, _, cap in
+            caps.withLockedValue { $0.append(cap) }
+            return Data()
+        }
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            _ = try await access.tarball(of: Self.owned, sha: Self.sha, req: req)
+            #expect(caps.withLockedValue { $0 } == [GitHubTarball.maxTarBytes])
+        }
+    }
+
+    /// A transport error is `githubFailed`: the student sees one sentence,
+    /// not the detail of the error.
+    @Test func aTransportErrorIsGitHubFailed() async throws {
+        app.githubRepoClient.repositories = { _ in throw URLError(.timedOut) }
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            await #expect(throws: GitHubSubmitError.githubFailed) {
+                try await access.ownedRepositories(req: req)
+            }
+        }
+    }
+
+    @Test func theInstallLinkEscapesTheSlug() async throws {
+        try await withApp(app) { _ in
+            let gitHubApp = APIGitHubApp()
+            gitHubApp.slug = "course app"
+            #expect(
+                GitHubSubmissionAccess.installURL(for: gitHubApp)
+                    == "https://github.com/apps/course%20app/installations/new")
+        }
+    }
+
     // MARK: - The instructor setting
 
     @Test func editPageOffersTheSettingOnlyWithAnApp() async throws {
