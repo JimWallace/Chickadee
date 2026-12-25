@@ -149,9 +149,9 @@ import Testing
         let source = RacketPersonalizationDriver.render(
             staticVariables: [],
             expressions: [PersonalizationExpression(name: "label", expression: #"(string-append "a" "b")"#)],
-            supportFiles: ["helper.rkt"])
+            supportFiles: [#"a"b.rkt"#])
         #expect(source.contains(#"(let* ([ck-src "(string-append \"a\" \"b\")"]"#))
-        #expect(source.contains(#"(path->complete-path "helper.rkt")"#))
+        #expect(source.contains(#"(path->complete-path "a\"b.rkt")"#))
     }
 
     /// The support-file block and the static-variable block are written only
@@ -168,8 +168,8 @@ import Testing
     }
 
     /// The first bracket in `source` that does not close with its own kind,
-    /// or nil. Strings, `;` comments and `#\` character literals are skipped,
-    /// as the Racket reader skips them.
+    /// or a string that does not end, or nil. Strings, `;` comments and `#\`
+    /// character literals are skipped, as the Racket reader skips them.
     private static func bracketProblem(in source: String) -> String? {
         let characters = Array(source)
         var open: [Character] = []
@@ -185,6 +185,7 @@ import Testing
                     if characters[index] == "\\" { index += 1 }
                     index += 1
                 }
+                guard index < characters.count else { return "a string that does not end" }
             case "#" where index + 1 < characters.count && characters[index + 1] == "\\":
                 index += 2
             case "(", "[":
@@ -199,9 +200,9 @@ import Testing
         return open.isEmpty ? nil : "\(open.count) unclosed brackets"
     }
 
-    /// The whole driver reads as one Racket module: every bracket closes with
-    /// its own kind. A lost line of a form fails every evaluation, so every
-    /// student of the assignment gets no personalized values.
+    /// Every bracket in the driver closes with its own kind, and every string
+    /// ends. A driver that the reader refuses fails every evaluation, so no
+    /// student of the assignment gets personalized values.
     @Test func everyBracketInTheDriverCloses() {
         let source = RacketPersonalizationDriver.render(
             staticVariables: [FamilyVariable(name: "base", value: .array([.int(1), .string("(")]))],
