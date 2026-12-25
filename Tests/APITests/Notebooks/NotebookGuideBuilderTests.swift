@@ -286,10 +286,140 @@ import Testing
         #expect(guide.tasks[0].anchors.first == NotebookGuide.Anchor(kind: "name", name: "not_written_yet"))
     }
 
+    @Test func aSectionWithNoTestsStillFormsATask() throws {
+        var props = manifest
+        props.sections.append(TestSuiteSection(id: "s3", name: "Task 3: Plot the readings"))
+        let guide = NotebookGuideBuilder(
+            manifest: props, solution: try solution(), starter: nil, scriptSources: scripts, attempt: nil
+        ).build()
+        #expect(guide.tasks.map(\.sectionID) == ["s1", "s2", "s3"])
+        let empty = guide.tasks[2]
+        #expect(empty.label == "Task 3")
+        #expect(empty.points == 0)
+        #expect(empty.checks.isEmpty)
+        #expect(empty.hiddenCount == 0)
+    }
+
+    @Test func checksInNoSectionFormATaskWhenNoCheckHasASection() throws {
+        var props = manifest
+        props.testSuites = [TestSuiteEntry(tier: .pub, script: "test_extra.py", points: 2)]
+        let guide = NotebookGuideBuilder(
+            manifest: props, solution: try solution(), starter: nil, scriptSources: [:], attempt: nil
+        ).build()
+        let last = try #require(guide.tasks.last)
+        #expect(guide.tasks.count == 3)
+        #expect(last.sectionID == nil)
+        #expect(last.points == 2)
+        #expect(last.checks.map(\.name) == ["test_extra"])
+    }
+
+    @Test func aHeadingTheSolutionDoesNotHaveGivesNoAnchor() throws {
+        var props = manifest
+        props.sections.append(TestSuiteSection(id: "s3", name: "Task 3: Plot the readings"))
+        props.testSuites.append(TestSuiteEntry(tier: .pub, script: "test_plot.py", sectionID: "s3"))
+        var sources = scripts
+        sources["test_plot.py"] = "assert True"
+        let guide = NotebookGuideBuilder(
+            manifest: props, solution: try solution(), starter: nil, scriptSources: sources, attempt: nil
+        ).build()
+        #expect(guide.tasks[2].sectionID == "s3")
+        #expect(guide.tasks[2].anchors.isEmpty)
+    }
+
+    @Test func aScriptThatNamesSeveralDefinitionsGivesAnAmbiguousAnchor() throws {
+        var props = manifest
+        props.testSuites = [TestSuiteEntry(tier: .pub, script: "test_both.py", sectionID: "s1")]
+        let guide = NotebookGuideBuilder(
+            manifest: props, solution: try solution(), starter: nil,
+            scriptSources: ["test_both.py": "assert count_active_days([1], 0) == average_heart_rate([1])"],
+            attempt: nil
+        ).build()
+        #expect(
+            guide.tasks[0].anchors == [
+                NotebookGuide.Anchor(kind: "function", name: "count_active_days", ambiguous: true)
+            ])
+    }
+
+    @Test func aBlankNameShowsTheScriptStemAndAFamilyTestHasItsKind() throws {
+        var props = manifest
+        props.testSuites = [
+            TestSuiteEntry(tier: .pub, script: "test_blank.py", name: "  ", sectionID: "s1"),
+            TestSuiteEntry(tier: .pub, script: "fam_case1.py", generatedBy: "fam", sectionID: "s1"),
+        ]
+        let guide = NotebookGuideBuilder(
+            manifest: props, solution: try solution(), starter: nil, scriptSources: [:], attempt: nil
+        ).build()
+        #expect(guide.tasks[0].checks.map(\.name) == ["test_blank", "fam_case1"])
+        #expect(guide.tasks[0].checks.map(\.kind) == ["script", "family"])
+    }
+
+    @Test func aPassingOrSkippedCheckHasNoDetailAndNoHint() throws {
+        var props = manifest
+        props.testSuites[1].hint = "Compare each count with the goal."
+        let attempt = collection([
+            outcome("check_c1", .pub, .pass),
+            outcome("test_count", .pub, .pass, "passed"),
+            outcome("test_skip_missing", .pub, .fail, "Skipped: prerequisite 'test_count.py' did not pass"),
+        ])
+        let guide = NotebookGuideBuilder(
+            manifest: props, solution: try solution(), starter: nil, scriptSources: scripts,
+            attempt: .init(submissionID: "sub-2", number: 2, collection: attempt)
+        ).build()
+        let passed = guide.tasks[0].checks[1]
+        #expect(passed.result == "pass")
+        #expect(passed.detail == nil)
+        #expect(passed.hint == nil)
+        let skipped = guide.tasks[1].checks[0]
+        #expect(skipped.result == "fail")
+        #expect(skipped.detail == nil)
+        #expect(skipped.hint == nil)
+    }
+
+    @Test func onlyAPublicOutcomeGivesACheckItsResult() throws {
+        // A release outcome with the name of a public test comes first. The
+        // check reads the public outcome.
+        let attempt = collection([
+            outcome("test_count", .release, .fail, "RELEASE-SHORT: expected 1"),
+            outcome("check_c1", .pub, .pass),
+            outcome("test_count", .pub, .pass),
+        ])
+        let guide = try build(attempt: .init(submissionID: "sub-2", number: 2, collection: attempt))
+        #expect(guide.tasks[0].checks.map(\.result) == ["pass", "pass"])
+        #expect(guide.tasks[0].status == "pass")
+    }
+
+    @Test func anOutcomeNamedByItsFilenameMatchesItsCheck() throws {
+        // The browser grader names an outcome by the script filename.
+        let attempt = collection([
+            outcome("check_c1.py", .pub, .pass),
+            outcome("test_count.py", .pub, .fail, "expected 1"),
+        ])
+        let guide = try build(attempt: .init(submissionID: "sub-2", number: 2, collection: attempt))
+        #expect(guide.tasks[0].checks.map(\.result) == ["pass", "fail"])
+        #expect(guide.tasks[0].status == "fail")
+    }
+
+    @Test func aSourceLosesTrailingTabsAndSpacesOnEveryLine() {
+        #expect(NotebookGuideBuilder.normalizedSource("x = 1\t \r\ny = 2 \t\n\t\n") == "x = 1\ny = 2")
+    }
+
+    @Test func severalReflectionsAreNumbered() throws {
+        let starter = try notebook([
+            .markdown("Explain your choice.", tags: ["reflection"]),
+            .markdown("Name one limit of the data.", tags: ["reflection"]),
+        ])
+        let guide = NotebookGuideBuilder(
+            manifest: manifest, solution: try solution(), starter: starter, scriptSources: scripts, attempt: nil
+        ).build()
+        #expect(guide.reflections.map(\.label) == ["Reflection 1", "Reflection 2"])
+    }
+
     @Test(arguments: [
         ("Task 2: Average heart rate", "Task 2", "Average heart rate"),
         ("Average heart rate", nil, "Average heart rate"),
         (": odd", nil, ": odd"),
+        ("Task 2:", nil, "Task 2:"),
+        ("Task 2 :  Average heart rate", "Task 2", "Average heart rate"),
     ])
     func aHeadingSplitsIntoLabelAndName(heading: String, label: String?, name: String) {
         let split = NotebookGuideBuilder.splitHeading(heading)

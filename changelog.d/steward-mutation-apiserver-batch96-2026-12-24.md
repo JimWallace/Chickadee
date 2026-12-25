@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 96).** New tests check the student notebook guide and the LEARN roster-readiness sweep. A suite section with no test stays a task, a heading that the solution does not have gives no anchor, an ambiguous script anchor says so, a passing or skipped check has no detail and no hint, and only a public outcome sets a check's result, by stem or by filename. The sweep adds the changes of each course, does not classify course staff, counts a new reason as a change, and a monitor tick reads the classlist of a connected course. No behaviour changes.
