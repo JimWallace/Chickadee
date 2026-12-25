@@ -200,6 +200,55 @@ import Testing
         #expect(error.description == error.summary)
     }
 
+    /// Only a redesign of the page is a page change. A course without a term
+    /// or with an unreadable code is a fault in the course, which the log
+    /// reports as a warning (hand mutants in batch 90 made each one `true`).
+    @Test func aFaultInTheCourseIsNotAPageChange() {
+        #expect(!UWScheduleError.noTerm.isPageChange)
+        #expect(!UWScheduleError.unreadableCourseCode("LAB-1").isPageChange)
+    }
+
+    /// A time cell that the parser cannot read is a redesign too, so the Groups
+    /// tab shows the same sentence as for a page that changed. It does not say
+    /// that the page could not be read, which points at the network.
+    @Test func anUnreadableTimeIsSummarizedAsAPageChange() {
+        let time = UWScheduleError.unrecognizedTime(cell: "10:30AM Friday", section: "LAB 103")
+        #expect(time.summary == UWScheduleError.unrecognizedPage("x").summary)
+        #expect(time.summary == "UW's Schedule of Classes page has changed, so the stored lab times are kept.")
+        #expect(
+            UWScheduleError.notListed(course: "HLTH 230", termCode: 1271).summary
+                == "UW's Schedule of Classes lists no HLTH 230 in term 1271.")
+    }
+
+    /// The log line is the only place that keeps the detail of a failure. Each
+    /// description adds what the summary leaves out: the step that fixes a
+    /// missing term, the parser's reason, the cell and the section it could
+    /// not read, and that the stored times did not change. Hand mutants in
+    /// batch 90 dropped each detail, or swapped the cell and the section, and
+    /// no test saw it.
+    @Test(arguments: [
+        (
+            UWScheduleError.noTerm,
+            "This course records no term, so its lab times cannot be looked up. Set the term on the course first."
+        ),
+        (
+            .unrecognizedPage("no course table"),
+            "UW's Schedule of Classes page has changed (no course table). The stored lab times are unchanged."
+        ),
+        (
+            .unrecognizedTime(cell: "10:30AM Friday", section: "LAB 103"),
+            "UW's Schedule of Classes lists a time for LAB 103 that Chickadee cannot read (10:30AM Friday). "
+                + "The stored lab times are unchanged."
+        ),
+        (
+            .notListed(course: "HLTH 230", termCode: 1271),
+            "UW's Schedule of Classes lists no HLTH 230 in term 1271. The stored lab times are unchanged."
+        ),
+    ])
+    func theLogDescriptionKeepsTheDetail(_ error: UWScheduleError, _ expected: String) {
+        #expect(error.description == expected)
+    }
+
     // MARK: - Times
 
     /// Printed hour, printed minute, and minutes after midnight.

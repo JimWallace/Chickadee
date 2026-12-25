@@ -353,4 +353,38 @@ import Testing
             #expect(all[language] == nil, "\(language) has no vendored kernel")
         }
     }
+
+    /// Each kernel language loads the inventory of its OWN kernel. The test
+    /// above reads only `language`, which `load` copies from its argument, so
+    /// it passes when `environmentName(for:)` swaps the Lua and Octave
+    /// directories (a hand mutant in batch 90). Then a Lua import guard checks
+    /// against Octave's package list. `coroutine` ships only with Lua, and
+    /// `elfun` only with Octave.
+    @Test func eachKernelLanguageLoadsItsOwnKernelsInventory() throws {
+        let all = KernelEnvironments.load(publicDirectory: Self.publicDirectory)
+        let lua = try #require(all[.lua])
+        let octave = try #require(all[.octave])
+        #expect(lua.provides("coroutine"))
+        #expect(!lua.provides("elfun"))
+        #expect(octave.provides("elfun"))
+        #expect(!octave.provides("coroutine"))
+    }
+
+    /// One missing index disables the check for its language only. The loop
+    /// must go on to the next language: a `break` at the first miss (a hand
+    /// mutant in batch 90) passes every test that puts Python, the first
+    /// language in `allCases`, into the directory. Here only R has an index.
+    @Test func aMissingIndexForAnEarlierLanguageDoesNotStopTheLaterOnes() throws {
+        let directory = try Self.temporaryPublicDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let envDirectory = directory.appendingPathComponent("jupyterlite/xeus/chickadee-r")
+        try FileManager.default.createDirectory(at: envDirectory, withIntermediateDirectories: true)
+        try Data(#"{"modules":["dplyr"],"stdlibModules":[]}"#.utf8)
+            .write(to: envDirectory.appendingPathComponent("importable-modules.json"))
+
+        let all = KernelEnvironments.load(publicDirectory: directory.path)
+        #expect(all[.python] == nil)
+        let r = try #require(all[.r])
+        #expect(r.provides("dplyr"))
+    }
 }
