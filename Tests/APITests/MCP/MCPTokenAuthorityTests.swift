@@ -1,5 +1,6 @@
-// Tests for MCPTokenAuthority: mint/verify round-trip, key persistence, and
-// rejection of expired tokens.
+// Tests for MCPTokenAuthority and MCPAccessTokenClaims: mint/verify round-trip,
+// key persistence, rejection of expired tokens, scope parsing and the wire
+// names of the client attribution claims.
 
 import Foundation
 import JWT
