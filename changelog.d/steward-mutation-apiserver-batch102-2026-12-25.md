@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 102).** New tests check the Python plot and cell-content notebook-check renderers and the MCP course resolution. The default labels of `numericArrayClose`, `figureCount` and `cellContains` are pinned, with the 30-character cut of a long needle, and so are the tolerance keywords, the minimum figure count, the escaped variable name and the regex search of a `cellContains` check. An ambiguous course code gives the exact refusal over the resolver and over a write tool, a read tool takes the newest offering, a key is trimmed, an unknown key is named, and a read takes the newest offering when the account is enrolled in none. No behaviour changes.

@@ -368,6 +368,92 @@ import VaporTesting
         }
     }
 
+    /// The refusal names each offering by key and term, newest first, and
+    /// says what to pass instead.
+    @Test func mcpAmbiguousWriteNamesEveryKeyNewestFirst() async throws {
+        try await withApp(app) { app in
+            let older = try await course("CS252", fall26)
+            let newer = try await course("CS252", winter27)
+            let instructor = try await makeTestUser(on: app, username: "term_mcp4", role: "instructor")
+            for offering in [older, newer] {
+                try await makeTestEnrollment(
+                    on: app, userID: try instructor.requireID(), courseID: try offering.requireID(), role: .instructor)
+            }
+            let context = toolContext(subject: "term_mcp4")
+
+            await #expect(
+                throws: MCPToolError.invalidArguments(
+                    detail: "The course code \"CS252\" names more than one offering: "
+                        + "CS252-W27 (Winter 2027), CS252-F26 (Fall 2026). "
+                        + "Pass the course key of the one to change.")
+            ) {
+                _ = try await resolveMCPCourse(key: "CS252", context: context, forWrite: true)
+            }
+        }
+    }
+
+    /// The key is trimmed before it is matched, and a key that matches no
+    /// course is refused with the trimmed key in the message.
+    @Test func mcpTrimsTheKeyAndNamesAnUnknownOne() async throws {
+        try await withApp(app) { _ in
+            let only = try await course("CS251", fall26)
+            let context = toolContext(subject: "term_mcp5")
+
+            let found = try await resolveMCPCourse(key: " CS251-F26\n", context: context, forWrite: true)
+            #expect(found.id == only.id)
+            await #expect(
+                throws: MCPToolError.invalidArguments(detail: "No course found with code \"CS998\".")
+            ) {
+                _ = try await resolveMCPCourse(key: "  CS998 ", context: context, forWrite: false)
+            }
+        }
+    }
+
+    /// When the account is enrolled in none of the offerings, the enrolled
+    /// filter does not empty the pool: a read still takes the newest.
+    @Test func mcpReadTakesTheNewestWhenTheAccountIsEnrolledInNone() async throws {
+        try await withApp(app) { app in
+            try await course("CS253", fall26)
+            let newer = try await course("CS253", winter27)
+            try await makeTestUser(on: app, username: "term_mcp6", role: "instructor")
+
+            let read = try await resolveMCPCourse(
+                key: "CS253", context: toolContext(subject: "term_mcp6"), forWrite: false)
+            #expect(read.id == newer.id)
+        }
+    }
+
+    /// The tools reach the resolver through `resolveCourse` (a read) and
+    /// `resolveCourseForWrite` (a write). With a bare code that two
+    /// offerings share, the read tool lists the newest offering and the
+    /// write tool is refused.
+    @Test func aReadToolTakesTheNewestAndAWriteToolRefusesAnAmbiguousCode() async throws {
+        try await withApp(app) { app in
+            let older = try await course("CS254", fall26)
+            let newer = try await course("CS254", winter27)
+            let instructor = try await makeTestUser(on: app, username: "term_mcp7", role: "instructor")
+            for offering in [older, newer] {
+                try await makeTestEnrollment(
+                    on: app, userID: try instructor.requireID(), courseID: try offering.requireID(), role: .instructor)
+            }
+            let context = toolContext(subject: "term_mcp7")
+
+            let listed = try await ListCourseSectionsTool().execute(.init(courseCode: "CS254"), context)
+            #expect(listed.courseKey == "CS254-W27")
+            await #expect(
+                throws: MCPToolError.invalidArguments(
+                    detail: "The course code \"CS254\" names more than one offering: "
+                        + "CS254-W27 (Winter 2027), CS254-F26 (Fall 2026). "
+                        + "Pass the course key of the one to change.")
+            ) {
+                _ = try await CreateCourseSectionTool().execute(.init(courseCode: "CS254", name: "Labs"), context)
+            }
+            let created = try await CreateCourseSectionTool().execute(
+                .init(courseCode: "CS254-F26", name: "Labs"), context)
+            #expect(created.courseKey == "CS254-F26")
+        }
+    }
+
     @Test func listCoursesReportsTermAndKey() async throws {
         try await withApp(app) { app in
             let termed = try await course("CS248", fall26, name: "Termed")
