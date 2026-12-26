@@ -25,12 +25,12 @@ import VaporTesting
     }
 
     /// The back link the error page would show for `referer` on a request to
-    /// `/missing` at `chickadee.test`.
-    private func backLink(referer: String) async throws -> String? {
+    /// `/missing` at `host`.
+    private func backLink(referer: String, host: String = "chickadee.test") async throws -> String? {
         var link: String?
         try await withApp(try await Application.make(.testing)) { app in
             var headers = HTTPHeaders()
-            headers.add(name: .host, value: "chickadee.test")
+            headers.add(name: .host, value: host)
             headers.add(name: .referer, value: referer)
             let request = Request(
                 application: app, method: .GET, url: URI(string: "/missing"), headers: headers,
@@ -42,6 +42,24 @@ import VaporTesting
 
     @Test func aSameOriginRefererGetsALink() async throws {
         #expect(try await backLink(referer: "https://chickadee.test/instructor?tab=1") == "/instructor?tab=1")
+    }
+
+    /// Mutation batch 107: the origin includes the port, so a server on a
+    /// port other than the default still links back to its own pages, and a
+    /// referer on another port of the same host gets no link.
+    @Test func theRefererOriginIncludesItsPort() async throws {
+        #expect(
+            try await backLink(referer: "http://chickadee.test:8080/instructor", host: "chickadee.test:8080")
+                == "/instructor")
+        #expect(
+            try await backLink(referer: "http://chickadee.test:9090/instructor", host: "chickadee.test:8080") == nil)
+    }
+
+    /// Mutation batch 107: a referer that is the failing page itself gets no
+    /// link, because "Go back" would load the same error again.
+    @Test func aRefererToTheFailingPageGetsNoLink() async throws {
+        #expect(try await backLink(referer: "https://chickadee.test/missing") == nil)
+        #expect(try await backLink(referer: "https://chickadee.test/missing?retry=1") == nil)
     }
 
     @Test func anotherOriginGetsNoLink() async throws {

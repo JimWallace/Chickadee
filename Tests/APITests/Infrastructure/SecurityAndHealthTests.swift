@@ -85,6 +85,27 @@ import VaporTesting
         app.get("api", "bare-500") { _ async throws -> Response in
             throw Abort(.internalServerError)
         }
+        // The runner's routes are machine routes too, as `/api/` is.
+        app.get("worker", "boom") { _ async throws -> Response in
+            throw Abort(.conflict, reason: "job already claimed")
+        }
+        // A reason with a quote and a backslash, which the JSON body escapes.
+        app.get("api", "quoted") { _ async throws -> Response in
+            throw Abort(.badRequest, reason: #"bad "name" in C:\temp"#)
+        }
+        // A CSRF rejection on a machine route keeps its own reason.
+        app.get("api", "csrf-fail") { _ async throws -> Response in
+            throw Abort(.forbidden, reason: "Invalid CSRF token.")
+        }
+        // A reason that names CSRF on a status other than 403 is not a CSRF
+        // rejection.
+        app.get("csrf-bad-request") { _ async throws -> Response in
+            throw Abort(.badRequest, reason: "The csrf field is malformed.")
+        }
+        // An error that is not an `AbortError`.
+        app.get("api", "crash") { _ async throws -> Response in
+            throw ErrorPageProbeError.internalDetail
+        }
         return app
     }
 
@@ -401,6 +422,122 @@ import VaporTesting
         }
     }
 
+    /// Mutation batch 107: without the `/worker/` prefix test, the runner
+    /// gets an HTML page that it cannot read.
+    @Test func errorPageMiddlewareReturnsJSONForWorkerRoutes() async throws {
+        try await withApp(try await makeErrorPageApp()) { app in
+            try await app.asyncTest(.GET, "/worker/boom") { res in
+                #expect(res.status == .conflict)
+                #expect(res.headers.contentType?.description == "application/json; charset=utf-8")
+                #expect(res.body.string == #"{"error":true,"status":409,"reason":"job already claimed"}"#)
+            }
+        }
+    }
+
+    /// Mutation batch 107: without either escape, a quote or a backslash in
+    /// the reason makes the JSON body invalid.
+    @Test func errorPageMiddlewareJSONEscapesQuotesAndBackslashes() async throws {
+        try await withApp(try await makeErrorPageApp()) { app in
+            try await app.asyncTest(.GET, "/api/quoted") { res in
+                #expect(res.status == .badRequest)
+                let body = try JSONDecoder().decode(JSONValue.self, from: Data(res.body.string.utf8))
+                guard case .object(let fields) = body else {
+                    Issue.record("the JSON error body was not an object: \(res.body.string)")
+                    return
+                }
+                #expect(fields["reason"] == .string(#"bad "name" in C:\temp"#))
+                #expect(fields["status"] == .int(400))
+            }
+        }
+    }
+
+    /// Mutation batch 107: the recoverable CSRF text is for browser users
+    /// only. A machine client gets the original reason, and the page title
+    /// says that the session was refreshed.
+    @Test func errorPageMiddlewareKeepsTheCSRFReasonForMachinesAndTitlesThePage() async throws {
+        try await withApp(try await makeErrorPageApp()) { app in
+            try await app.asyncTest(.GET, "/api/csrf-fail") { res in
+                #expect(res.status == .forbidden)
+                #expect(res.body.string.contains(#""reason":"Invalid CSRF token.""#))
+            }
+            try await app.asyncTest(.GET, "/csrf-fail") { res in
+                #expect(res.body.string.contains("Session refreshed"))
+                #expect(!res.body.string.contains("No access"))
+            }
+        }
+    }
+
+    /// Mutation batch 107: only a 403 is a CSRF rejection. A 400 whose reason
+    /// names CSRF keeps its reason and its title.
+    @Test func errorPageMiddlewareTreatsOnlyA403AsACSRFRejection() async throws {
+        try await withApp(try await makeErrorPageApp()) { app in
+            try await app.asyncTest(.GET, "/csrf-bad-request") { res in
+                #expect(res.status == .badRequest)
+                #expect(res.body.string.contains("The csrf field is malformed."))
+                #expect(res.body.string.contains("Request not understood"))
+                #expect(!res.body.string.lowercased().contains("session was refreshed"))
+            }
+        }
+    }
+
+    /// Mutation batch 107: an error that is not an `AbortError` is a 500 with
+    /// the fixed friendly reason. Its own text is internal detail and must not
+    /// reach the client.
+    @Test func errorPageMiddlewareMapsAnUnknownErrorToAFriendly500() async throws {
+        try await withApp(try await makeErrorPageApp()) { app in
+            try await app.asyncTest(.GET, "/api/crash") { res in
+                #expect(res.status == .internalServerError)
+                #expect(
+                    res.body.string == #"{"error":true,"status":500,"reason":"Something went wrong on our end."}"#)
+                #expect(!res.body.string.contains("internalDetail"))
+            }
+        }
+    }
+
+    /// Mutation batch 107: the error page shows a "Go back" link to a
+    /// same-origin referer.
+    @Test func errorPageMiddlewareLinksBackToASameOriginReferer() async throws {
+        try await withApp(try await makeErrorPageApp()) { app in
+            var headers = HTTPHeaders()
+            headers.replaceOrAdd(name: .host, value: "chickadee.test")
+            headers.add(name: .referer, value: "https://chickadee.test/instructor")
+            try await app.asyncTest(.GET, "/boom", headers: headers) { res in
+                #expect(res.status == .notFound)
+                #expect(res.body.string.contains(#"href="/instructor""#))
+                #expect(res.body.string.contains("Go back"))
+            }
+        }
+    }
+
+    /// Mutation batch 107: each status that `friendlyReason` names has its own
+    /// default text. An empty reason gets it, and so does the reason phrase.
+    @Test(arguments: [
+        (HTTPStatus.unauthorized, "Please sign in to continue."),
+        (.methodNotAllowed, "That action isn't allowed here."),
+        (.conflict, "That action conflicts with the current state of the resource."),
+        (.gone, "That page is no longer available."),
+        (.payloadTooLarge, "The upload was too large."),
+        (.unprocessableEntity, "We couldn't process that request."),
+        (.tooManyRequests, "Too many requests — please slow down and try again in a moment."),
+        (.internalServerError, "Something went wrong on our end."),
+        (.badGateway, "The service is temporarily unavailable — please try again shortly."),
+        (.serviceUnavailable, "The service is temporarily unavailable — please try again shortly."),
+        (.gatewayTimeout, "The service is temporarily unavailable — please try again shortly."),
+    ])
+    func friendlyReasonGivesEachNamedStatusItsDefault(status: HTTPStatus, expected: String) {
+        #expect(friendlyReason(status: status, reason: "") == expected)
+        #expect(friendlyReason(status: status, reason: status.reasonPhrase) == expected)
+    }
+
+    /// Mutation batch 107: an explicit reason comes back trimmed. A status
+    /// that `friendlyReason` does not name keeps its reason phrase, and gets
+    /// the generic text only when the reason is empty.
+    @Test func friendlyReasonTrimsAndFallsBackForAnUnnamedStatus() {
+        #expect(friendlyReason(status: .notFound, reason: "  page missing \n") == "page missing")
+        #expect(friendlyReason(status: .imATeapot, reason: HTTPStatus.imATeapot.reasonPhrase) == "I'm a teapot")
+        #expect(friendlyReason(status: .imATeapot, reason: " ") == "Something went wrong.")
+    }
+
     @Test func friendlyReasonPreservesExplicitContextualReason() {
         // Typed errors like `AppError.notFound(resource: "Assignment 'foo'")`
         // produce a contextual reason ("Assignment 'foo' not found").  The
@@ -441,4 +578,9 @@ import VaporTesting
             }
         }
     }
+}
+
+/// An error that is not an `AbortError`, for the error page middleware tests.
+private enum ErrorPageProbeError: Error {
+    case internalDetail
 }
