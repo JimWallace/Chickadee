@@ -92,4 +92,32 @@ struct WorkerHMACBodyHashTests {
             #expect(rows == 0)
         }
     }
+
+    /// The cap counts UTF-8 bytes, and an id of exactly the cap is accepted.
+    /// 129 two-byte characters are 258 bytes, over the cap, though they are
+    /// fewer than 256 characters.
+    @Test func theWorkerIDCapCountsUTF8BytesAndAdmitsTheLimit() async throws {
+        let body = ByteBuffer(string: "{}")
+        let atLimit = String(repeating: "w", count: WorkerHMACAuthMiddleware.maxWorkerIDBytes)
+        let multibyte = String(repeating: "é", count: 129)
+        try await withApp(try await makeApp()) { app in
+            let accepted = try await send(
+                app,
+                headers: workerHMACHeaders(
+                    method: .POST, path: path, body: body, workerSecret: sharedSecret, workerID: atLimit),
+                body: body)
+            #expect(accepted == .ok)
+            let multibyteHeaders = workerHMACHeaders(
+                method: .POST, path: path, body: body, workerSecret: sharedSecret, workerID: multibyte)
+            let refused = try await app.asyncSendRequest(
+                .POST, path,
+                beforeRequest: { req async in
+                    req.headers = multibyteHeaders
+                    req.body = body
+                })
+            #expect(refused.status == .unauthorized)
+            #expect(refused.body.string.contains("Worker id is too long."))
+            #expect(try await WorkerNonce.query(on: app.db).count() == 1)
+        }
+    }
 }

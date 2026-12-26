@@ -886,4 +886,102 @@ import Vapor
         #expect(src.contains("result = student_module.f()"))
     }
 
+    // MARK: - Shared Python template helpers
+
+    /// Each provided argument gets one declaration line, and the call, the
+    /// input line and the echo join the arguments with ", ". The input line
+    /// and the echo show each value with `!r`, so a string shows its quotes.
+    @Test func theCallContextJoinsTheArgumentsWithACommaAndASpace() {
+        let family = PatternFamily(
+            id: "two", name: "Two", kind: .boundaryEquality, functionName: "f", paramNames: ["a", "b"])
+        let c = PatternCase(key: "01", label: "one", args: [.int(1), .string("x")], expected: .int(0))
+        let context = callContext(for: family, case: c)
+        #expect(context.declLines == "a = 1\nb = \"x\"")
+        #expect(context.callArgs == "a, b")
+        #expect(context.inputLineLiteral == "f\"\(GeneratedMessage.input)a={a!r}, b={b!r}\\n\"")
+        #expect(context.callReprExpr == "{a!r}, {b!r}")
+    }
+
+    /// A case with no arguments still has an input line: a plain string that
+    /// says there is no input.
+    @Test func aCallWithNoArgumentsSaysThereIsNoInput() {
+        let family = PatternFamily(id: "none", name: "None", kind: .boundaryEquality, functionName: "f")
+        let c = PatternCase(key: "01", label: "one", args: [], expected: .int(0))
+        let context = callContext(for: family, case: c)
+        #expect(context.declLines.isEmpty)
+        #expect(context.callArgs.isEmpty)
+        #expect(context.inputLineLiteral == "\"\(GeneratedMessage.input)(no input)\\n\"")
+        #expect(context.callReprExpr.isEmpty)
+    }
+
+    /// A family variable and a section variable with the same name: the family
+    /// line comes last, so it wins (family > section > global).
+    @Test func aFamilyVariableIsDeclaredAfterASectionVariableOfTheSameName() {
+        let family = PatternFamily(
+            id: "v", name: "V", kind: .boundaryEquality, functionName: "f",
+            variables: [FamilyVariable(name: "limit", value: .int(2))])
+        let decls = combinedVariableDecls(
+            sectionVariables: [FamilyVariable(name: "limit", value: .int(1))], family: family, language: .python)
+        #expect(decls == "limit = 1\nlimit = 2")
+    }
+
+    /// The header escapes a quote in the family name, so the provenance line
+    /// stays one well-formed comment.
+    @Test func theCaseHeaderEscapesTheFamilyName() {
+        let family = PatternFamily(id: "say", name: #"Say "hi""#, kind: .boundaryEquality, functionName: "f")
+        let c = PatternCase(key: "01", label: "greets", args: [], expected: .int(0))
+        let header = generatedCaseHeader(family: family, case: c, specHash: "abc123")
+        #expect(
+            header == """
+                # Test: greets
+                # Generated from pattern family "Say \\"hi\\"" [say] spec_hash=abc123 — edit the family, not this file.
+                """)
+    }
+
+    /// An empty expected reference is not a reference: the case keeps its
+    /// literal expected value.
+    @Test func anEmptyExpectedReferenceKeepsTheLiteral() {
+        let c = PatternCase(key: "01", label: "one", args: [], expected: .int(7), expectedVarRef: "")
+        #expect(expectedExpression(for: c) == "7")
+        let bound = PatternCase(key: "02", label: "two", args: [], expected: .int(7), expectedVarRef: "total")
+        #expect(expectedExpression(for: bound) == "total")
+    }
+
+    /// Only the names that are per-student expressions count, from the
+    /// argument references and the expected reference alike, and the result
+    /// is sorted.
+    @Test func thePerStudentReferencesAreOnlyPerStudentNamesInSortedOrder() {
+        let c = PatternCase(
+            key: "01", label: "one", args: [.null, .null, .null, .null], expected: .null,
+            argVarRefs: ["zeta", "limit", "alpha", nil], expectedVarRef: "mid")
+        #expect(perStudentRefsForCase(c, perStudentNames: ["zeta", "alpha", "mid"]) == ["alpha", "mid", "zeta"])
+        #expect(perStudentRefsForCase(c, perStudentNames: ["zeta"]) == ["zeta"])
+        #expect(perStudentRefsForCase(c, perStudentNames: []).isEmpty)
+    }
+
+    /// One key is a one-element tuple (with its trailing comma), so the check
+    /// loop iterates over names, not over the letters of one name. Several
+    /// keys are joined with ", ", and each binding is on its own line.
+    @Test func thePreambleChecksAndBindsEachPerStudentName() {
+        let one = PatternCase(key: "01", label: "one", args: [.null], expected: .null, argVarRefs: ["patients"])
+        let single = personalizationPreambleForCase(one, perStudentNames: ["patients"])
+        #expect(single.contains(#"for _ck_k in ("patients",):"#))
+        #expect(single.contains(#"failed(f"Personalization input '{_ck_k}' is unavailable"#))
+
+        let two = PatternCase(
+            key: "02", label: "two", args: [.null], expected: .null,
+            argVarRefs: ["patients"], expectedVarRef: "adults")
+        let pair = personalizationPreambleForCase(two, perStudentNames: ["patients", "adults"])
+        #expect(pair.contains(#"for _ck_k in ("adults", "patients"):"#))
+        #expect(pair.hasSuffix("adults = _ck[\"adults\"]\npatients = _ck[\"patients\"]"))
+    }
+
+    /// The preamble writes each key as an escaped Python string literal.
+    @Test func thePreambleEscapesEachKey() {
+        let c = PatternCase(key: "01", label: "one", args: [.null], expected: .null, argVarRefs: [#"a"b"#])
+        let preamble = personalizationPreambleForCase(c, perStudentNames: [#"a"b"#])
+        #expect(preamble.contains(#"for _ck_k in ("a\"b",):"#))
+        #expect(preamble.contains(#"_ck["a\"b"]"#))
+    }
+
 }
