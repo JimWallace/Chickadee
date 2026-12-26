@@ -218,9 +218,9 @@ jupyterlite==0.8.7 \
     --hash=sha256:9491be103e0187459292f5c19b8ebb6592c945cb8b371e46b6ec29ca60725b0e \
     --hash=sha256:bd170b7978f28915421d7f30581907dac5378863dad6203b085834a79b83575e
     # via -r requirements.in
-jupyterlite-core==0.8.7 \
-    --hash=sha256:22ff5f082d02d4ce8603872833c5a158e2fa6428e56606829c6f03e56acdbc4b \
-    --hash=sha256:2fae74ca1573a60168b06fd4e2179af7363c6109de6a1bfd4100bf8e507a7887
+jupyterlite-core==0.8.8 \
+    --hash=sha256:9dfea354dcada28b34142388ab6d7183bef816dfe2dc431b4b8174586e7f8434 \
+    --hash=sha256:bcb8e91e6572079ae204e2bda21de0f355dbcfaafe6f554cbfb51a3b8e8d1c24
     # via
     #   -r requirements.in
     #   jupyterlite
