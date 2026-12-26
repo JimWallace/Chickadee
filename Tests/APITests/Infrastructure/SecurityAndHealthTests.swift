@@ -422,8 +422,8 @@ import VaporTesting
         }
     }
 
-    /// Mutation batch 107: the middleware once dropped the `/worker/` prefix
-    /// test, and the runner then got an HTML page that it cannot read.
+    /// Mutation batch 107: without the `/worker/` prefix test, the runner
+    /// gets an HTML page that it cannot read.
     @Test func errorPageMiddlewareReturnsJSONForWorkerRoutes() async throws {
         try await withApp(try await makeErrorPageApp()) { app in
             try await app.asyncTest(.GET, "/worker/boom") { res in
