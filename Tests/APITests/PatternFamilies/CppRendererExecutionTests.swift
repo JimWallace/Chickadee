@@ -187,6 +187,17 @@ import Testing
         #expect(bad.stdout.contains("wrong return type"))
     }
 
+    /// The authored type name is free text. It lands in three C++ string
+    /// literals (the check, the expected line and the pass message), so a
+    /// quote in it is escaped in each. This reads the source and needs no g++.
+    @Test func returnTypeCheckEscapesTheTypeNameInEachLiteral() {
+        let script = Self.render(Self.family(.returnTypeCheck, expected: .string(#"my"type"#)))
+        #expect(script.contains(#"ck::type_matches<decltype(result)>("my\"type")"#))
+        #expect(script.contains(#"my\"type\n""#))
+        #expect(script.contains(#"ck::passed("Returned a my\"type");"#))
+        #expect(!script.contains(#""my"type""#))
+    }
+
     @Test(.requiresGpp) func exceptionExpectedMatchesTheSubstring() async throws {
         let script = Self.render(Self.family(.exceptionExpected, expected: .string("negative")))
         let throwing = try await Self.execute(
