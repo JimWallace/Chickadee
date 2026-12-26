@@ -466,4 +466,65 @@ import VaporTesting
         #expect(mcpDecodedHeaderValue("plain-value") == "plain-value")
         #expect(mcpDecodedHeaderValue("=?base64?not valid base64!?=") == nil)
     }
+
+    /// Mutation batch 107: a value is a sentinel only when it has the prefix,
+    /// the suffix and a payload between them. Any other value passes through
+    /// as it is.
+    @Test(arguments: ["=?base64??=", "=?base64?SGk=", "SGk=?=", "?base64?SGk=?="])
+    func aValueWithoutTheWholeSentinelPassesThrough(raw: String) {
+        #expect(mcpDecodedHeaderValue(raw) == raw)
+    }
+
+    /// One JSON-RPC request decoded from its body text.
+    private func rpcRequest(method: String, params: String) throws -> JSONRPCRequest {
+        let body = #"{"jsonrpc":"2.0","id":1,"method":"\#(method)","params":\#(params)}"#
+        return try JSONDecoder().decode(JSONRPCRequest.self, from: Data(body.utf8))
+    }
+
+    /// Mutation batch 107: `Mcp-Name` mirrors `params.name` for tools/call
+    /// and prompts/get, and `params.uri` for resources/read. A method reads
+    /// only its own field, and another method has no mirrored value.
+    @Test func theMirroredNameComesFromTheFieldOfTheMethod() throws {
+        let both = #"{"name":"the-name","uri":"chickadee://the-uri"}"#
+        #expect(mcpNameSourceValue(try rpcRequest(method: "tools/call", params: both)) == "the-name")
+        #expect(mcpNameSourceValue(try rpcRequest(method: "prompts/get", params: both)) == "the-name")
+        #expect(mcpNameSourceValue(try rpcRequest(method: "resources/read", params: both)) == "chickadee://the-uri")
+        #expect(mcpNameSourceValue(try rpcRequest(method: "tools/call", params: #"{"uri":"x"}"#)) == nil)
+        #expect(mcpNameSourceValue(try rpcRequest(method: "resources/read", params: #"{"name":"x"}"#)) == nil)
+        #expect(mcpNameSourceValue(try rpcRequest(method: "tools/list", params: both)) == nil)
+    }
+
+    /// Mutation batch 107: a modern prompts/get must mirror its name in the
+    /// header, as tools/call does.
+    @Test func promptsGetRequiresAMatchingNameHeader() async throws {
+        try await withApp(try await makeApp()) { app in
+            let body = modernBody(method: "prompts/get", extraParams: #""name":"draft","#)
+            try await app.asyncTest(
+                .POST, "/mcp", headers: modernHeaders(method: "prompts/get", name: "other"),
+                body: ByteBuffer(string: body)
+            ) { res async throws in
+                #expect(res.status == .badRequest)
+                #expect(try errorFields(res.body.string)["code"] == .int(JSONRPCError.headerMismatchCode))
+            }
+        }
+    }
+
+    /// Mutation batch 107: a scope denial is a 403 in both eras. A missing
+    /// client capability is a 400 in the modern era only, and any other error
+    /// keeps the 200 status in both eras.
+    @Test func theResponseStatusOfEachErrorInEachEra() {
+        let denied = JSONRPCResponse.failure(id: .number(1), error: .insufficientScope("content:write"))
+        #expect(mcpResponseStatus(for: denied, era: .legacy) == .forbidden)
+        #expect(mcpResponseStatus(for: denied, era: .modern) == .forbidden)
+        let capability = JSONRPCResponse.failure(
+            id: .number(1),
+            error: JSONRPCError(code: JSONRPCError.missingRequiredClientCapabilityCode, message: "missing"))
+        #expect(mcpResponseStatus(for: capability, era: .modern) == .badRequest)
+        #expect(mcpResponseStatus(for: capability, era: .legacy) == .ok)
+        let internalError = JSONRPCResponse.failure(id: .number(1), error: .internalError())
+        #expect(mcpResponseStatus(for: internalError, era: .modern) == .ok)
+        #expect(mcpResponseStatus(for: internalError, era: .legacy) == .ok)
+        let success = JSONRPCResponse.success(id: .number(1), result: .object([:]))
+        #expect(mcpResponseStatus(for: success, era: .modern) == .ok)
+    }
 }
