@@ -8,6 +8,9 @@
 // row in one upsert per chunk. A row that is already waiting keeps its start
 // time, so a stream of submissions cannot hold the push back forever; a row
 // that finished, or failed, waits again from now with its error cleared.
+// The same suite pins who each queue entry point picks: nobody in a course
+// off AGS, no validation run, only this setup's students for "push all",
+// and only the launching student's rows in the launch course for the retry.
 //
 // `LTIGradeSyncSweepRoutingTests`: the rows the AGS grade sweep finishes
 // without a score (docs/lti-1-3.md "Grades through AGS"). A row whose
@@ -476,6 +479,123 @@ struct LTIGradeSyncQueueUpsertTests {
             // Still waiting, so it keeps its start.
             #expect(queued[second]?.pending == true)
             #expect(queued[second]?.pendingSince == start)
+        }
+    }
+
+    /// A course with one assignment. `usesAGS` turns on the AGS push.
+    private func course(
+        on app: Application, code: String, setupID: String, usesAGS: Bool
+    ) async throws -> UUID {
+        let course = try await makeTestCourse(on: app, code: code)
+        course.ltiGradesEnabled = usesAGS
+        course.ltiPlatformID = UUID()
+        try await course.save(on: app.db)
+        let courseID = try course.requireID()
+        try await makeTestSetup(on: app, id: setupID, courseID: courseID)
+        try await makeTestAssignment(on: app, testSetupID: setupID, courseID: courseID)
+        return courseID
+    }
+
+    /// The two bulk entry points queue nothing for a course that does not
+    /// send its grades through AGS (`aValenceCourseQueuesNothing` covers the
+    /// per-submission one). A queue call that skips the course check writes a
+    /// row that the AGS sweep then tries to send, beside the Valence sync.
+    @Test func neitherBulkEntryPointQueuesARowForACourseOffAGS() async throws {
+        try await withTestApp(prefix: "chickadee-lti-upsert") { app in
+            let setupID = "setup_lti_off_ags"
+            _ = try await course(on: app, code: "VAL101", setupID: setupID, usesAGS: false)
+            let student = try await makeTestStudent(on: app, username: "lti_off_ags").requireID()
+            try await makeTestSubmission(on: app, id: "sub_lti_off_ags", setupID: setupID, userID: student)
+
+            try await LTIGradeSyncQueue.queue(userIDs: [student], testSetupID: setupID, on: app.db)
+            try await LTIGradeSyncQueue.queueAllStudents(testSetupID: setupID, on: app.db)
+
+            #expect(try await rows(setupID, on: app).isEmpty)
+        }
+    }
+
+    /// A validation run has a user but no grade to send. Without the kind
+    /// check, the staff member who ran it gets a row on the AGS queue.
+    @Test func aValidationSubmissionIsNotQueued() async throws {
+        try await withTestApp(prefix: "chickadee-lti-upsert") { app in
+            let setupID = "setup_lti_validation"
+            _ = try await course(on: app, code: "AGS102", setupID: setupID, usesAGS: true)
+            let staff = try await makeTestUser(on: app, username: "lti_validator").requireID()
+            try await makeTestSubmission(
+                on: app, id: "sub_lti_validation", setupID: setupID, userID: staff,
+                kind: APISubmission.Kind.validation)
+            let (_, owner) = try await gradePushTarget(testSetupID: setupID, on: app.db)
+            #expect(owner?.usesLTIGrades == true, "the course check must pass, so the kind check decides")
+
+            try await LTIGradeSyncQueue.queue(
+                submissionID: "sub_lti_validation", course: owner, testSetupID: setupID, on: app.db)
+
+            #expect(try await rows(setupID, on: app).isEmpty)
+        }
+    }
+
+    /// "Push all" queues each student with a student submission or an
+    /// override for this setup, and nobody else: not a validation run, not a
+    /// submission or an override for another setup. A student with only an
+    /// override still has a grade to send.
+    @Test func pushAllQueuesTheSetupsSubmittersAndOverridesOnly() async throws {
+        try await withTestApp(prefix: "chickadee-lti-upsert") { app in
+            let setupID = "setup_lti_push_all"
+            let otherSetupID = "setup_lti_push_other"
+            let courseID = try await course(on: app, code: "AGS103", setupID: setupID, usesAGS: true)
+            try await makeTestSetup(on: app, id: otherSetupID, courseID: courseID)
+            try await makeTestAssignment(on: app, testSetupID: otherSetupID, courseID: courseID, title: "Lab 2")
+
+            let submitter = try await makeTestStudent(on: app, username: "lti_push_submitter").requireID()
+            try await makeTestSubmission(on: app, id: "sub_lti_push_a", setupID: setupID, userID: submitter)
+            let overridden = try await makeTestStudent(on: app, username: "lti_push_override").requireID()
+            try await APIGradeOverride(testSetupID: setupID, userID: overridden, overridePercent: 80).save(on: app.db)
+
+            let validator = try await makeTestUser(on: app, username: "lti_push_validator").requireID()
+            try await makeTestSubmission(
+                on: app, id: "sub_lti_push_v", setupID: setupID, userID: validator,
+                kind: APISubmission.Kind.validation)
+            let elsewhere = try await makeTestStudent(on: app, username: "lti_push_elsewhere").requireID()
+            try await makeTestSubmission(on: app, id: "sub_lti_push_o", setupID: otherSetupID, userID: elsewhere)
+            try await APIGradeOverride(testSetupID: otherSetupID, userID: elsewhere, overridePercent: 50)
+                .save(on: app.db)
+
+            try await LTIGradeSyncQueue.queueAllStudents(testSetupID: setupID, on: app.db)
+
+            #expect(Set(try await rows(setupID, on: app).keys) == [submitter, overridden])
+        }
+    }
+
+    /// A launch queues again only the launching student's rows that failed
+    /// because they had not launched, and only in the launch course. Each
+    /// such row waits from the launch, with its old error cleared.
+    @Test func theLaunchRetryTouchesOnlyTheStudentsRowsInTheCourse() async throws {
+        try await withTestApp(prefix: "chickadee-lti-upsert") { app in
+            let setupID = "setup_lti_retry"
+            let otherSetupID = "setup_lti_retry_other"
+            let courseID = try await course(on: app, code: "AGS104", setupID: setupID, usesAGS: true)
+            _ = try await course(on: app, code: "AGS105", setupID: otherSetupID, usesAGS: true)
+            let student = try await makeTestStudent(on: app, username: "lti_retry_student").requireID()
+            let classmate = try await makeTestStudent(on: app, username: "lti_retry_classmate").requireID()
+
+            let failedAt = Date(timeIntervalSince1970: 1_000_000)
+            for (userID, rowSetupID) in [(student, setupID), (classmate, setupID), (student, otherSetupID)] {
+                let row = APILTIGradeSync(userID: userID, testSetupID: rowSetupID, pendingSince: failedAt)
+                row.pending = false
+                row.failure = .notLaunched
+                row.error = LTIGradeSyncSweep.notLaunchedMessage
+                try await row.save(on: app.db)
+            }
+
+            let launchedAt = failedAt.addingTimeInterval(3_600)
+            try await LTIGradeSyncQueue.retryFailed(userID: student, courseID: courseID, on: app.db, now: launchedAt)
+
+            let retried = try #require(try await rows(setupID, on: app)[student])
+            #expect(retried.pending)
+            #expect(retried.pendingSince == launchedAt)
+            #expect(retried.error == nil)
+            #expect(try await rows(setupID, on: app)[classmate]?.pending == false)
+            #expect(try await rows(otherSetupID, on: app)[student]?.pending == false)
         }
     }
 }

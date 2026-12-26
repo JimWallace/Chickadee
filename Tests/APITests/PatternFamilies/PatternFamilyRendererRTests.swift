@@ -90,6 +90,46 @@ import Testing
         #expect(guardScript.source.contains("is not a function"))
     }
 
+    /// The guard looks the name up in the submission only. Without
+    /// `inherits = FALSE`, `get` also searches the parent environments, so a
+    /// family that targets a base name such as `sum` passes the guard when the
+    /// student defined nothing. Both failure branches use `failed()`, the
+    /// header carries the spec hash, and the pass message names the function.
+    @Test func theExistenceGuardLooksOnlyInTheSubmission() {
+        let fam = family(
+            kind: .boundaryEquality, cases: [onlyCase([.int(1)], expected: .int(1))])
+        let source = renderRExistenceGuard(family: fam, specHash: "abc123")
+
+        #expect(source.contains("get(function_name, envir = student, inherits = FALSE)"))
+        #expect(source.contains("if (is.null(target)) {\n    failed(paste0("))
+        #expect(source.contains("if (!is.function(target)) {\n    failed(paste0("))
+        #expect(!source.contains("errored("))
+        #expect(source.contains("[fam] spec_hash=abc123 — edit the family"))
+        #expect(source.contains("passed(paste0(\"`\", function_name, \"` is defined\"))"))
+    }
+
+    /// The case label is the first comment line, which the runtime reads as
+    /// the test name. A label with a line break must stay on that one line, or
+    /// its second half is R code.
+    @Test func aMultiLineCaseLabelStaysOneCommentLine() throws {
+        let c = PatternCase(key: "01", label: "first\nsecond\rthird", args: [.int(1)], expected: .int(1))
+        let source = try #require(renderPatternFamily(family(kind: .boundaryEquality, cases: [c]), language: .r).first)
+            .source
+
+        #expect(source.hasPrefix("# Test: first second third\n"))
+    }
+
+    /// The header, the variable block and the preamble are separated by one
+    /// blank line. The goldens have no variables, so they do not see this.
+    @Test func theVariableBlockSitsOneBlankLineBelowTheHeader() {
+        let c = onlyCase([.int(1)], expected: .int(1))
+        let source = renderRPatternCase(
+            family: family(kind: .boundaryEquality, cases: [c]), case: c,
+            sectionVariables: [FamilyVariable(name: "threshold", value: .double(18.5))], specHash: "h")
+
+        #expect(source.contains("source(\"test_runtime.R\")\n\nthreshold <- 18.5"))
+    }
+
     @Test func rPerStudentRefsReadFromChickadeeInputs() throws {
         let c = PatternCase(
             key: "01", label: "Case 1", args: [.null], expected: .null,
