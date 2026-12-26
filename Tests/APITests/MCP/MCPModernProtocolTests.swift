@@ -131,10 +131,12 @@ import VaporTesting
     // MARK: - Modern result envelope
 
     @Test func modernResultsCarryResultTypeAndServerInfo() async throws {
+        // `server/discover`, not `ping`: 2026-07-28 removed `ping`
+        // (MCPModernRevisionRulesTests).
         try await withApp(try await makeApp()) { app in
             try await app.asyncTest(
-                .POST, "/mcp", headers: modernHeaders(method: "ping"),
-                body: ByteBuffer(string: modernBody(method: "ping"))
+                .POST, "/mcp", headers: modernHeaders(method: "server/discover"),
+                body: ByteBuffer(string: modernBody(method: "server/discover"))
             ) { res async throws in
                 #expect(res.status == .ok)
                 let result = try resultFields(res.body.string)
