@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 106).** New tests check the leaderboard repair and the return-type-check renderer. The repair reads every result of a submission, reads only passed builds of student submissions of its own assignment, leaves a per-group board alone, and breaks a tie on the submission time and then on the submission ID. The Python renderer declares the family variables before the arguments and marks a call with no arguments, the C++ and Java renderers escape a quote in the type name, and the Python renderer escapes it in the `expected_type_name` line. No behaviour changes.

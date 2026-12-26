@@ -215,6 +215,137 @@ import VaporTesting
         }
     }
 
+    /// A retest adds a result row to the submission it re-runs, and each
+    /// result counted when it landed. So the repair reads every result of a
+    /// submission, not only the newest (`a`) or only the oldest (`b`): a
+    /// repair that reads one result per submission puts 3 on the board for
+    /// one of the two students.
+    @Test func repairCountsEveryResultOfASubmission() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "every", studentCount: 2)
+            let (a, b) = (fx.students[0], fx.students[1])
+            for (id, user, metrics) in [("every_a", a, [9.0, 3.0]), ("every_b", b, [3.0, 9.0])] {
+                _ = try await arInsertSubmission(id: id, testSetupID: fx.setupID, userID: user, on: app)
+                for metric in metrics {
+                    try await wrInsertResult(submissionID: id, outcomes: [metricOutcome(metric)], on: app)
+                    // Distinct `receivedAt` stamps give the results a fixed order.
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+            }
+
+            try await repairLeaderboardEntries(testSetupID: fx.setupID, on: app.db)
+
+            let rows = try await leaderboardEntries(testSetupID: fx.setupID, on: app.db)
+            #expect(Set(rows.map(\.submissionID)) == ["every_a", "every_b"])
+            #expect(rows.map(\.metric) == [9, 9])
+        }
+    }
+
+    /// The repair offers only what ingest offers: a result whose build passed,
+    /// of a student submission, to the board of that submission's assignment.
+    /// A failed build, a tournament match and a result on another assignment
+    /// each carry a better metric here, and none of them may reach the board.
+    @Test func repairReadsOnlyPassedStudentSubmissionsOfItsOwnBoard() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "scope", studentCount: 1)
+            let other = try await fixture(app, prefix: "scope_other", studentCount: 0)
+            let student = try #require(fx.students.first)
+            _ = try await arInsertSubmission(id: "scope_ok", testSetupID: fx.setupID, userID: student, on: app)
+            try await wrInsertResult(submissionID: "scope_ok", outcomes: [metricOutcome(5)], on: app)
+
+            _ = try await arInsertSubmission(id: "scope_failed", testSetupID: fx.setupID, userID: student, on: app)
+            try await wrInsertResult(
+                submissionID: "scope_failed", outcomes: [metricOutcome(50)], buildStatus: .failed, on: app)
+            _ = try await makeTestSubmission(
+                on: app, id: "scope_match", setupID: fx.setupID, userID: student,
+                kind: APISubmission.Kind.tournamentMatch)
+            try await wrInsertResult(submissionID: "scope_match", outcomes: [metricOutcome(60)], on: app)
+            _ = try await arInsertSubmission(
+                id: "scope_elsewhere", testSetupID: other.setupID, userID: student, on: app)
+            try await wrInsertResult(submissionID: "scope_elsewhere", outcomes: [metricOutcome(70)], on: app)
+
+            try await repairLeaderboardEntries(testSetupID: fx.setupID, on: app.db)
+
+            let rows = try await leaderboardEntries(testSetupID: fx.setupID, on: app.db)
+            #expect(rows.map(\.submissionID) == ["scope_ok"])
+            #expect(rows.map(\.metric) == [5])
+        }
+    }
+
+    /// On a tie the earlier submission wins even when its ID sorts after the
+    /// later one. In `repairKeepsTheEarlierSubmissionOnATie` the earlier
+    /// submission also has the lower ID, so a repair that decided the tie on
+    /// the ID alone passed it.
+    @Test func repairPrefersTheEarlierSubmissionOverTheLowerID() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "order", studentCount: 1)
+            let student = try #require(fx.students.first)
+            let start = Date(timeIntervalSince1970: 1_800_000_000)
+            for (offset, id) in ["order_b", "order_a"].enumerated() {
+                let submission = try await arInsertSubmission(
+                    id: id, testSetupID: fx.setupID, userID: student, on: app)
+                submission.submittedAt = start.addingTimeInterval(Double(offset) * 60)
+                try await submission.save(on: app.db)
+                try await wrInsertResult(submissionID: id, outcomes: [metricOutcome(5)], on: app)
+            }
+
+            try await repairLeaderboardEntries(testSetupID: fx.setupID, on: app.db)
+
+            let rows = try await leaderboardEntries(testSetupID: fx.setupID, on: app.db)
+            #expect(rows.map(\.submissionID) == ["order_b"])
+        }
+    }
+
+    /// Two results with the same metric and the same submission time: the
+    /// lower submission ID wins, so the choice does not depend on the order in
+    /// which the database returns the submissions.
+    @Test func repairBreaksAFullTieOnTheSubmissionID() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "full", studentCount: 1)
+            let student = try #require(fx.students.first)
+            let sameTime = Date(timeIntervalSince1970: 1_800_000_000)
+            for id in ["full_b", "full_a"] {
+                let submission = try await arInsertSubmission(
+                    id: id, testSetupID: fx.setupID, userID: student, on: app)
+                submission.submittedAt = sameTime
+                try await submission.save(on: app.db)
+                try await wrInsertResult(submissionID: id, outcomes: [metricOutcome(5)], on: app)
+            }
+            let stored = try await APISubmission.query(on: app.db)
+                .filter(\.$testSetupID == fx.setupID).all().map(\.submittedAt)
+            try #require(stored == [sameTime, sameTime], "the test needs two equal submission times")
+
+            try await repairLeaderboardEntries(testSetupID: fx.setupID, on: app.db)
+
+            let rows = try await leaderboardEntries(testSetupID: fx.setupID, on: app.db)
+            #expect(rows.map(\.submissionID) == ["full_a"])
+        }
+    }
+
+    /// A per-group board is not repaired: a repair would bring back a row that
+    /// staff removed on purpose (the file comment of `LeaderboardRepair.swift`).
+    /// The student here joined the lab's session before they submitted, so a
+    /// repair that did not stop would write their group row.
+    @Test func repairLeavesAPerGroupBoardAlone() async throws {
+        try await withTestApp { app in
+            let fx = try await PerGroupActivityFixture.make(
+                on: app, code: "LBR1", setupID: "lbr_group_setup",
+                activity: ClassActivity(kind: .bestMetric, runsPerGroup: true),
+                students: [("lbr_ada", .a)])
+            let ada = try #require(fx.students.first)
+            try await fx.join(ada, to: fx.labA, on: app.db)
+            _ = try await makeTestSubmission(on: app, id: "lbr_s1", setupID: "lbr_group_setup", userID: ada)
+            try await wrInsertResult(submissionID: "lbr_s1", outcomes: [metricOutcome(5)], on: app)
+
+            try await repairLeaderboardEntries(testSetupID: "lbr_group_setup", on: app.db)
+
+            let groupRows = try await APIGroupLeaderboardEntry.query(on: app.db)
+                .filter(\.$testSetupID == "lbr_group_setup").count()
+            #expect(groupRows == 0)
+            #expect(try await leaderboardEntries(testSetupID: "lbr_group_setup", on: app.db).isEmpty)
+        }
+    }
+
     /// A leaderboard write that fails at ingest (`ResultIngestEffects.apply`)
     /// schedules a repair of the assignment's board, and a write that lands
     /// schedules none. The failing database forwards every Fluent query but

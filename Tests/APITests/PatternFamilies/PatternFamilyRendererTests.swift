@@ -839,4 +839,51 @@ import Vapor
             perStudentExpressionNames: ["patients", "matches"])
     }
 
+    // MARK: - returnTypeCheck
+
+    private func returnTypeFamily(
+        paramNames: [String], args: [JSONValue], expected: JSONValue = .string("int"),
+        variables: [FamilyVariable] = []
+    ) -> PatternFamily {
+        PatternFamily(
+            id: "rt", name: "RT", kind: .returnTypeCheck, functionName: "f", paramNames: paramNames,
+            cases: [PatternCase(key: "01", label: "t", args: args, expected: expected)],
+            variables: variables)
+    }
+
+    /// The authored type name is free text, and the `expected_type_name`
+    /// declaration puts it in a Python string literal. Without the escape, a
+    /// quote in the name ends that literal early. This test reads only that
+    /// line: the type check of a name that is not built in interpolates the
+    /// name without an escape (`pythonTypeCheckExpression`), so the whole
+    /// script is not valid Python for this name.
+    @Test func returnTypeCheckEscapesTheTypeNameInItsLiteral() throws {
+        let family = returnTypeFamily(paramNames: ["x"], args: [.int(1)], expected: .string(#"Say "hi""#))
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        #expect(src.contains(#"expected_type_name = "Say \"hi\"""#))
+        #expect(!src.contains(#"expected_type_name = "Say "hi"""#))
+    }
+
+    /// The family variables come first, as Python assignments, with one blank
+    /// line between them and the argument declarations. The golden of this
+    /// kind has no variables, so only this test reads that block.
+    @Test func returnTypeCheckDeclaresTheFamilyVariablesBeforeTheArguments() async throws {
+        let family = returnTypeFamily(
+            paramNames: ["x"], args: [.int(1)], variables: [FamilyVariable(name: "limit", value: .int(3))])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        try await pfAssertValidPythonSyntax(src, label: "rt_01")
+        #expect(src.contains("limit = 3\n\nx = 1\nexpected_type_name = \"int\""))
+    }
+
+    /// A function with no parameters has no argument declarations. The script
+    /// says so in a comment where they would be, and calls the function with
+    /// no arguments.
+    @Test func returnTypeCheckWithNoArgumentsSaysSoInAComment() async throws {
+        let family = returnTypeFamily(paramNames: [], args: [])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        try await pfAssertValidPythonSyntax(src, label: "rt_01")
+        #expect(src.contains("\n# (no input arguments)\nexpected_type_name = \"int\""))
+        #expect(src.contains("result = student_module.f()"))
+    }
+
 }

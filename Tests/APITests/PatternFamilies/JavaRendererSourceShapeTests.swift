@@ -154,4 +154,20 @@ import Testing
         #expect(javaTargetCall("f") == "CK_UNQUALIFIED_JAVA_TARGET_f")
         #expect(javaTargetCall("a.b.c") == "CK_UNQUALIFIED_JAVA_TARGET_a.b.c")
     }
+
+    /// The authored type name of a return-type check is free text. It lands
+    /// in three Java string literals (the check, the expected line and the
+    /// pass message), so a quote in it is escaped in each.
+    @Test func aReturnTypeCheckEscapesTheTypeNameInEachLiteral() {
+        let family = PatternFamily(
+            id: "fam", name: "Family", kind: .returnTypeCheck, functionName: "Solution.f", paramNames: ["x"],
+            defaults: PatternDefaults(tier: .pub, points: 1),
+            cases: [PatternCase(key: "01", label: "", args: [.int(1)], expected: .string(#"my"type"#))])
+        let script = Self.render(family)
+
+        #expect(script.contains(#"ck.typeMatches(result, "my\"type")"#))
+        #expect(script.contains(#"my\"type\n""#))
+        #expect(script.contains(#"ck.passed("Returned a my\"type");"#))
+        #expect(!script.contains(#""my"type""#))
+    }
 }
