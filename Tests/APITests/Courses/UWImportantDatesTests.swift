@@ -60,6 +60,16 @@ import VaporTesting
         #expect(extractICSDate(key: "DTSTART", from: block) == nil)
     }
 
+    @Test func extractDateSkipsAKeyLineWithNoColon() {
+        let block = "DTSTART;TZID=America/Toronto\n"
+        #expect(extractICSDate(key: "DTSTART", from: block) == nil)
+    }
+
+    @Test func extractDateReadsTheLineAfterAKeyLineWithNoColon() {
+        let block = "DTSTART;TZID=America/Toronto\nDTSTART:20270402\n"
+        #expect(extractICSDate(key: "DTSTART", from: block) == "2027-04-02")
+    }
+
     // MARK: - extractICSSummary
 
     @Test func extractSummarySimple() {
