@@ -256,6 +256,191 @@ import VaporTesting
         }
     }
 
+    /// A ranked row on one group's board, made directly: the reading tests
+    /// only need the row, not the submission that earned it.
+    private func rankedRow(
+        _ userID: UUID, in group: UUID, setupID: String? = nil, id: String, secondsAgo: TimeInterval
+    ) async throws {
+        let row = APIGroupLeaderboardEntry()
+        row.testSetupID = setupID ?? self.setupID
+        row.groupID = group
+        row.userID = userID
+        row.submissionID = id
+        row.metric = 1
+        row.reachedAt = Date().addingTimeInterval(-secondsAgo)
+        try await row.save(on: app.db)
+    }
+
+    /// The student's board names one lab and not the other.
+    private func expectBoard(
+        of username: String, names shown: String, not hidden: String, _ comment: Comment,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) async throws {
+        let cookie = try await loginUser(username: username, password: "pw", role: "student", on: app)
+        let page = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: cookie, on: app)
+        #expect(page.contains(shown) && !page.contains(hidden), comment, sourceLocation: sourceLocation)
+    }
+
+    /// Of two sessions a student joined, the board is the one they joined
+    /// last, not the first (`sort(joinedAt, .descending)`, mutation batch 99).
+    @Test func aStudentWhoJoinedTwoSessionsSeesTheLastOne() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            let opened = Date().addingTimeInterval(-600)
+            let labA = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labA, by: nil, now: opened, on: app.db)
+            let first = Date().addingTimeInterval(-300)
+            try await ActivitySessionStore.join(
+                code: ActivitySessionCode.code(secret: labA.codeSecret, at: first), userID: f.ada, now: first,
+                on: app.db)
+            try await move(f.ada, to: f.labB)
+            let labB = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labB, by: nil, now: opened, on: app.db)
+            let second = Date().addingTimeInterval(-60)
+            try await ActivitySessionStore.join(
+                code: ActivitySessionCode.code(secret: labB.codeSecret, at: second), userID: f.ada, now: second,
+                on: app.db)
+            try await expectBoard(of: "lbg_ada", names: "Lab 102", not: "Lab 101", "the last session joined wins")
+        }
+    }
+
+    /// The session a student joined beats the group they are a member of:
+    /// a student moved after the join still reads the board of the lab they
+    /// played in (the attendance read, mutation batch 99).
+    @Test func theJoinedSessionBeatsMembership() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            try await f.join(f.ada, to: f.labA, on: app.db)
+            try await move(f.ada, to: f.labB)
+            try await expectBoard(of: "lbg_ada", names: "Lab 101", not: "Lab 102", "attendance beats membership")
+        }
+    }
+
+    /// Staff who take a student out of a session take that session's board
+    /// from them: the removed attendance no longer decides the group
+    /// (`filter(removedAt == nil)`, mutation batch 99).
+    @Test func aStudentRemovedFromASessionNoLongerSeesItsBoard() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            let session = try await f.join(f.ada, to: f.labA, on: app.db)
+            #expect(try await ActivitySessionStore.remove(userID: f.ada, from: session, on: app.db))
+            try await move(f.ada, to: f.labB)
+            try await expectBoard(of: "lbg_ada", names: "Lab 102", not: "Lab 101", "membership, not the removed join")
+        }
+    }
+
+    /// With no attendance, the group a student ranked in last decides, and
+    /// only the student's own rows of this activity count: not another
+    /// student's row, and not a row of another activity (the two filters
+    /// and the sort of the ranked read, mutation batch 99).
+    @Test func onlyTheStudentsLatestRowOfThisActivityPicksTheRankedGroup() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            // No session exists, so the attendance read does not run.
+            try await rankedRow(f.ada, in: f.labA, id: "lbg_r1", secondsAgo: 10)
+            try await rankedRow(f.alan, in: f.labA, setupID: "lbg_other_setup", id: "lbg_r2", secondsAgo: 5)
+            try await expectBoard(
+                of: "lbg_alan", names: "Lab 102", not: "Lab 101", "rows of others and of other activities do not count")
+
+            try await rankedRow(f.alan, in: f.labB, id: "lbg_r3", secondsAgo: 120)
+            try await rankedRow(f.alan, in: f.labA, id: "lbg_r4", secondsAgo: 60)
+            try await expectBoard(of: "lbg_alan", names: "Lab 101", not: "Lab 102", "the latest ranked row wins")
+        }
+    }
+
+    /// Staff who name no group and are in none read the set's first group,
+    /// not the "no lab groups yet" note (`shown ?? groups.first`, mutation
+    /// batch 99).
+    @Test func staffInNoGroupWhoNameNoneReadTheFirstGroup() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            try await f.join(f.ada, to: f.labA, on: app.db)
+            try await submit(f.ada, id: "lbg_s14", metric: 5)
+            let staff = try await makeTestUser(on: app, username: "lbg_ta3", role: "student")
+            try await APICourseEnrollment(userID: staff.requireID(), courseID: f.courseID, role: .ta).save(on: app.db)
+            let cookie = try await loginUser(username: "lbg_ta3", password: "pw", role: "student", on: app)
+            let page = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: cookie, on: app)
+            #expect(page.contains("lbg_ada"), "Lab 101's board")
+            #expect(!page.contains("no lab groups yet"))
+        }
+    }
+
+    /// The staff page carries the group it shows into its Present link, so
+    /// the projector opens the same group's board (`groupQuery`, mutation
+    /// batch 99).
+    @Test func theStaffPagePresentsTheGroupItShows() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            let staff = try await makeTestUser(on: app, username: "lbg_ta4", role: "student")
+            try await APICourseEnrollment(userID: staff.requireID(), courseID: f.courseID, role: .ta).save(on: app.db)
+            let cookie = try await loginUser(username: "lbg_ta4", password: "pw", role: "student", on: app)
+            let page = try await getHTML(
+                "/testsetups/\(setupID)/leaderboard?group=\(f.labB.uuidString)", cookie: cookie, on: app)
+            #expect(page.contains("group=\(f.labB.uuidString)"))
+        }
+    }
+
+    /// A student's full page names when their lab meets; the time is read
+    /// for the full page, not for the body poll (mutation batch 99).
+    @Test func aStudentsPageShowsWhenTheirLabMeets() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            let meeting = UWClassMeeting(days: [.friday], startMinute: 630, endMinute: 740)
+            try await APICourseGroupMeeting(groupID: f.labA, sortOrder: 0, meeting: meeting).save(on: app.db)
+            let summary = try #require(LabMeetingText.summary([meeting]))
+            try await expectBoard(of: "lbg_ada", names: summary, not: "Lab 102", "the lab chip says when it meets")
+        }
+    }
+
+    /// Staff read no lab time, even on a set of one group, where their page
+    /// shows the group's chip and not the picker (`!isStaff`, mutation batch
+    /// 99).
+    @Test func staffReadNoLabTimeOnASetOfOneGroup() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            let labB = try #require(try await APICourseGroup.find(f.labB, on: app.db))
+            try await CourseGroupStore.removeGroup(labB, of: f.set, on: app.db)
+            let meeting = UWClassMeeting(days: [.friday], startMinute: 630, endMinute: 740)
+            try await APICourseGroupMeeting(groupID: f.labA, sortOrder: 0, meeting: meeting).save(on: app.db)
+            let summary = try #require(LabMeetingText.summary([meeting]))
+            let staff = try await makeTestUser(on: app, username: "lbg_ta5", role: "student")
+            try await APICourseEnrollment(userID: staff.requireID(), courseID: f.courseID, role: .ta).save(on: app.db)
+            let cookie = try await loginUser(username: "lbg_ta5", password: "pw", role: "student", on: app)
+            let page = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: cookie, on: app)
+            #expect(page.contains("Lab 101"), "the one group's chip")
+            #expect(!page.contains(summary), "staff read no lab time")
+        }
+    }
+
+    /// An activity that does not run per group shows no lab group, even in a
+    /// course that has a group set (`activity.isPerGroup`, mutation batch 99).
+    @Test func anActivityThatDoesNotRunPerGroupShowsNoLabGroup() async throws {
+        try await withApp(app) { app in
+            _ = try await Fixture.make(
+                on: app, code: "LBG1", setupID: setupID,
+                activity: ClassActivity(kind: .bestMetric, leaderboardVisibility: .visible),
+                students: [("lbg_ada", .a)])
+            let cookie = try await loginUser(username: "lbg_ada", password: "pw", role: "student", on: app)
+            let page = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: cookie, on: app)
+            #expect(!page.contains("Lab 101"), "no lab chip on a course-wide board")
+        }
+    }
+
+    /// The board refreshes while the shown group's session is open, and stops
+    /// once it closes (`isLive`, mutation batch 99).
+    @Test func theBoardRefreshesOnlyWhileTheGroupsSessionIsOpen() async throws {
+        try await withApp(app) { app in
+            let f = try await fixture(on: app)
+            let session = try await f.join(f.ada, to: f.labA, on: app.db)
+            let cookie = try await loginUser(username: "lbg_ada", password: "pw", role: "student", on: app)
+            let open = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: cookie, on: app)
+            #expect(open.contains("data-poll-interval"), "an open session refreshes")
+            try await ActivitySessionStore.close(session, now: Date().addingTimeInterval(-1), on: app.db)
+            let closed = try await getHTML("/testsetups/\(setupID)/leaderboard", cookie: cookie, on: app)
+            #expect(!closed.contains("data-poll-interval"), "a closed session does not")
+        }
+    }
+
     // MARK: - Authoring
 
     @Test(arguments: [ActivityKind.testsVersusImplementations])

@@ -3,8 +3,9 @@
 // The per-language parts of the Lua pattern-family renderer that the golden
 // and matrix suites do not reach: the type-name table behind
 // `return_type_check`, a positional `nil` for an omitted middle argument, a
-// case argument bound from a family variable, a case with no arguments, and
-// the per-student personalization preamble.
+// case argument bound from a family variable, a case with no arguments,
+// the per-student personalization preamble, the `input:` line of a failure,
+// the expected binding, and the order of section and family variables.
 
 import Core
 import Foundation
@@ -42,6 +43,21 @@ import Testing
         ("object", "true"),
     ])
     func aKnownTypeNameMapsToItsLuaPredicate(typeName: String, expected: String) {
+        #expect(luaTypeCheckExpression(typeName: typeName, valueExpr: "v") == expected)
+    }
+
+    /// The aliases the table above does not reach. Each one is its own `case`
+    /// label, and a label dropped from the `switch` falls to the default
+    /// branch, which compares against `type()` by name: `type(v) == "double"`
+    /// is never true, so a `double` check would fail every answer (mutation
+    /// batch 99). A Lua type's own name ("string", "table") needs no row here:
+    /// the default branch renders the same predicate for it.
+    @Test(arguments: [
+        ("double", "type(v) == \"number\""),
+        ("array", "type(v) == \"table\""),
+        ("nil", "v == nil"),
+    ])
+    func theOtherAliasesMapToTheirLuaPredicate(typeName: String, expected: String) {
         #expect(luaTypeCheckExpression(typeName: typeName, valueExpr: "v") == expected)
     }
 
@@ -95,6 +111,50 @@ import Testing
         #expect(ctx.declBlock.isEmpty)
         #expect(ctx.callArgsSuffix.isEmpty)
         #expect(ctx.inputLine.contains("(no input)"))
+    }
+
+    /// The `input:` line names every argument, separated by ", " in the
+    /// student's message, as the Python and R renderers do (mutation batch 99).
+    @Test func theInputLineSeparatesTheArgumentsWithACommaAndASpace() {
+        let c = PatternCase(key: "c1", label: "two", args: [.int(1), .int(2)], expected: .int(3))
+        let ctx = luaCallContext(for: family(paramNames: ["a", "b"]), case: c)
+        #expect(
+            ctx.inputLine
+                == "\"\(GeneratedMessage.input)\", \"a=\", chickadee.format(a), \", \", \"b=\", chickadee.format(b), \"\\n\","
+        )
+    }
+
+    // MARK: - luaExpectedExpression
+
+    /// A case that names a per-student value compares against that binding;
+    /// an empty name is no name, so the literal stays (mutation batch 99).
+    @Test func theExpectedValueIsTheNamedBindingOnlyWhenANameIsGiven() {
+        let named = PatternCase(
+            key: "c1", label: "named", args: [], expected: .int(7), expectedVarRef: "target_value")
+        #expect(luaExpectedExpression(for: named) == "target_value")
+        let empty = PatternCase(key: "c2", label: "empty", args: [], expected: .int(7), expectedVarRef: "")
+        #expect(luaExpectedExpression(for: empty) == "7")
+        let none = PatternCase(key: "c3", label: "none", args: [], expected: .int(7))
+        #expect(luaExpectedExpression(for: none) == "7")
+    }
+
+    // MARK: - Variables
+
+    /// The section's variables come first and the family's after, so a family
+    /// variable of the same name shadows the section's one (`family > section`
+    /// precedence). A renderer that dropped the section's variables, or put
+    /// them last, would bind the wrong value (mutation batch 99).
+    @Test func sectionVariablesComeBeforeTheFamilysSoTheFamilyWins() throws {
+        let c = PatternCase(key: "c1", label: "vars", args: [.int(1)], expected: .int(1))
+        let fam = PatternFamily(
+            id: "fam", name: "Family", kind: .boundaryEquality, functionName: "target", paramNames: ["n"],
+            cases: [c], variables: [FamilyVariable(name: "limit", value: .int(2))])
+        let script = renderLuaPatternCase(
+            family: fam, case: c, sectionVariables: [FamilyVariable(name: "limit", value: .int(1))],
+            specHash: "h")
+        let section = try #require(script.range(of: "local limit = 1\n"))
+        let own = try #require(script.range(of: "local limit = 2\n"))
+        #expect(section.lowerBound < own.lowerBound)
     }
 
     // MARK: - Personalization preamble
