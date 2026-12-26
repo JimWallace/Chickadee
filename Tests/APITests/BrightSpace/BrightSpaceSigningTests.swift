@@ -62,4 +62,40 @@ import Testing
         #expect(config.userKey == "k")
         #expect(config.debounceSecs == 42)
     }
+
+    // MARK: - App credentials from the environment (mutation batch 109)
+
+    /// The three app variables, with the user key and the debounce unset.
+    private static let appEnvironment: [String: String?] = [
+        "BRIGHTSPACE_URL": "https://learn.example.edu/",
+        "BRIGHTSPACE_APP_ID": "app-id",
+        "BRIGHTSPACE_APP_KEY": "app-key",
+        "BRIGHTSPACE_USER_ID": nil,
+        "BRIGHTSPACE_USER_KEY": nil,
+        "BRIGHTSPACE_SYNC_DEBOUNCE_SECS": nil,
+    ]
+
+    /// The app credentials need no user key. The trailing slash of the URL is
+    /// removed, so the Valence paths join it with one slash, and the debounce
+    /// is 90 seconds when unset.
+    @Test func appCredentialsFromEnvironment_trimTheSlashAndDefaultTheDebounce() async throws {
+        let creds = try await withTestEnvironment(Self.appEnvironment) {
+            BrightSpaceAppCredentials.fromEnvironment()
+        }
+        let resolved = try #require(creds)
+        #expect(resolved.baseURL == "https://learn.example.edu")
+        #expect(resolved.appID == "app-id")
+        #expect(resolved.appKey == "app-key")
+        #expect(resolved.debounceSecs == 90)
+    }
+
+    @Test(arguments: ["0", "-5", "soon"])
+    func appCredentialsFromEnvironment_aZeroNegativeOrUnreadableDebounceIsNinety(_ raw: String) async throws {
+        let creds = try await withTestEnvironment(
+            Self.appEnvironment.merging(["BRIGHTSPACE_SYNC_DEBOUNCE_SECS": raw]) { _, new in new }
+        ) {
+            BrightSpaceAppCredentials.fromEnvironment()
+        }
+        #expect(creds?.debounceSecs == 90)
+    }
 }
