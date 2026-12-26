@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 105).** New tests check the Racket pattern-family renderer and the MCP validation watch. A Racket case with no label is named from the function and the key, a line break in a label stays on the `; Test:` line, a name that is not an identifier renders the backstop name, the input line names each argument, the section and family variables are defined after the `require` line, and the existence guard source is pinned. The validation watch emits each phase once with its fraction, takes its phase from the submission row, stops at `no-runner`, and waits to its deadline for an assignment it cannot read. No behaviour changes.
