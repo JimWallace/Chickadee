@@ -496,10 +496,11 @@ struct LTIGradeSyncQueueUpsertTests {
         return courseID
     }
 
-    /// Each entry point queues nothing for a course that does not send its
-    /// grades through AGS. A queue call that skips the course check writes a
+    /// The two bulk entry points queue nothing for a course that does not
+    /// send its grades through AGS (`aValenceCourseQueuesNothing` covers the
+    /// per-submission one). A queue call that skips the course check writes a
     /// row that the AGS sweep then tries to send, beside the Valence sync.
-    @Test func noEntryPointQueuesARowForACourseOffAGS() async throws {
+    @Test func neitherBulkEntryPointQueuesARowForACourseOffAGS() async throws {
         try await withTestApp(prefix: "chickadee-lti-upsert") { app in
             let setupID = "setup_lti_off_ags"
             _ = try await course(on: app, code: "VAL101", setupID: setupID, usesAGS: false)
@@ -524,6 +525,7 @@ struct LTIGradeSyncQueueUpsertTests {
                 on: app, id: "sub_lti_validation", setupID: setupID, userID: staff,
                 kind: APISubmission.Kind.validation)
             let (_, owner) = try await gradePushTarget(testSetupID: setupID, on: app.db)
+            #expect(owner?.usesLTIGrades == true, "the course check must pass, so the kind check decides")
 
             try await LTIGradeSyncQueue.queue(
                 submissionID: "sub_lti_validation", course: owner, testSetupID: setupID, on: app.db)
