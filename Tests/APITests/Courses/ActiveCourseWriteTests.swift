@@ -3,7 +3,9 @@
 // The write preamble of an instructor route on the active course (#2720):
 // `Request.activeCourseForWrite` and `requireActiveCourseForWrite`, and the
 // course that `evaluateCourseWrite` returns. A test-only route calls the
-// helper, so these tests pin the helper itself and not one handler.
+// helper, so these tests pin the helper itself and not one handler. A second
+// test-only route answers which course `resolveActiveCourse` makes active,
+// and the course tabs that `courseAwareUserContext` builds from it.
 
 import Core
 import Fluent
@@ -175,6 +177,134 @@ import VaporTesting
             let none = try await requireCourseWriteAccess(
                 caller: admin, courseID: UUID(), atLeast: .instructor, db: app.db)
             #expect(none == nil)
+        }
+    }
+
+    // MARK: - Which course is active
+
+    /// Registers `GET /test/active-state`. It answers one line:
+    /// `active=<code> row=<code> tabs=<tab>,<tab>`, where each tab is
+    /// `<code>/<role>/<urlKey>/<termLabel>/<termShortLabel>`, with a `*`
+    /// after the active one. With `requireID=1` it answers the code of the
+    /// course that `requireActiveCourseID` returns.
+    private func registerStateProbe(on app: Application) {
+        app.grouped(UserSessionAuthenticator()).get("test", "active-state") { req async throws -> String in
+            let user = try req.auth.require(APIUser.self)
+            if req.query[String.self, at: "requireID"] == "1" {
+                let courseID = try await req.requireActiveCourseID(for: user, action: "probing the id")
+                return try await APICourse.find(courseID, on: req.db)?.code ?? "missing"
+            }
+            let context = try await req.courseAwareUserContext()
+            let row = try await req.activeCourseRow(for: user)
+            let tabs = (context?.enrolledCourses ?? []).map { tab in
+                let fields = [tab.code, tab.role.rawValue, tab.urlKey, tab.termLabel ?? "-", tab.termShortLabel ?? "-"]
+                return fields.joined(separator: "/") + (tab.isActive ? "*" : "")
+            }
+            return "active=\(context?.activeCourse?.code ?? "none") row=\(row?.code ?? "none") "
+                + "tabs=\(tabs.joined(separator: ","))"
+        }
+    }
+
+    private func state(_ app: Application, cookie: String) async throws -> String {
+        var body = ""
+        try await app.asyncTest(
+            .GET, "/test/active-state",
+            beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+            afterResponse: { res in
+                #expect(res.status == .ok)
+                body = res.body.string
+            })
+        return body
+    }
+
+    /// The first course in course-list order becomes active, and the
+    /// session keeps it: a course enrolled later does not take its place,
+    /// even when it sorts first. A new session starts again from the first
+    /// course. Each tab carries the per-course role, the term and the URL key.
+    @Test(.timeLimit(.minutes(3))) func theSessionKeepsTheActiveCourseAndEachTabCarriesItsCourseFacts()
+        async throws
+    {
+        try await withTestApp { app in
+            registerStateProbe(on: app)
+            // Signed in before any course exists, so the sign-in makes no
+            // course active.
+            let cookie = try await arLoginAsStudent(on: app)
+            let student = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "teststudent").first())
+            let plain = try await makeTestCourse(on: app, code: "CS200")
+            try await makeTestEnrollment(on: app, userID: student.requireID(), courseID: plain.requireID(), role: .ta)
+            let plainTab = "CS200/ta/CS200/-/-"
+            let first = try await state(app, cookie: cookie)
+            #expect(first == "active=CS200 row=CS200 tabs=\(plainTab)*")
+
+            // A course with a term sorts before a course with none.
+            let fall = try #require(AcademicTerm(year: 2026, season: .fall))
+            let termed = APICourse(code: "CS100", name: "Course CS100", enrollmentMode: .closed, term: fall)
+            try await termed.save(on: app.db)
+            try await makeTestEnrollment(on: app, userID: student.requireID(), courseID: termed.requireID())
+            let termedTab = "CS100/student/CS100-\(fall.shortLabel)/\(fall.displayName)/\(fall.shortLabel)"
+            let second = try await state(app, cookie: cookie)
+            #expect(second == "active=CS200 row=CS200 tabs=\(termedTab),\(plainTab)*")
+
+            let freshCookie = try await arLoginAsStudent(on: app)
+            let fresh = try await state(app, cookie: freshCookie)
+            #expect(fresh == "active=CS100 row=CS100 tabs=\(termedTab)*,\(plainTab)")
+        }
+    }
+
+    /// The first request after an auto course appears enrols the viewer and
+    /// makes that course active at once. An archived auto course enrols
+    /// nobody. With no active course, `requireActiveCourseID` refuses and
+    /// names the action.
+    @Test(.timeLimit(.minutes(3))) func aNewAutoCourseIsActiveOnTheFirstRequestAndAnArchivedOneEnrolsNobody()
+        async throws
+    {
+        try await withTestApp { app in
+            registerStateProbe(on: app)
+            let cookie = try await arLoginAsStudent(on: app)
+            let student = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "teststudent").first())
+            var refusal: (HTTPStatus, String) = (.ok, "")
+            try await app.asyncTest(
+                .GET, "/test/active-state?requireID=1",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in refusal = (res.status, res.body.string) })
+            #expect(refusal.0 == .badRequest)
+            #expect(refusal.1.contains("probing the id"))
+
+            let archived = try await makeTestCourse(on: app, code: "CS001", archived: true, mode: .auto)
+            let auto = try await makeTestCourse(on: app, code: "CS300", mode: .auto)
+            let afterAuto = try await state(app, cookie: cookie)
+            #expect(afterAuto == "active=CS300 row=CS300 tabs=CS300/student/CS300/-/-*")
+            #expect(try await userIsEnrolled(userID: student.requireID(), inCourse: auto.requireID(), db: app.db))
+            #expect(
+                try await userIsEnrolled(userID: student.requireID(), inCourse: archived.requireID(), db: app.db)
+                    == false)
+
+            var required = ""
+            try await app.asyncTest(
+                .GET, "/test/active-state?requireID=1",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in required = res.body.string })
+            #expect(required == "CS300")
+        }
+    }
+
+    /// The course-aware context draws a bird for a viewer who has none, so
+    /// the nav can show it.
+    @Test(.timeLimit(.minutes(3))) func theCourseAwareContextDrawsAMissingBird() async throws {
+        try await withTestApp { app in
+            registerStateProbe(on: app)
+            _ = try await makeTestCourse(on: app, code: "CS100", mode: .auto)
+            let cookie = try await arLoginAsStudent(on: app)
+            let student = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "teststudent").first())
+            student.avatarSpecJSON = nil
+            try await student.save(on: app.db)
+
+            _ = try await state(app, cookie: cookie)
+            let reloaded = try #require(try await APIUser.find(student.requireID(), on: app.db))
+            #expect(reloaded.avatarSpecJSON != nil)
         }
     }
 }
