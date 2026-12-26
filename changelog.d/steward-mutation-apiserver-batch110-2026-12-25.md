@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 110).** New tests check the University of Waterloo important dates parser and the editor asset fast path. Each relevance keyword alone marks an event relevant, an escaped backslash in a summary becomes one backslash, and a date line that is not a date does not hide a later one. The fast path serves HEAD with the same cache policy as GET, refuses a POST, a directory and a traversal out of the public directory, decodes a percent-encoded name, accepts a public directory without a trailing slash, and keeps isolation off by default. The content-hash rule needs 7 or more lowercase hex characters in a bundle tree. No behaviour changes.

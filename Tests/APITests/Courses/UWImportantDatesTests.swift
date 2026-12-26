@@ -265,6 +265,52 @@ import VaporTesting
         let block = "SUMMARY:Reading week\r\n\r\n extra\r\n"
         #expect(extractICSSummary(from: block) == "Reading week")
     }
+
+    // MARK: - Mutation survivors
+
+    /// An escaped backslash (`\\` in the feed) becomes one backslash.
+    @Test func extractSummaryUnescapesAnEscapedBackslash() {
+        let block = "SUMMARY:Term A\\\\B break\n"
+        #expect(extractICSSummary(from: block) == "Term A\\B break")
+    }
+
+    /// A key line whose value is not a date is skipped, and a later line with
+    /// the same key still gives the date.
+    @Test func aDateLineThatIsNotADateDoesNotHideALaterOne() {
+        let block = "DTSTART:TBD\nDTSTART;VALUE=DATE:20270402\n"
+        #expect(extractICSDate(key: "DTSTART", from: block) == "2027-04-02")
+    }
+
+    /// Each title contains exactly one relevance keyword, so each keyword is
+    /// necessary. Two keywords have no such title: every title that contains
+    /// "civic holiday" also contains "holiday", and every title that contains
+    /// "final examination" also contains "final exam".
+    @Test(arguments: [
+        "Good Friday",
+        "Easter Monday",
+        "Victoria Day",
+        "Canada Day",
+        "Labour Day",
+        "Thanksgiving Day",
+        "Remembrance Day",
+        "Christmas Day",
+        "Boxing Day",
+        "New Year's Day",
+        "University closed",
+        "Family Day holiday",
+        "Campus closure",
+        "Reading week",
+        "Spring vacation",
+        "Spring break",
+        "Winter break",
+        "Study break",
+        "Intersession",
+        "Final exams begin",
+        "Exam period begins",
+    ])
+    func eachKeywordAloneMarksAnEventRelevant(title: String) {
+        #expect(isRelevantUWEvent(title))
+    }
 }
 
 // MARK: - Fetch and cache
