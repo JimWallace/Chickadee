@@ -157,6 +157,13 @@ final class BrightSpaceGradeClearTests {
         try await APIBrightSpaceGradeClear.query(on: app.db).all()
     }
 
+    private func assignment(of scenario: Scenario) async throws -> APIAssignment {
+        try #require(
+            try await APIAssignment.query(on: app.db)
+                .filter(\.$testSetupID == scenario.setupID)
+                .first())
+    }
+
     // MARK: - The sweep keeps the grade
     //
     // Most tests below share one outcome: nothing deleted, no row left. They
@@ -177,11 +184,14 @@ final class BrightSpaceGradeClearTests {
             try await queueRemoval(scenario)
 
             let client = RecordingGradingClient(userIDsByOrgDefinedID: [studentNumber: d2lUserID])
-            _ = try await sweep(client: client)
+            let processed = try await sweep(client: client)
 
             #expect(await client.pushedUserIDs == [d2lUserID])
             #expect(await client.clearedUserIDs.isEmpty, "the push must win; nothing is deleted in LEARN")
             #expect(try await pendingRemovals().isEmpty, "the superseded removal is dropped")
+            // Only the count tells this path from the grade-source check,
+            // which also drops the removal but counts it as done.
+            #expect(processed == 1, "one push; the dropped removal is not counted")
         }
     }
 
@@ -330,6 +340,8 @@ final class BrightSpaceGradeClearTests {
         try await withApp(app) { _ in
             let scenario = try await makeScenario()
             try await queueRemoval(scenario)
+            let assignment = try await assignment(of: scenario)
+            let user = try #require(try await APIUser.find(scenario.userID, on: app.db))
 
             let client = RecordingGradingClient(userIDsByOrgDefinedID: [studentNumber: d2lUserID])
             _ = try await sweep(client: client)
@@ -341,6 +353,136 @@ final class BrightSpaceGradeClearTests {
                     .first())
             #expect(log.status == APIBrightSpaceSyncLog.Status.success.rawValue)
             #expect(log.points == nil, "a removal carries no points")
+            // The log names the student, the assignment and the LEARN grade item.
+            #expect(log.courseID == assignment.courseID)
+            #expect(log.testSetupID == scenario.setupID)
+            #expect(log.assignmentTitle == "Removal Lab")
+            #expect(log.username == user.username)
+            #expect(log.orgUnitID == "ou-clr")
+            #expect(log.gradeObjectID == "go-clr")
+            #expect(log.detail == "Grade cleared in BrightSpace")
+            #expect(try await pendingRemovals().isEmpty)
+        }
+    }
+
+    /// A removal that failed for good has `brightspaceSyncPending == false`.
+    /// The next sweep must leave it alone until a person re-queues it.
+    @Test func aFailedRemovalIsNotRetriedByTheNextSweep() async throws {
+        try await withApp(app) { _ in
+            let scenario = try await makeScenario()
+            let failed = try await queueRemoval(scenario)
+            failed.brightspaceSyncPending = false
+            failed.brightspaceSyncError = "HTTP 403"
+            try await failed.save(on: app.db)
+
+            let client = RecordingGradingClient(userIDsByOrgDefinedID: [studentNumber: d2lUserID])
+            let processed = try await sweep(client: client)
+
+            #expect(processed == 0)
+            #expect(await client.clearedUserIDs.isEmpty)
+            let row = try #require(try await pendingRemovals().first)
+            #expect(row.brightspaceSyncPending == false)
+            #expect(row.brightspaceSyncError == "HTTP 403")
+        }
+    }
+
+    /// A Class activity never pushed a grade, so it has nothing to remove.
+    @Test func aRemovalForAClassActivityDeletesNothingInLearn() async throws {
+        try await withApp(app) { _ in
+            let scenario = try await makeScenario()
+            let assignment = try await assignment(of: scenario)
+            assignment.assignmentType = .classActivity
+            try await assignment.save(on: app.db)
+            try await queueRemoval(scenario)
+
+            let client = RecordingGradingClient(userIDsByOrgDefinedID: [studentNumber: d2lUserID])
+            let processed = try await sweep(client: client)
+
+            #expect(processed == 1)
+            #expect(await client.clearedUserIDs.isEmpty)
+            #expect(try await pendingRemovals().isEmpty)
+        }
+    }
+
+    /// An empty LEARN identifier is the same as no identifier: there is no
+    /// grade item to remove the grade from.
+    @Test(arguments: [("", "ou-clr"), ("go-clr", "")])
+    func aRemovalWithAnEmptyLearnIdentifierDeletesNothingInLearn(
+        gradeObjectID: String, orgUnitID: String
+    ) async throws {
+        try await withApp(app) { _ in
+            let scenario = try await makeScenario(gradeObjectID: gradeObjectID)
+            let assignment = try await assignment(of: scenario)
+            let course = try #require(try await APICourse.find(assignment.courseID, on: app.db))
+            course.brightspaceOrgUnitID = orgUnitID
+            try await course.save(on: app.db)
+            try await queueRemoval(scenario)
+
+            let client = RecordingGradingClient(userIDsByOrgDefinedID: [studentNumber: d2lUserID])
+            let processed = try await sweep(client: client)
+
+            #expect(processed == 1)
+            #expect(await client.clearedUserIDs.isEmpty)
+            #expect(try await pendingRemovals().isEmpty)
+        }
+    }
+
+    /// A grade source stops a removal only when it is a student submission or
+    /// an override of the same student for the same assignment. Each source
+    /// below is a near miss, so the removal still runs.
+    enum UnrelatedGradeSource: String, CaseIterable, Sendable {
+        case submissionOfAnotherStudent
+        case submissionForAnotherAssignment
+        case validationSubmission
+        case overrideOfAnotherStudent
+        case overrideForAnotherAssignment
+    }
+
+    @Test(arguments: UnrelatedGradeSource.allCases)
+    func aGradeSourceOfAnotherStudentAssignmentOrKindDoesNotStopTheRemoval(
+        _ source: UnrelatedGradeSource
+    ) async throws {
+        try await withApp(app) { _ in
+            let scenario = try await makeScenario()
+            let assignment = try await assignment(of: scenario)
+            let otherSetupID = "ts_\(UUID().uuidString.lowercased().prefix(8))"
+            try await makeTestSetup(
+                on: app, id: otherSetupID, courseID: assignment.courseID,
+                manifest: Self.manifest(totalPoints: 10))
+            let otherUser = try await makeTestUser(
+                on: app, username: "oth_\(UUID().uuidString.lowercased().prefix(6))")
+            let otherUserID = try otherUser.requireID()
+            let submissionID = "sub_\(UUID().uuidString.lowercased().prefix(8))"
+
+            switch source {
+            case .submissionOfAnotherStudent:
+                try await makeTestSubmission(
+                    on: app, id: submissionID, setupID: scenario.setupID, userID: otherUserID)
+            case .submissionForAnotherAssignment:
+                try await makeTestSubmission(
+                    on: app, id: submissionID, setupID: otherSetupID, userID: scenario.userID)
+            case .validationSubmission:
+                try await makeTestSubmission(
+                    on: app, id: submissionID, setupID: scenario.setupID, userID: scenario.userID,
+                    kind: APISubmission.Kind.validation)
+            case .overrideOfAnotherStudent:
+                try await APIGradeOverride(
+                    testSetupID: scenario.setupID, userID: otherUserID,
+                    overridePercent: 90, note: nil, grantedByUserID: nil
+                ).save(on: app.db)
+            case .overrideForAnotherAssignment:
+                try await APIGradeOverride(
+                    testSetupID: otherSetupID, userID: scenario.userID,
+                    overridePercent: 90, note: nil, grantedByUserID: nil
+                ).save(on: app.db)
+            }
+            try await queueRemoval(scenario)
+
+            let client = RecordingGradingClient(userIDsByOrgDefinedID: [studentNumber: d2lUserID])
+            _ = try await sweep(client: client)
+
+            #expect(await client.clearedUserIDs == [d2lUserID])
+            #expect(try await pendingRemovals().isEmpty)
         }
     }
 
