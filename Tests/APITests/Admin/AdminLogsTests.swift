@@ -53,6 +53,38 @@ private struct StampedRow: Encodable, Sendable, Equatable {
     @Test func noRowsMeansNoGroups() {
         #expect(DayGrouper.group([StampedRow](), occurredAt: \.at).isEmpty)
     }
+
+    @Test func theDisplayZoneIsToronto() {
+        #expect(DayGrouper.displayTimeZone.identifier == "America/Toronto")
+    }
+
+    @Test func groupsAndLabelsDaysInTheGivenZoneNotTheHostZone() throws {
+        // Kiritimati is 14 hours ahead of UTC, so its days differ from those
+        // of UTC and of Toronto. At 18:00 UTC on Sep 30 it is 08:00 on Oct 1
+        // there. 12:00 UTC is 02:00 on Oct 1 (today), 08:00 UTC is 22:00 on
+        // Sep 30 (yesterday), and 09:00 UTC on Sep 5 is 23:00 on Sep 5.
+        let kiritimati = try #require(TimeZone(identifier: "Pacific/Kiritimati"))
+        let now = try date("2026-09-30T18:00:00Z")
+        let rows = [
+            StampedRow(id: 1, at: try date("2026-09-30T12:00:00Z")),
+            StampedRow(id: 2, at: try date("2026-09-30T08:00:00Z")),
+            StampedRow(id: 3, at: try date("2026-09-05T09:00:00Z")),
+        ]
+        let groups = DayGrouper.group(rows, occurredAt: \.at, now: now, timeZone: kiritimati)
+        #expect(groups.map { $0.rows.map(\.id) } == [[1], [2], [3]])
+        #expect(groups.map(\.label) == ["Today", "Yesterday", "Sep 5"])
+    }
+
+    @Test func theDayKeyIsTheCalendarDayInTheGivenZone() throws {
+        let kiritimati = try #require(TimeZone(identifier: "Pacific/Kiritimati"))
+        // 12:00 UTC on Dec 31 is 02:00 on Jan 1 in Kiritimati.
+        let newYear = try date("2026-12-31T12:00:00Z")
+        #expect(DayGrouper.dayKeyFormatter(timeZone: kiritimati).string(from: newYear) == "2027-01-01")
+        // Dec 30, 2026 is in the first week of 2027, so a week-based year
+        // would give "2027-12-30".
+        let lastWeek = try date("2026-12-30T17:00:00Z")
+        #expect(DayGrouper.dayKeyFormatter(timeZone: zone).string(from: lastWeek) == "2026-12-30")
+    }
 }
 
 @Suite struct AdminAlertsPresentationTests {
