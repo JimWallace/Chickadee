@@ -373,6 +373,28 @@ import VaporTesting
             #expect(await app.leaderboardRepairQueue.isWaiting(landed.setupID) == false)
         }
     }
+
+    // MARK: - Mutation survivors
+
+    /// A row that the database refuses on a foreign key (the student was
+    /// deleted while the result was graded) is dropped without an error.
+    @Test func aWriteForADeletedStudentIsDroppedWithoutAnError() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "gone", studentCount: 0)
+            let table = APILeaderboardEntry.schema
+            try await writeBestSoFar(
+                into: table,
+                row: [
+                    ("id", UUID()), ("test_setup_id", fx.setupID), ("user_id", UUID()),
+                    ("submission_id", "gone_sub"), ("metric", 5.0), ("reached_at", Date()),
+                ],
+                key: ["test_setup_id", "user_id"],
+                replacing: ["submission_id", "metric", "reached_at"],
+                whereBetter: newValueIsBetter("metric", in: table, higherWins: true),
+                on: app.db)
+            #expect(try await leaderboardEntries(testSetupID: fx.setupID, on: app.db).isEmpty)
+        }
+    }
 }
 
 // MARK: - The repair queue
