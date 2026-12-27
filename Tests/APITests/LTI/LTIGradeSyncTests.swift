@@ -130,6 +130,33 @@ import VaporTesting
         }
     }
 
+    // MARK: - Queueing
+
+    /// A new result queues its student for the AGS push through the shared
+    /// ingest step (`requestGradePush(.result)`), as both ingest routes do.
+    /// The other tests here queue the push by hand (`submit`), so a mutant
+    /// that removed the LTI call from the result case survived them: no new
+    /// result would then reach an AGS course until a person pressed "Push all".
+    @Test func aPreparedResultQueuesItsStudentForTheLMS() async throws {
+        try await withApp(app) { app in
+            let fixture = try await fixture()
+            let submissionID = "sub_\(UUID().uuidString.lowercased().prefix(8))"
+            try await makeTestSubmission(
+                on: app, id: submissionID, setupID: fixture.setupID, userID: fixture.studentID)
+            let collection = TestOutcomeCollection(
+                submissionID: submissionID, testSetupID: fixture.setupID, attemptNumber: 1, buildStatus: .passed,
+                compilerOutput: nil, outcomes: [], totalTests: 0, passCount: 0, failCount: 0, errorCount: 0,
+                timeoutCount: 0, executionTimeMs: 50, runnerVersion: "test", timestamp: Date())
+
+            _ = try await ResultIngestEffects.prepareResult(
+                collection, source: "worker", testSetupID: fixture.setupID, application: app, on: app.db)
+
+            #expect(try await row(fixture).pending)
+        }
+    }
+
+    // MARK: - The line item
+
     @Test func theLineItemIsFoundOnceAndReused() async throws {
         try await withApp(app) { app in
             let fixture = try await fixture()
