@@ -454,4 +454,76 @@ import VaporTesting
         #expect(await queue.isWaiting("setup") == false)
         #expect(await queue.schedule("setup", logger: logger) {} != nil)
     }
+
+    /// A repair is asked for while another repair runs. The running repair may
+    /// already have read past that result, so the ask schedules a new repair
+    /// and does not join the running one.
+    @Test func aRepairAskedForAfterOneStartsIsScheduledAgain() async throws {
+        // A wide delay keeps the second repair waiting while the test reads it.
+        let queue = LeaderboardRepairQueue(delays: [.milliseconds(500)])
+        let (started, startedContinuation) = AsyncStream<Void>.makeStream()
+        let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+        let runs = Mutex(0)
+        let first = await queue.schedule("setup", logger: logger) {
+            runs.withLock { $0 += 1 }
+            startedContinuation.yield()
+            for await _ in release { break }
+        }
+        for await _ in started { break }
+        #expect(await queue.isWaiting("setup") == false)
+        let second = await queue.schedule("setup", logger: logger) { runs.withLock { $0 += 1 } }
+        #expect(second != nil)
+        #expect(await queue.isWaiting("setup"))
+        releaseContinuation.finish()
+        try await #require(first).value
+        try await #require(second).value
+        #expect(runs.withLock { $0 } == 2)
+        #expect(await queue.isWaiting("setup") == false)
+    }
+
+    /// A repair fails after a new repair was asked for. The new repair reads
+    /// everything again, so the failed one stops and does not try again.
+    @Test func aFailedRepairLeavesTheRetryToARepairAskedForWhileItRan() async throws {
+        // A wide first delay keeps the second repair waiting until the first one fails.
+        let queue = LeaderboardRepairQueue(delays: [.milliseconds(500), .milliseconds(10), .milliseconds(10)])
+        let (started, startedContinuation) = AsyncStream<Void>.makeStream()
+        let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+        let firstAttempts = Mutex(0)
+        let secondRuns = Mutex(0)
+        let first = await queue.schedule("setup", logger: logger) {
+            firstAttempts.withLock { $0 += 1 }
+            startedContinuation.yield()
+            for await _ in release { break }
+            throw RepairFailed()
+        }
+        for await _ in started { break }
+        let second = await queue.schedule("setup", logger: logger) { secondRuns.withLock { $0 += 1 } }
+        #expect(second != nil)
+        releaseContinuation.finish()
+        try await #require(first).value
+        try await #require(second).value
+        #expect(firstAttempts.withLock { $0 } == 1)
+        #expect(secondRuns.withLock { $0 } == 1)
+        #expect(await queue.isWaiting("setup") == false)
+    }
+
+    /// The default schedule: 30 seconds before the first attempt, then each
+    /// wait doubles, seven and a half minutes in all.
+    @Test func theDefaultDelaysLetTheBurstPassAndThenBackOff() {
+        #expect(LeaderboardRepairQueue.defaultDelays == [.seconds(30), .seconds(60), .seconds(120), .seconds(240)])
+    }
+
+    /// A queue made with no delays uses the default ones, so a repair does
+    /// not start at once: it is still waiting a moment later.
+    @Test func aQueueWithNoDelaysGivenWaitsTheDefaultDelay() async throws {
+        let queue = LeaderboardRepairQueue()
+        let runs = Mutex(0)
+        let task = try #require(await queue.schedule("setup", logger: logger) { runs.withLock { $0 += 1 } })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await queue.isWaiting("setup"))
+        #expect(runs.withLock { $0 } == 0)
+        // Cancelling ends the wait early, so the test does not wait 30 seconds.
+        task.cancel()
+        await task.value
+    }
 }
