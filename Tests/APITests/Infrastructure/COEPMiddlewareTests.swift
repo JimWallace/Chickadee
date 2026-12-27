@@ -117,6 +117,23 @@ import VaporTesting
         }
     }
 
+    /// The notebook page spawns each grading worker with its `?v=` cache-buster
+    /// (`gradingWorkerFactory` in `grading-executors.js`). The allowlist is
+    /// matched on the path, so the query does not hide the worker. A mutant
+    /// that matched the whole URL, query included, survived every older test:
+    /// they all request the worker with no query.
+    @Test func aGradingWorkerWithItsCacheBusterReceivesCOEP() async throws {
+        try await withApp(try await makeApp(isolateNotebook: true)) { app in
+            try await app.asyncTest(
+                .GET, "/python-grading-worker.js?v=0.6.1", headers: ["User-Agent": Self.chromeUA]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == "require-corp")
+                #expect(res.headers.first(name: "Cross-Origin-Resource-Policy") == "same-origin")
+            }
+        }
+    }
+
     @Test func autoComputeWorkerScriptIsNotForcedIsolated() async throws {
         // /eval-worker.js is spawned only by the (non-isolated) assignment
         // editor pages, so it must NOT be forced require-corp.
@@ -313,6 +330,24 @@ import VaporTesting
                 #expect(res.status == .ok)
                 #expect(res.headers.first(name: "Cross-Origin-Opener-Policy") == nil)
                 #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
+            }
+        }
+    }
+
+    /// The editor rule matches the `/jupyterlite/` directory, not every path
+    /// that starts with the same letters. A mutant that dropped the trailing
+    /// slash from the prefix survived the older tests, which request only
+    /// paths inside the directory.
+    @Test func aPathThatOnlyStartsLikeTheEditorDirectoryIsNotIsolated() async throws {
+        let app = try await makeApp(isolateNotebook: true)
+        app.get("jupyterlite-old", "index.html") { _ in "lookalike" }
+        try await withApp(app) { app in
+            try await app.asyncTest(
+                .GET, "/jupyterlite-old/index.html", headers: ["User-Agent": Self.chromeUA]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
+                #expect(res.headers.first(name: "Cross-Origin-Resource-Policy") == nil)
             }
         }
     }
