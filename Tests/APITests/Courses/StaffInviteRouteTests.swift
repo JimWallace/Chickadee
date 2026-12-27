@@ -172,6 +172,28 @@ import VaporTesting
         }
     }
 
+    /// The invite records the role change in this course, with the door that
+    /// made it (`staff_invite`), so the course activity view shows it.
+    @Test func inviteRecordsTheRoleChangeInThisCourse() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture(actorRole: .instructor)
+            let existing = try await makeTestUser(on: app, username: "recorded_ta", role: "student")
+            let existingID = try existing.requireID()
+
+            _ = try await postStaff(fx, identifier: "recorded_ta", role: "ta")
+
+            let entry = try #require(
+                try await APIAuditLogEntry.query(on: app.db)
+                    .filter(\.$action == AuditAction.enrollmentRoleChanged.rawValue)
+                    .filter(\.$targetID == existingID.uuidString)
+                    .first())
+            #expect(entry.courseID == fx.courseID)
+            #expect(entry.metadataDictionary["course_id"] == fx.courseID.uuidString)
+            #expect(entry.metadataDictionary["role"] == "ta")
+            #expect(entry.metadataDictionary["source"] == "staff_invite")
+        }
+    }
+
     // MARK: - Guards
 
     @Test func taCannotInviteStaff() async throws {
