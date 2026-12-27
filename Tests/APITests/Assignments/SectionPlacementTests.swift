@@ -98,11 +98,16 @@ import Vapor
                 assignment, toSection: try section.requireID(), on: app.db)
 
             #expect(moved.gradingMode == "worker")
+            #expect(moved.section?.id == section.id)
             let stored = try #require(try await APIAssignment.find(assignment.id, on: app.db))
             #expect(stored.assignmentType == .assignment)
             #expect(stored.sectionID == section.id)
             let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
             #expect(setup.decodedManifest()?.gradingMode == .worker)
+
+            let ungrouped = try await CourseSectionService.moveAssignment(assignment, toSection: nil, on: app.db)
+            #expect(ungrouped.section == nil)
+            #expect(ungrouped.gradingMode == "worker")
         }
     }
 }

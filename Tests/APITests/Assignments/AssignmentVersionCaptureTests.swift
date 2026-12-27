@@ -22,7 +22,7 @@ import VaporTesting
 
 @testable import APIServer
 
-@Suite(.serialized) final class AssignmentVersionCaptureTests {
+@Suite(.serialized, .timeLimit(.minutes(10))) final class AssignmentVersionCaptureTests {
 
     let app: Application
 
@@ -112,6 +112,8 @@ import VaporTesting
             #expect(edit.versionNumber == 2)
             #expect(edit.origin.hasPrefix("web:"))
             #expect(edit.origin.contains("suite"))
+            // The label is the matched route pattern, not the concrete URL.
+            #expect(edit.origin == "web:PUT /instructor/:assignmentID/suite")
             #expect(edit.actorUsername == "vcap_inst")
         }
     }
@@ -203,6 +205,48 @@ import VaporTesting
             let history = try await versions(setupID)
             #expect(history.count == 1)
             #expect(history.first?.origin == AssignmentVersionOrigin.baseline)
+        }
+    }
+
+    // MARK: - Middleware
+
+    /// Runs the middleware once with a registered setup, behind a handler that
+    /// answers `status`. Returns the request, to read its scope after.
+    private func respond(_ status: HTTPResponseStatus, setupID: String) async throws -> Request {
+        let request = makeTestRequest(on: app, method: .POST, url: "/no/route")
+        let setup = try await requireTestSetup(setupID, on: app.db)
+        request.assignmentVersionCapture.register(setup)
+        _ = try await AssignmentVersionCaptureMiddleware()
+            .respond(to: request, chainingTo: PassthroughResponder(status: status))
+        return request
+    }
+
+    /// Any 2xx records a version. A request with no matched route is labelled
+    /// with its URL path.
+    @Test func a2xxResponseRecordsTheRegisteredSetup() async throws {
+        try await withApp(app) { _ in
+            let (_, setupID) = try await makeAssignment()
+            let request = try await respond(.noContent, setupID: setupID)
+
+            let history = try await versions(setupID)
+            #expect(history.count == 1)
+            #expect(history.first?.origin == "web:POST /no/route")
+            #expect(request.assignmentVersionCapture.isEmpty)
+        }
+    }
+
+    /// A response outside 2xx records nothing, and drains the scope, so that
+    /// nothing registered can reach a later request that shares the storage.
+    /// The middleware gates on a 2xx (docs/assignment-versioning.md); 300 is the
+    /// first status past that range.
+    @Test(arguments: [HTTPResponseStatus.multipleChoices, .badRequest, .internalServerError])
+    func aResponseOutside2xxRecordsNothingAndDrainsTheScope(status: HTTPResponseStatus) async throws {
+        try await withApp(app) { _ in
+            let (_, setupID) = try await makeAssignment()
+            let request = try await respond(status, setupID: setupID)
+
+            #expect(try await versions(setupID).isEmpty)
+            #expect(request.assignmentVersionCapture.isEmpty)
         }
     }
 
