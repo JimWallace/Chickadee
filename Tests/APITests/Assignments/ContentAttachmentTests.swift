@@ -60,6 +60,48 @@ import VaporTesting
         }
     }
 
+    /// The stored metadata keeps the trimmed name and label, the byte count
+    /// and the sort order. A blank label is no label.
+    @Test func storeTrimsTheNameAndLabelAndKeepsSizeAndOrder() async throws {
+        try await withApp(app) { _ in
+            let itemID = UUID()
+            let bytes = Data("twelve bytes".utf8)
+
+            let labelled = try await ContentAttachmentStore.store(
+                bytes: bytes, originalName: "  lecture.pdf\n", label: "  Week 3 slides ", sortOrder: 7,
+                itemID: itemID, on: req())
+            let blank = try await ContentAttachmentStore.store(
+                bytes: bytes, originalName: "notes.txt", label: "   ", sortOrder: 8, itemID: itemID, on: req())
+
+            #expect(labelled.originalName == "lecture.pdf")
+            #expect(labelled.label == "Week 3 slides")
+            #expect(labelled.sizeBytes == 12)
+            #expect(labelled.sortOrder == 7)
+            #expect(blank.label == nil)
+            #expect(blank.sortOrder == 8)
+        }
+    }
+
+    /// Removing one attachment's file keeps the item's other files.
+    @Test func removeFileRemovesOnlyThatAttachment() async throws {
+        try await withApp(app) { _ in
+            let itemID = UUID()
+            let removed = try await ContentAttachmentStore.store(
+                bytes: Data("a".utf8), originalName: "a.pdf", label: nil, sortOrder: 1, itemID: itemID, on: req())
+            let kept = try await ContentAttachmentStore.store(
+                bytes: Data("b".utf8), originalName: "b.pdf", label: nil, sortOrder: 2, itemID: itemID, on: req())
+
+            ContentAttachmentStore.removeFile(app, itemID: itemID, attachmentID: removed.id)
+
+            #expect(
+                !FileManager.default.fileExists(
+                    atPath: ContentAttachmentStore.path(app, itemID: itemID, attachmentID: removed.id)))
+            #expect(
+                FileManager.default.fileExists(
+                    atPath: ContentAttachmentStore.path(app, itemID: itemID, attachmentID: kept.id)))
+        }
+    }
+
     // MARK: - Gated serving
 
     @Test func enrolledStudentDownloadsAttachment() async throws {
@@ -207,6 +249,29 @@ import VaporTesting
             _ = try ContentAttachmentStore.validate(
                 bytes: Data("x".utf8), originalName: "../escape.pdf")
         }
+    }
+
+    /// Each hosted type is accepted, in any case, and the name comes back as
+    /// it was given. The list is written out here so that a type dropped
+    /// from `allowedExtensions` fails.
+    @Test(arguments: [
+        "pdf", "ipynb", "png", "jpg", "jpeg", "gif", "svg", "webp",
+        "txt", "md", "csv", "tsv", "json", "py", "docx", "pptx", "xlsx",
+    ])
+    func eachAllowedTypeIsAcceptedInAnyCase(ext: String) throws {
+        for name in ["file.\(ext)", "File.\(ext.uppercased())"] {
+            #expect(try ContentAttachmentStore.validate(bytes: Data("x".utf8), originalName: name) == name)
+        }
+    }
+
+    @Test func surroundingWhitespaceIsTrimmedFromTheName() throws {
+        let name = try ContentAttachmentStore.validate(bytes: Data("x".utf8), originalName: " \tnotes.pdf \n")
+        #expect(name == "notes.pdf")
+    }
+
+    @Test func aFileOfExactlyTheCapIsAccepted() throws {
+        let atCap = Data(count: ContentAttachmentStore.maxFileBytes)
+        #expect(try ContentAttachmentStore.validate(bytes: atCap, originalName: "big.pdf") == "big.pdf")
     }
 
     @Test func storeRejectsOversize() {
