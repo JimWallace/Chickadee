@@ -327,4 +327,38 @@ import VaporTesting
             #expect(try await holder("setup_held_off", "held_record") == nil, "A disabled record is not awarded")
         }
     }
+
+    // MARK: - Mutation survivors
+
+    /// A lower-wins record moves only on a strictly lower value. A second
+    /// student who equals the run time and the attempt count of the holder
+    /// does not take Speed Champion or Minimalist (`writeBestSoFar`).
+    @Test func anEqualValueDoesNotMoveALowerWinsRecord() async throws {
+        try await withTestApp { app in
+            try await wrInsertSetup(id: "setup_rec_tie", on: app)
+            let first = APIUser(username: "student_tie1", passwordHash: try testPasswordHash("pass"), role: "student")
+            try await first.save(on: app.db)
+            let second = APIUser(username: "student_tie2", passwordHash: try testPasswordHash("pass"), role: "student")
+            try await second.save(on: app.db)
+            for user in [first, second] { try await wrEnrollUser(user, on: app) }
+            let firstID = try first.requireID()
+            let setup = try await requireTestSetup("setup_rec_tie", on: app.db)
+
+            try await awardClassBadgesFor100Percent(
+                setup: setup, userID: firstID, submissionID: "sub_tie_1",
+                executionTimeMs: 120, attemptNumber: 2, on: app.db)
+            try await awardClassBadgesFor100Percent(
+                setup: setup, userID: try second.requireID(), submissionID: "sub_tie_2",
+                executionTimeMs: 120, attemptNumber: 2, on: app.db)
+
+            let rows = try await APIClassAchievement.query(on: app.db)
+                .filter(\.$testSetupID == "setup_rec_tie")
+                .all()
+            let holders = Dictionary(uniqueKeysWithValues: rows.map { ($0.achievementID, $0) })
+            #expect(holders["speed_champion"]?.userID == firstID, "A tie keeps the first holder")
+            #expect(holders["speed_champion"]?.submissionID == "sub_tie_1")
+            #expect(holders["minimalist"]?.userID == firstID)
+            #expect(holders["minimalist"]?.submissionID == "sub_tie_1")
+        }
+    }
 }

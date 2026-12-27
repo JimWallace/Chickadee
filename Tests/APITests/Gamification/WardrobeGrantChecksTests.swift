@@ -174,4 +174,42 @@ import Vapor
         #expect(await checks.isUnchanged(first, fingerprint), "below the capacity no entry is cleared")
         #expect(await checks.isUnchanged(second, fingerprint))
     }
+
+    // MARK: - Mutation survivors
+
+    /// A new grant for a student who is already in a full map replaces that
+    /// student's fingerprint and clears nothing else.
+    @Test func aStudentAlreadyInAFullMapDoesNotClearIt() async {
+        let checks = WardrobeGrantChecks(capacity: 2)
+        let old = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
+        let new = WardrobeGradedFingerprint(count: 2, latest: nil, assignments: nil)
+        let first = UUID()
+        let second = UUID()
+        await checks.recordComplete(first, old)
+        await checks.recordComplete(second, old)
+        await checks.recordComplete(first, new)
+        #expect(await checks.isUnchanged(second, old), "a known student does not clear the map")
+        #expect(await checks.isUnchanged(first, new))
+        #expect(await !checks.isUnchanged(first, old))
+    }
+
+    /// The default capacity is large: many students keep their fingerprints.
+    @Test func theDefaultCapacityKeepsManyStudents() async {
+        let checks = WardrobeGrantChecks()
+        let fingerprint = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
+        let students = (0..<100).map { _ in UUID() }
+        for student in students { await checks.recordComplete(student, fingerprint) }
+        for student in students { #expect(await checks.isUnchanged(student, fingerprint)) }
+    }
+
+    /// The application keeps one map for all requests, so a grant recorded
+    /// on one request is known on the next one.
+    @Test func theApplicationKeepsOneMapForAllRequests() async throws {
+        try await withApp(try await Application.make(.testing)) { app in
+            let student = UUID()
+            let fingerprint = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
+            await app.wardrobeGrantChecks.recordComplete(student, fingerprint)
+            #expect(await app.wardrobeGrantChecks.isUnchanged(student, fingerprint))
+        }
+    }
 }
