@@ -176,6 +176,29 @@ import VaporTesting
         }
     }
 
+    /// The delete detaches only the deleted assignment's material. Material
+    /// on another assignment of the course stays on that assignment.
+    @Test func deletingTheAssignmentKeepsAnotherAssignmentsMaterialAttached() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "AM_DEL2", mode: .auto)
+            let courseID = try course.requireID()
+            let doomed = try await makeLab(
+                setupID: "am_del2_doomed", title: "Doomed", courseID: courseID, sectionID: nil, order: 1)
+            let kept = try await makeLab(
+                setupID: "am_del2_kept", title: "Kept", courseID: courseID, sectionID: nil, order: 2)
+            let doomedSlides = try await makeSlides(
+                title: "Doomed slides", courseID: courseID, sectionID: nil, order: 3)
+            let keptSlides = try await makeSlides(title: "Kept slides", courseID: courseID, sectionID: nil, order: 4)
+            try await CourseContentService.attach(doomedSlides, toAssignment: try doomed.requireID(), on: app.db)
+            try await CourseContentService.attach(keptSlides, toAssignment: try kept.requireID(), on: app.db)
+
+            try await app.db.transaction { tx in _ = try await AssignmentDeletion.deleteRows(of: doomed, on: tx) }
+
+            #expect(try await reload(doomedSlides).assignmentID == nil)
+            #expect(try await reload(keptSlides).assignmentID == (try kept.requireID()))
+        }
+    }
+
     // MARK: - Ordering
 
     @Test func sectionReorderLeavesAttachedMaterialOut() async throws {
