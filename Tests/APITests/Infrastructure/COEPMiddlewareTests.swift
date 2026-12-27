@@ -331,4 +331,35 @@ import VaporTesting
             }
         }
     }
+
+    // MARK: - The header helpers on `Response`
+
+    /// The helper replaces a value that is already on the response. With an
+    /// added second value, `first(name:)` would still read the old value, and
+    /// a browser would see two conflicting policies.
+    @Test func isolationReplacesAnEarlierValueOfEachHeader() {
+        let response = Response()
+        response.headers.add(name: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups")
+        response.headers.add(name: "Cross-Origin-Embedder-Policy", value: "unsafe-none")
+        response.headers.add(name: "Cross-Origin-Resource-Policy", value: "cross-origin")
+        response.setCrossOriginIsolationHeaders()
+        #expect(response.headers["Cross-Origin-Opener-Policy"] == ["same-origin"])
+        #expect(response.headers["Cross-Origin-Embedder-Policy"] == ["require-corp"])
+        #expect(response.headers["Cross-Origin-Resource-Policy"] == ["same-origin"])
+    }
+
+    /// `Vary: User-Agent` is added to a `Vary` the response already has (for
+    /// example `Accept-Encoding` from a precompressed asset), for every engine.
+    @Test(arguments: [chromeUA, safariUA])
+    func isolationKeepsAnEarlierVary(userAgent: String) async throws {
+        try await withApp(try await Application.make(.testing)) { app in
+            let request = Request(
+                application: app, method: .GET, url: "/jupyterlite/notebooks/index.html",
+                headers: ["User-Agent": userAgent], on: app.eventLoopGroup.next())
+            let response = Response()
+            response.headers.add(name: "Vary", value: "Accept-Encoding")
+            response.applyCrossOriginIsolation(for: request)
+            #expect(response.headers["Vary"] == ["Accept-Encoding", "User-Agent"])
+        }
+    }
 }
