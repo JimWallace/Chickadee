@@ -377,4 +377,91 @@ import VaporTesting
                 ])
         }
     }
+
+    /// A reading in which every value was read, with a dedicated MCP pool on its own role.
+    private func fullReading() -> DatabaseProfileSnapshot {
+        DatabaseProfileSnapshot(
+            serverVersion: "16.4", serverVersionNumber: 160_004, dataChecksums: true, maxConnections: 200,
+            statStatementsLoaded: false, serverEncoding: "UTF8", collation: "C", localeProvider: "icu",
+            sizeBytes: 1_024, mcpPool: .separateRole, observedAt: Date(timeIntervalSince1970: 1_790_000_000))
+    }
+
+    @Test(arguments: [
+        (DatabaseMCPPoolState.shared, false, false as Bool?),
+        (.separateRole, true, true),
+        (.sameRole, true, false),
+        (.unavailable, true, nil),
+    ])
+    func eachMCPPoolStateSaysWhetherAPoolIsConfiguredAndOnItsOwnRole(
+        state: DatabaseMCPPoolState, configured: Bool, separateRole: Bool?
+    ) async throws {
+        try await withApp(app) { _ in
+            #expect(state.isConfigured == configured)
+            #expect(state.isSeparateRole == separateRole)
+        }
+    }
+
+    @Test func theMajorVersionIsTheVersionNumberOverTenThousand() async throws {
+        try await withApp(app) { _ in
+            var reading = fullReading()
+            #expect(reading.majorVersion == 16)
+            reading.serverVersionNumber = 90_624
+            #expect(reading.majorVersion == 9)
+            reading.serverVersionNumber = nil
+            #expect(reading.majorVersion == nil)
+        }
+    }
+
+    @Test func aFullReadingHasAFingerprintWithItsLocaleProviderAndNoMissingField() async throws {
+        try await withApp(app) { _ in
+            var reading = fullReading()
+            #expect(
+                reading.fingerprint
+                    == DatabaseFingerprint(
+                        serverVersion: "16.4", dataChecksums: true, maxConnections: 200, statStatementsLoaded: false,
+                        serverEncoding: "UTF8", collation: "C", mcpPoolSeparateRole: true, localeProvider: "icu"))
+            #expect(reading.missingFingerprintFields.isEmpty)
+
+            // The locale provider and the size are not required.
+            reading.localeProvider = nil
+            reading.sizeBytes = nil
+            reading.serverVersionNumber = nil
+            #expect(reading.fingerprint?.localeProvider == nil)
+            #expect(reading.fingerprint != nil)
+            #expect(reading.missingFingerprintFields.isEmpty)
+        }
+    }
+
+    @Test(arguments: [
+        "server_version", "data_checksums", "max_connections", "pg_stat_statements", "server_encoding", "collation",
+        "mcp_pool_separate_role",
+    ])
+    func aReadingWithOneTrackedValueMissingHasNoFingerprintAndNamesThatValue(key: String) async throws {
+        try await withApp(app) { _ in
+            var reading = fullReading()
+            switch key {
+            case "server_version": reading.serverVersion = nil
+            case "data_checksums": reading.dataChecksums = nil
+            case "max_connections": reading.maxConnections = nil
+            case "pg_stat_statements": reading.statStatementsLoaded = nil
+            case "server_encoding": reading.serverEncoding = nil
+            case "collation": reading.collation = nil
+            default: reading.mcpPool = .unavailable
+            }
+            #expect(reading.fingerprint == nil)
+            #expect(reading.missingFingerprintFields == [key])
+        }
+    }
+
+    @Test func aReadingWithEveryTrackedValueMissingNamesThemAllInOrder() async throws {
+        try await withApp(app) { _ in
+            let reading = DatabaseProfileSnapshot(mcpPool: .unavailable, observedAt: Date(timeIntervalSince1970: 0))
+            #expect(reading.fingerprint == nil)
+            #expect(
+                reading.missingFingerprintFields == [
+                    "server_version", "data_checksums", "max_connections", "pg_stat_statements", "server_encoding",
+                    "collation", "mcp_pool_separate_role",
+                ])
+        }
+    }
 }
