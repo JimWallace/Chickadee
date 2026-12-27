@@ -9,11 +9,16 @@
 // does not know fails loudly instead of returning nothing.
 //
 // Also the pieces around it: the term code, the course code, the match of a
-// group name to a section, and the words for a meeting.
+// group name to a section, the words for a meeting, the fetcher's host check
+// and client, and the bundled intermediate certificate.
 
+import AsyncHTTPClient
 import ChickadeeTestSupport
 import Core
+import Crypto
 import Foundation
+import NIOCore
+import NIOSSL
 import Testing
 
 @testable import APIServer
@@ -378,5 +383,69 @@ import Testing
         await #expect(throws: UWScheduleError.fetchFailed("not a Schedule of Classes address")) {
             try await UWScheduleFetcher.fetch(url: "https://example.com/salook.pl", proxy: nil)
         }
+    }
+
+    /// Each address is refused with the same reason, before any connection.
+    /// The first uses `http`. The second names the host as a user name, so
+    /// its connection would go to 127.0.0.1. The third puts the host name in
+    /// front of another domain.
+    @Test(arguments: [
+        "http://classes.uwaterloo.ca/cgi-bin/cgiwrap/infocour/salook.pl",
+        "https://classes.uwaterloo.ca@127.0.0.1:9/",
+        "https://classes.uwaterloo.ca.invalid/",
+        "",
+    ])
+    func theFetcherRefusesAnAddressThatOnlyLooksLikeTheHost(url: String) async {
+        await #expect(throws: UWScheduleError.fetchFailed("not a Schedule of Classes address")) {
+            try await UWScheduleFetcher.fetch(url: url, proxy: nil)
+        }
+    }
+
+    @Test func theFetcherClientFollowsNoRedirect() throws {
+        let configuration = try UWScheduleFetcher.clientConfiguration(proxy: nil)
+        #expect(
+            String(describing: configuration.redirectConfiguration)
+                == String(describing: HTTPClient.Configuration.RedirectConfiguration.disallow))
+    }
+
+    @Test func theFetcherClientSetsAConnectAndAReadTimeout() throws {
+        let timeout = try UWScheduleFetcher.clientConfiguration(proxy: nil).timeout
+        let connect = try #require(timeout.connect)
+        let read = try #require(timeout.read)
+        #expect(connect > .zero)
+        #expect(connect <= read)
+        #expect(read <= .seconds(60))
+    }
+
+    /// The intermediate is added to the system roots. It does not replace
+    /// them, and verification of the chain and the host name stays on.
+    @Test func theFetcherClientAddsTheIntermediateAndKeepsFullVerification() throws {
+        let tls = try #require(try UWScheduleFetcher.clientConfiguration(proxy: nil).tlsConfiguration)
+        let anchor = try NIOSSLCertificate(bytes: Array(UWScheduleTrustAnchor.pem.utf8), format: .pem)
+        #expect(tls.additionalTrustRoots == [.certificates([anchor])])
+        #expect(tls.trustRoots == TLSConfiguration.makeClientConfiguration().trustRoots)
+        #expect(tls.certificateVerification == .fullVerification)
+    }
+
+    @Test func theFetcherClientUsesTheOutboundProxyOnlyWhenOneIsSet() throws {
+        #expect(try UWScheduleFetcher.clientConfiguration(proxy: nil).proxy == nil)
+        let proxy = try #require(OutboundProxyConfig.parse("http://proxy.example:3128"))
+        let configuration = try UWScheduleFetcher.clientConfiguration(proxy: proxy)
+        #expect(configuration.proxy == .server(host: "proxy.example", port: 3128))
+    }
+
+    // MARK: - The bundled intermediate
+
+    /// The PEM is one certificate, with the SHA-256 fingerprint and the end of
+    /// validity (2029-06-23T00:00:00Z) that the header of
+    /// `UWScheduleTrustAnchor.swift` names. A changed character in the PEM
+    /// changes the fingerprint even when the PEM still parses.
+    @Test func theBundledIntermediateIsTheDocumentedCertificate() throws {
+        let certificates = try NIOSSLCertificate.fromPEMBytes(Array(UWScheduleTrustAnchor.pem.utf8))
+        #expect(certificates.count == 1)
+        let certificate = try #require(certificates.first)
+        let digest = SHA256.hash(data: try certificate.toDERBytes())
+        #expect(lowercaseHex(digest) == "d160e2de4e56cb10b66c1cb0adcb79cf93c78dcd9db30c2018220262c04063f9")
+        #expect(certificate.notValidAfter == 1_876_867_200)
     }
 }
