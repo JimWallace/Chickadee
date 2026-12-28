@@ -48,13 +48,15 @@ import Vapor
                 let course = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
                 let courseID = try course.requireID()
                 let tester = try await makeTestUser(on: app, username: "tester", role: "instructor")
+                // A declared language, so the save gets past the language
+                // check and reaches the seed step.
                 try await makeTestSetup(
-                    on: app, id: "setup_seed", courseID: courseID, manifest: manifestWithRoom)
+                    on: app, id: "setup_seed", courseID: courseID, manifest: TestManifests.pythonDeclaredEmpty)
                 let assignment = try await makeTestAssignment(
                     on: app, testSetupID: "setup_seed", courseID: courseID, title: "Lab")
                 let setup = try #require(try await APITestSetup.find("setup_seed", on: app.db))
 
-                await #expect(throws: (any Error).self) {
+                await #expect {
                     _ = try await GlobalInputsService.apply(
                         setup: setup,
                         assignment: assignment,
@@ -64,6 +66,11 @@ import Vapor
                             expressions: [PersonalizationExpression(name: "x", expression: "seed % 2")]),
                         testSetupsDirectory: app.testSetupsDirectory,
                         pools: .init(content: app.db, seed: seedlessApp.db))
+                } throws: { error in
+                    // The seed step must be what failed, not an earlier
+                    // validation refusal that never reaches the seed.
+                    guard case AppError.unprocessable = error else { return true }
+                    return false
                 }
 
                 let leaked = try await APIAssignmentPersonalizationSeed.query(on: app.db).count()
