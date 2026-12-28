@@ -69,6 +69,19 @@ import Testing
         #expect(summary.hasSuffix("…"))
     }
 
+    @Test func aSummaryOfExactlyTheLimitIsKeptWhole() {
+        let exact = String(repeating: "y", count: GitHubSubmitState.summaryLimit)
+        #expect(GitHubSubmitState.summary(of: exact) == exact)
+    }
+
+    /// The link escapes each segment, so a name from outside GitHub's rules
+    /// cannot change the path or add a query.
+    @Test func commitLinkEscapesASegmentOutsideGitHubsRules() {
+        #expect(
+            GitHubSourceLink.commitURL(repositoryName: "octo student/lab?1", sha: "abc")
+                == "https://github.com/octo%20student/lab%3F1/commit/abc")
+    }
+
     @Test func commitLinkEscapesNothingAGitHubNameCanHold() {
         #expect(
             GitHubSourceLink.commitURL(repositoryName: "octo-student/lab.1_x", sha: "abc")
