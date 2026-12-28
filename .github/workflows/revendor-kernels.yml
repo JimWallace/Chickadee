@@ -284,6 +284,16 @@ jobs:
             exit 0
           fi
           echo "changed=true" >> "$GITHUB_OUTPUT"
+          # The same list goes to the log too. The step summary is not in the
+          # job log, so `gh run view --log` and an agent working from a
+          # `dependency-update-failed` issue cannot read it. `--summary`
+          # also names a file whose mode changed and nothing else.
+          echo "::group::Files that differ from the committed bytes"
+          list="$RUNNER_TEMP/revendor-differs.txt"
+          git status --short -- Public/jupyterlite Tools/jupyterlite > "$list"
+          git diff --summary -- Public/jupyterlite Tools/jupyterlite >> "$list"
+          head -n 200 "$list"
+          echo "::endgroup::"
           {
             echo "### Re-vendored kernel diff"
             echo ""
