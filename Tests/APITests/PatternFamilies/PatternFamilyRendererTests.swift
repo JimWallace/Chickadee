@@ -984,4 +984,47 @@ import Vapor
         #expect(preamble.contains(#"_ck["a\"b"]"#))
     }
 
+    // MARK: - boundaryEquality blocks the golden does not reach
+
+    /// The per-student preamble comes first, then the section and family
+    /// variables, then the argument declarations, each block followed by one
+    /// blank line. This order is deliberate (see the header of
+    /// PatternFamilyRenderer+BoundaryEquality.swift): the bytes feed
+    /// `spec_hash`. The golden of this kind has no variables and no
+    /// per-student input, so only this test pins the order of these blocks.
+    @Test func boundaryEqualityPutsThePreambleBeforeTheVariablesAndTheArguments() async throws {
+        let family = PatternFamily(
+            id: "adults", name: "Adults", kind: .boundaryEquality,
+            functionName: "countAdults", paramNames: ["patients"],
+            cases: [
+                PatternCase(
+                    key: "01", label: "Adults", args: [.null], expected: .int(2),
+                    argVarRefs: ["patients"])
+            ],
+            variables: [FamilyVariable(name: "limit", value: .int(3))])
+        let src = try #require(
+            renderPatternFamily(
+                family, sectionVariables: [FamilyVariable(name: "cap", value: .int(9))],
+                perStudentNames: ["patients"], language: .python
+            ).first
+        ).source
+        try await pfAssertValidPythonSyntax(src, label: "adults_01")
+        #expect(
+            src.contains(
+                "patients = _ck[\"patients\"]\n\ncap = 9\nlimit = 3\n\npatients = patients\nexpected = 2\n"))
+    }
+
+    /// A function with no parameters has no argument declarations. The script
+    /// says so in a comment where they would be, and calls the function with
+    /// no arguments.
+    @Test func boundaryEqualityWithNoArgumentsSaysSoInAComment() async throws {
+        let family = PatternFamily(
+            id: "none", name: "None", kind: .boundaryEquality, functionName: "f",
+            cases: [PatternCase(key: "01", label: "one", args: [], expected: .int(0))])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        try await pfAssertValidPythonSyntax(src, label: "none_01")
+        #expect(src.contains("\n# (no input arguments)\nexpected = 0\n"))
+        #expect(src.contains("result = student_module.f()"))
+    }
+
 }
