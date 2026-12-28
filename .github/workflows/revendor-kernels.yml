@@ -293,6 +293,11 @@ jobs:
           git status --short -- Public/jupyterlite Tools/jupyterlite > "$list"
           git diff --summary -- Public/jupyterlite Tools/jupyterlite >> "$list"
           head -n 200 "$list"
+          # Small text files (kernel.json, empack_env_meta.json) show what
+          # changed, not only that it changed. Archives stay a name only.
+          git diff --no-color -- 'Public/jupyterlite/**/*.json' 'Tools/jupyterlite/**/*.json' \
+            > "$RUNNER_TEMP/revendor-json.diff"
+          head -n 300 "$RUNNER_TEMP/revendor-json.diff"
           echo "::endgroup::"
           {
             echo "### Re-vendored kernel diff"
