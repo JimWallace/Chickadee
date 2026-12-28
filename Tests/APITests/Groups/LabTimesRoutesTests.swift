@@ -320,9 +320,17 @@ import VaporTesting
             let soon = try await sweepLabSchedules(
                 on: app.db, fetch: app.uwSchedulePageFetch, logger: app.logger, now: now.addingTimeInterval(3600))
             #expect(soon == 0, "read again only a day later")
+            // Exactly the age after the check time as stored, not after `now`:
+            // Postgres keeps microseconds and the decode goes through a
+            // Double, so the stored time can read up to about 100 ns after
+            // `now`, and `now` + age then reads as "not yet" (a CI flake on
+            // 2026-12-28). A whole number of seconds added to a stored time
+            // is exact, so this still tells `<` from `<=`.
+            let stored = try #require(try await APICourseGroupSet.find(syncedSet.requireID(), on: app.db))
+            let checked = try #require(stored.scheduleCheckedAt)
             let tomorrow = try await sweepLabSchedules(
                 on: app.db, fetch: app.uwSchedulePageFetch, logger: app.logger,
-                now: now.addingTimeInterval(labScheduleRefreshAge))
+                now: checked.addingTimeInterval(labScheduleRefreshAge))
             #expect(tomorrow == 1)
         }
     }
