@@ -5,8 +5,10 @@
 // that holds an infinity, a `cellContains` check with a `mustDifferFrom`
 // text, and an `astStructure` check that lists constructs. The golden
 // fixtures name every check, so the default labels, the tolerances, a
-// `minFigures` count and a regex `cellContains` are pinned here too. The R
-// renderer has its own suite (`NotebookCheckRendererRTests`).
+// `minFigures` count and a regex `cellContains` are pinned here too, with the
+// metadata that `renderNotebookCheck` puts on each script and its sidecar
+// files (the sidecar test renders R too). The R source has its own suite
+// (`NotebookCheckRendererRTests`).
 
 import Core
 import Testing
@@ -144,5 +146,59 @@ import Testing
         #expect(source.contains("    if re.search(needle, src) is not None:\n"))
         #expect(!source.contains("needle in src"))
         #expect(source.contains(#"needle = "print\\(\"x\"\\)""#))
+    }
+
+    // MARK: - Script metadata and sidecars
+
+    /// A named check shows its own name, not the default label of its kind.
+    @Test func aNamedCheckUsesItsNameAsTheDisplayName() {
+        let check = NotebookCheck(id: "figs", name: "Two plots", kind: .figureCount, minFigures: 2)
+
+        #expect(renderNotebookCheck(check, language: .python).script.displayName == "Two plots")
+    }
+
+    /// The expected CSV of a `dataFrameEquality` or `seriesEquality` check is
+    /// written beside the script, under the same name in each language. The
+    /// list of generated files names the script first, then the sidecar, so a
+    /// removed check takes its CSV with it.
+    @Test(arguments: [
+        (NotebookCheckKind.dataFrameEquality, AssignmentLanguage.python),
+        (.dataFrameEquality, .r), (.seriesEquality, .python), (.seriesEquality, .r),
+    ])
+    func anExpectedCSVBecomesASidecar(kind: NotebookCheckKind, language: AssignmentLanguage) {
+        let csv = "a,b\n1,2\n"
+        let check = NotebookCheck(id: "eq1", kind: kind, tier: .release, variable: "df", expectedCSV: csv)
+        let generated = renderNotebookCheck(check, language: language)
+
+        #expect(generated.sidecars == ["_expected_eq1.csv": csv])
+        #expect(
+            notebookCheckAllGeneratedFilenames(check, language: language)
+                == [generated.script.filename, "_expected_eq1.csv"])
+    }
+
+    /// A check kind without expected data writes no sidecar.
+    @Test func aCheckWithoutExpectedDataHasNoSidecar() {
+        let check = NotebookCheck(id: "figs", kind: .figureCount, minFigures: 1)
+
+        #expect(renderNotebookCheck(check, language: .python).sidecars.isEmpty)
+    }
+
+    /// A positive time limit is kept. No limit, zero or a negative value
+    /// becomes nil, so the entry inherits the assignment-wide default.
+    @Test(arguments: [(Int?.none, Int?.none), (0, nil), (-5, nil), (30, 30)])
+    func aTimeLimitOfZeroOrLessInheritsTheDefault(limit: Int?, expected: Int?) {
+        let check = NotebookCheck(
+            id: "figs", kind: .figureCount, timeLimitSeconds: limit, minFigures: 1)
+
+        #expect(renderNotebookCheck(check, language: .python).script.timeLimitSeconds == expected)
+    }
+
+    /// The failure-detail setting of the check goes onto its script unchanged.
+    @Test(arguments: [FailureDetail?.none] + FailureDetail.allCases.map(Optional.some))
+    func theFailureDetailOfTheCheckIsKept(detail: FailureDetail?) {
+        let check = NotebookCheck(
+            id: "figs", kind: .figureCount, failureDetail: detail, minFigures: 1)
+
+        #expect(renderNotebookCheck(check, language: .python).script.failureDetail == detail)
     }
 }
