@@ -148,8 +148,8 @@ import VaporTesting
     }
 
     /// An opted-in assignment with the template, and a linked, enrolled student.
-    private func studentWithTemplate(dueAt: Date? = nil) async throws -> String {
-        try await wrInsertSetup(id: "gh_setup", manifest: Self.manifest, on: app)
+    private func studentWithTemplate(dueAt: Date? = nil, manifest: String = manifest) async throws -> String {
+        try await wrInsertSetup(id: "gh_setup", manifest: manifest, on: app)
         try await wrInsertAssignment(testSetupID: "gh_setup", title: "Lab 1", isOpen: true, dueAt: dueAt, on: app)
         try await APIGitHubAssignmentTemplate(
             testSetupID: "gh_setup", templateRepoID: Self.template.id, templateFullName: Self.template.fullName
@@ -608,6 +608,32 @@ import VaporTesting
             #expect(seen("tarball:") == ["tarball:cs101-org/lab-1-octo-student"])
             let submission = try #require(try await APISubmission.query(on: app.db).first())
             #expect(submission.sourceRepoID == Self.made.id)
+        }
+    }
+
+    /// In course-repository mode Chickadee made the repository from the
+    /// template, so a starter in the manifest adds no "not made from the
+    /// starter" note.
+    @Test func courseModeShowsNoStarterNote() async throws {
+        try await withApp(app) { app in
+            try await registerApp()
+            try await bindOrganization()
+            let manifest = """
+                {"schemaVersion":1,"githubSubmission":true,"githubStarterRepository":"cs101/lab1-starter",\
+                "submissionMode":"uploadOnly","testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10}
+                """
+            let cookie = try await studentWithTemplate(manifest: manifest)
+            let student = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+            try await APIGitHubCourseRepository(
+                testSetupID: "gh_setup", userID: try student.requireID(), repoID: Self.made.id,
+                repoFullName: Self.made.fullName, invited: true
+            ).save(on: app.db)
+
+            try await get("/testsetups/gh_setup/github", cookie: cookie) { res in
+                let body = res.body.string
+                #expect(body.contains("Submit commit 0123abc"))
+                #expect(!body.contains("not made from the starter"))
+            }
         }
     }
 

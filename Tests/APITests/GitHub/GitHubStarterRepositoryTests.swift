@@ -89,6 +89,10 @@ import VaporTesting
     static let open = GitHubRepository(
         id: 102, fullName: "octo-student/public-lab1", ownerID: githubUserID, defaultBranch: "main",
         isPrivate: false, templateFullName: "cs101/lab1-starter")
+    /// GitHub keeps the case in which the template was named.
+    static let upperCaseCopy = GitHubRepository(
+        id: 103, fullName: "octo-student/lab1-again", ownerID: githubUserID, defaultBranch: "main",
+        isPrivate: true, templateFullName: "CS101/Lab1-Starter")
     static let manifest = """
         {"schemaVersion":1,"githubSubmission":true,"githubStarterRepository":"cs101/lab1-starter",\
         "submissionMode":"uploadOnly","testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10}
@@ -102,7 +106,7 @@ import VaporTesting
         app = try await makeTestApp(prefix: "chickadee-github-starter")
         directory = try GitHubTestApp.useSecretsDirectory(on: app, prefix: "chickadee-github-starter")
         let tarballRequests = tarballRequests
-        let all = [Self.copy, Self.other, Self.open]
+        let all = [Self.copy, Self.other, Self.open, Self.upperCaseCopy]
         // As GitHub does: the list carries no template, and a read by ID does.
         let listed = all.map { repository in
             var bare = repository
@@ -216,6 +220,28 @@ import VaporTesting
         try await withApp(app) { _ in
             try await registerApp()
             let body = try await page("?repo=\(Self.copy.id)", cookie: try await student())
+            #expect(body.contains("Submit commit 0123abc"))
+            #expect(!body.contains("not made from the starter"))
+        }
+    }
+
+    /// GitHub names are not case sensitive, so a copy of the starter named in
+    /// another case has no note.
+    @Test func aCopyNamedInAnotherCaseHasNoNote() async throws {
+        try await withApp(app) { _ in
+            try await registerApp()
+            let body = try await page("?repo=\(Self.upperCaseCopy.id)", cookie: try await student())
+            #expect(body.contains("Submit commit 0123abc"))
+            #expect(!body.contains("not made from the starter"))
+        }
+    }
+
+    /// The same holds when the instructor named the starter in another case.
+    @Test func aStarterNamedInAnotherCaseMatchesItsCopy() async throws {
+        try await withApp(app) { _ in
+            try await registerApp()
+            let manifest = Self.manifest.replacingOccurrences(of: "cs101/lab1-starter", with: "CS101/Lab1-Starter")
+            let body = try await page("?repo=\(Self.copy.id)", cookie: try await student(manifest: manifest))
             #expect(body.contains("Submit commit 0123abc"))
             #expect(!body.contains("not made from the starter"))
         }
