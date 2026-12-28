@@ -186,7 +186,156 @@ import VaporTesting
         }
     }
 
+    /// An end time stays as it was: a second End, and the end of every open
+    /// session when the flag goes off, change only the sessions still open.
+    @Test func anEndedSessionKeepsItsEndTime() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let start = Date(timeIntervalSince1970: 1_000_000)
+            func at(_ offset: TimeInterval) -> Date { start.addingTimeInterval(offset) }
+            func closedAt(_ group: UUID) async throws -> Date? {
+                try await ActivitySessionStore.session(assignmentID: f.assignmentID, groupID: group, on: app.db)?
+                    .closedAt
+            }
+            let labA = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labA, by: nil, now: start, on: app.db)
+            try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labB, by: nil, now: start, on: app.db)
+            try await ActivitySessionStore.close(labA, now: at(60), on: app.db)
+            try await ActivitySessionStore.close(labA, now: at(120), on: app.db)
+            #expect(try await closedAt(f.labA) == at(60), "a second End changes nothing")
+
+            try await ActivitySessionStore.closeOpenSessions(testSetupID: "sess_setup", now: at(180), on: app.db)
+            #expect(try await closedAt(f.labA) == at(60))
+            #expect(try await closedAt(f.labB) == at(180))
+        }
+    }
+
+    /// A reopen records who pressed Start this time, and the network of
+    /// their screen; a new session records the network too.
+    @Test func aStartRecordsThePresenterAndTheirNetwork() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let start = Date(timeIntervalSince1970: 1_000_000)
+            let first = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labA, by: f.ada, network: "10.0.0", now: start, on: app.db)
+            #expect(first.presenterNetwork == "10.0.0")
+            try await ActivitySessionStore.close(first, now: start.addingTimeInterval(60), on: app.db)
+            let reopenedAt = start.addingTimeInterval(120)
+            try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labA, by: f.alan, network: "10.0.1", now: reopenedAt,
+                on: app.db)
+
+            let stored = try #require(
+                try await ActivitySessionStore.session(assignmentID: f.assignmentID, groupID: f.labA, on: app.db))
+            #expect(stored.openedBy == f.alan)
+            #expect(stored.presenterNetwork == "10.0.1")
+            #expect(stored.openedAt == reopenedAt)
+        }
+    }
+
+    /// A screen that reports no network keeps the one on record; a new
+    /// network is stored.
+    @Test func notingThePresenterNetworkStoresOnlyANewOne() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let session = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labA, by: nil, network: "10.0.0", on: app.db)
+            func stored() async throws -> String? {
+                try await ActivitySessionStore.session(assignmentID: f.assignmentID, groupID: f.labA, on: app.db)?
+                    .presenterNetwork
+            }
+            try await ActivitySessionStore.notePresenterNetwork(nil, for: session, on: app.db)
+            #expect(try await stored() == "10.0.0")
+            try await ActivitySessionStore.notePresenterNetwork("10.0.1", for: session, on: app.db)
+            #expect(try await stored() == "10.0.1")
+        }
+    }
+
+    /// A stored flag on a kind that cannot run per group does not make it
+    /// run per group.
+    @Test func aKindThatCannotRunPerGroupDoesNotRunPerGroup() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let perGroup = try #require(try await APIAssignment.find(f.assignmentID, on: app.db))
+            #expect(try await ActivitySessionStore.runsPerGroup(perGroup, on: app.db))
+
+            let properties = TestProperties(
+                testSuites: [TestSuiteEntry(tier: .pub, script: "match.sh")], language: nil,
+                activity: ClassActivity(kind: .testsVersusImplementations, runsPerGroup: true))
+            let manifest = try #require(String(data: JSONEncoder().encode(properties), encoding: .utf8))
+            try await makeTestSetup(on: app, id: "sess_union", courseID: f.courseID, manifest: manifest)
+            let union = try await makeTestAssignment(
+                on: app, testSetupID: "sess_union", courseID: f.courseID, title: "Union")
+            #expect(try await !ActivitySessionStore.runsPerGroup(union, on: app.db))
+        }
+    }
+
     // MARK: - The student's session
+
+    /// The sessions of another assignment in the course are not this
+    /// assignment's: a join there does not play here, a submission there is
+    /// placed by its own assignment at its own time, and the end of this
+    /// setup's sessions does not end them.
+    @Test func anotherAssignmentsSessionsAreNotThisOnes() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let start = Date(timeIntervalSince1970: 1_000_000)
+            func at(_ offset: TimeInterval) -> Date { start.addingTimeInterval(offset) }
+            let setup = try #require(try await APITestSetup.find("sess_setup", on: app.db))
+            try await makeTestSetup(on: app, id: "sess_other", courseID: f.courseID, manifest: setup.manifest)
+            let otherID = try await makeTestAssignment(
+                on: app, testSetupID: "sess_other", courseID: f.courseID, title: "Other"
+            ).requireID()
+            let mine = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labA, by: nil, now: start, on: app.db)
+            let theirs = try await ActivitySessionStore.open(
+                assignmentID: otherID, groupID: f.labA, by: nil, now: start, on: app.db)
+            try await ActivitySessionStore.join(code: code(theirs, at: at(10)), userID: f.ada, now: at(10), on: app.db)
+
+            #expect(
+                try await ActivitySessionStore.sessions(assignmentID: f.assignmentID, on: app.db).map(\.id) == [mine.id]
+            )
+            #expect(
+                try await ActivitySessionStore.currentSession(
+                    assignmentID: f.assignmentID, userID: f.ada, now: at(11), on: app.db) == nil)
+            #expect(try await !ActivitySessionStore.hasJoined(assignmentID: f.assignmentID, userID: f.ada, on: app.db))
+
+            let submission = try await wrInsertSubmission(
+                id: "sess_sub", testSetupID: "sess_other", userID: f.ada, on: app)
+            submission.submittedAt = at(20)
+            try await submission.save(on: app.db)
+            let placed = try await ActivitySessionStore.sessionAtSubmission(
+                testSetupID: "sess_other", userID: f.ada, submissionID: "sess_sub", on: app.db)
+            #expect(placed?.id == theirs.id)
+
+            try await ActivitySessionStore.closeOpenSessions(testSetupID: "sess_other", now: at(30), on: app.db)
+            let mineAfter = try await ActivitySessionStore.session(
+                assignmentID: f.assignmentID, groupID: f.labA, on: app.db)
+            #expect(mineAfter?.closedAt == nil)
+            let theirsAfter = try await ActivitySessionStore.session(assignmentID: otherID, groupID: f.labA, on: app.db)
+            #expect(theirsAfter?.closedAt == at(30))
+            let placedAfterTheEnd = try await ActivitySessionStore.sessionAtSubmission(
+                testSetupID: "sess_other", userID: f.ada, submissionID: "sess_sub", on: app.db)
+            #expect(placedAfterTheEnd?.id == theirs.id, "the submission's own time places it, not the time of the read")
+        }
+    }
+
+    /// Another student's join does not place this student.
+    @Test func anotherStudentsJoinIsNotTheirs() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let session = try await ActivitySessionStore.open(
+                assignmentID: f.assignmentID, groupID: f.labA, by: nil, on: app.db)
+            try await ActivitySessionStore.join(code: code(session), userID: f.grace, on: app.db)
+
+            #expect(try await ActivitySessionStore.hasJoined(assignmentID: f.assignmentID, userID: f.grace, on: app.db))
+            #expect(try await !ActivitySessionStore.hasJoined(assignmentID: f.assignmentID, userID: f.ada, on: app.db))
+            #expect(
+                try await ActivitySessionStore.currentSession(
+                    assignmentID: f.assignmentID, userID: f.ada, now: Date().addingTimeInterval(1), on: app.db) == nil)
+        }
+    }
 
     @Test func onlyAStudentWhoJoinedPlays() async throws {
         try await withTestApp { app in
