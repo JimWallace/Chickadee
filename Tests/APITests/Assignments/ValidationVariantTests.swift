@@ -13,7 +13,8 @@
 // batch is enqueued with each variant's seed pinned in its materialization,
 // a claimed variant job delivers that seed's dataset slice, and the worker's
 // result lands on the variant row rather than on the assignment's primary
-// status.
+// status. The primary run's own result, on a non-varying manifest, sets the
+// assignment's `validationStatus`.
 
 import Fluent
 import Foundation
@@ -99,6 +100,29 @@ import VaporTesting
             .filter(\.$testSetupID == setupID)
             .sort(\.$variantIndex)
             .all()
+    }
+
+    // MARK: - The row
+
+    /// The verdict words are a wire vocabulary: `get_validation_result`
+    /// reports a variant's `status` to an agent beside the primary run's
+    /// `validationStatus`, and result ingest writes the literal "passed" or
+    /// "failed" onto the row. So each constant is pinned to its word, and a
+    /// new row records what it was given and starts pending.
+    @Test func aNewVariantRecordsItsRunAndStartsPending() async throws {
+        try await withApp(app) { _ in
+            #expect(ValidationVariant.Status.pending == "pending")
+            #expect(ValidationVariant.Status.passed == "passed")
+            #expect(ValidationVariant.Status.failed == "failed")
+
+            let variant = ValidationVariant(
+                testSetupID: "vvsetup_row", variantIndex: 2, seedHex: "ab12", submissionID: "sub_row")
+            #expect(variant.testSetupID == "vvsetup_row")
+            #expect(variant.variantIndex == 2)
+            #expect(variant.seedHex == "ab12")
+            #expect(variant.submissionID == "sub_row")
+            #expect(variant.status == "pending")
+        }
     }
 
     // MARK: - Enqueue
@@ -209,7 +233,7 @@ import VaporTesting
                 #expect(
                     files["cases.csv"]
                         == DatasetMaterializer.materialize(
-                            source: poolCSV, spec: spec, seedHex: seedHex),
+                            source: poolCSV, spec: spec, seedHex: seedHex, dealNumber: nil),
                     "the job delivers the slice a student holding this seed would get")
             }
         }
@@ -246,18 +270,109 @@ import VaporTesting
         }
     }
 
+    /// A variant result moves its own row only. The result here is for the
+    /// last row of the batch, so a verdict that went to any other row (for
+    /// example the first one that a lookup finds) leaves that row wrong.
+    @Test func aVariantResultChangesOnlyItsOwnRow() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture("own")
+            _ = try await enqueue(fx)
+            let rows = try await variantRows(fx.setupID)
+            try #require(rows.count > 1)
+            let lastSubmissionID = try #require(rows.last?.submissionID)
+
+            try await postResult(submissionID: lastSubmissionID, setupID: fx.setupID, pass: true)
+
+            let updated = try await variantRows(fx.setupID)
+            #expect(updated.last?.status == ValidationVariant.Status.passed)
+            #expect(updated.dropLast().allSatisfy { $0.status == ValidationVariant.Status.pending })
+        }
+    }
+
+    /// One worker report shape and the verdict it must give the
+    /// assignment: `passed` needs a passed build, at least one test, and no
+    /// fail, error or timeout.
+    enum VerdictCase: String, CaseIterable, Sendable {
+        case allPass, failedTest, erroredTest, timedOutTest, buildFailed, noTests
+
+        var expectedStatus: String { self == .allPass ? "passed" : "failed" }
+
+        var buildStatus: BuildStatus { self == .buildFailed ? .failed : .passed }
+
+        /// The one test's status, or nil when the run reports no tests.
+        var testStatus: TestStatus? {
+            switch self {
+            case .allPass: .pass
+            case .failedTest: .fail
+            case .erroredTest: .error
+            case .timedOutTest: .timeout
+            case .buildFailed, .noTests: nil
+            }
+        }
+    }
+
+    @Test(arguments: VerdictCase.allCases)
+    func aPrimaryValidationResultSetsTheAssignmentVerdict(_ verdict: VerdictCase) async throws {
+        try await withApp(app) { _ in
+            // A non-varying manifest: one primary run and no variant batch,
+            // so the verdict can land only on the assignment.
+            let fx = try await fixture("p\(verdict.rawValue)", manifest: plainManifest)
+            let primaryID = try await enqueue(fx)
+            #expect(try await variantRows(fx.setupID).isEmpty)
+
+            // Link the run as every validation trigger does.
+            let assignment = try #require(
+                try await APIAssignment.query(on: app.db)
+                    .filter(\.$publicID == fx.assignmentPublicID)
+                    .first())
+            assignment.validationSubmissionID = primaryID
+            assignment.validationStatus = "pending"
+            try await assignment.save(on: app.db)
+
+            try await postResult(
+                submissionID: primaryID, setupID: fx.setupID,
+                buildStatus: verdict.buildStatus, testStatus: verdict.testStatus)
+
+            let reloaded = try #require(
+                try await APIAssignment.query(on: app.db)
+                    .filter(\.$publicID == fx.assignmentPublicID)
+                    .first())
+            #expect(reloaded.validationStatus == verdict.expectedStatus)
+            #expect(reloaded.validationSubmissionID == primaryID)
+        }
+    }
+
     private func postResult(submissionID: String, setupID: String, pass: Bool) async throws {
-        let outcome = TestOutcome(
-            testName: "t1", testClass: nil, tier: .pub,
-            status: pass ? .pass : .fail,
-            shortResult: pass ? "ok" : "wrong answer", longResult: nil,
-            executionTimeMs: 1, memoryUsageBytes: nil, attemptNumber: 1,
-            isFirstPassSuccess: pass)
+        try await postResult(
+            submissionID: submissionID, setupID: setupID,
+            buildStatus: .passed, testStatus: pass ? .pass : .fail)
+    }
+
+    /// Posts one worker report through the real result route. A nil
+    /// `testStatus` reports no tests at all.
+    private func postResult(
+        submissionID: String, setupID: String, buildStatus: BuildStatus, testStatus: TestStatus?
+    ) async throws {
+        let outcomes =
+            testStatus.map { status in
+                [
+                    TestOutcome(
+                        testName: "t1", testClass: nil, tier: .pub,
+                        status: status,
+                        shortResult: status == .pass ? "ok" : "wrong answer", longResult: nil,
+                        executionTimeMs: 1, memoryUsageBytes: nil, attemptNumber: 1,
+                        isFirstPassSuccess: status == .pass)
+                ]
+            } ?? []
         let collection = TestOutcomeCollection(
             submissionID: submissionID, testSetupID: setupID, attemptNumber: 1,
-            buildStatus: .passed, compilerOutput: nil, outcomes: [outcome],
-            totalTests: 1, passCount: pass ? 1 : 0, failCount: pass ? 0 : 1,
-            errorCount: 0, timeoutCount: 0, executionTimeMs: 5,
+            buildStatus: buildStatus, compilerOutput: nil, outcomes: outcomes,
+            totalTests: outcomes.count,
+            passCount: outcomes.filter { $0.status == .pass }.count,
+            failCount: outcomes.filter { $0.status == .fail }.count,
+            errorCount: outcomes.filter { $0.status == .error }.count,
+            timeoutCount: outcomes.filter { $0.status == .timeout }.count,
+            executionTimeMs: 5,
             runnerVersion: "runner-tests/1.0", timestamp: Date())
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601

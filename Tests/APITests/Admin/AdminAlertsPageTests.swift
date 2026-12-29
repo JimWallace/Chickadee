@@ -28,4 +28,24 @@ import VaporTesting
             #expect(saved.contains("flash flash-success"))
         }
     }
+
+    /// With alerting off no rule is evaluated, so a quiet rule reads a
+    /// neutral "Not checked", not a green "OK" (UI audit #3424, finding 6).
+    @Test(arguments: [true, false])
+    func aQuietRuleIsOKOnlyWhenAlertingIsOn(enabled: Bool) async throws {
+        // `withApp` shuts down the app that `init` made; the render needs none.
+        try await withApp(app) { _ in
+            let rule = AdminAlertsRuleRow(
+                rule: "queue_depth", humanReadable: "Queue backed up", isFiring: false, lastFiredAt: nil,
+                thresholdText: "more than 50 pending")
+            let html = AlertsPage(
+                page: ElementaryPageFixtures.page(currentUser: ElementaryPageFixtures.signedInAdmin),
+                enabled: enabled, webhookURL: "", webhookURLFromEnvironment: false, rules: [rule],
+                webhookDisplay: "Not set", lastDelivery: nil, firingDays: []
+            ).render()
+            #expect(html.contains(#"<span class="tier tier-open">OK</span>"#) == enabled)
+            #expect(html.contains(#"<span class="tier">Not checked</span>"#) == !enabled)
+            #expect(html.contains(#"data-kind="ok""#) == enabled)
+        }
+    }
 }

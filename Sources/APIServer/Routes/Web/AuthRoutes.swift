@@ -164,7 +164,10 @@ struct AuthRoutes: RouteCollection {
         // bulk-enroll path may have queued course enrollments before
         // this user existed).  Errors are swallowed inside the
         // resolver — they cannot block this login.
-        await resolvePendingPreEnrollments(for: user, db: req.db, logger: req.logger)
+        let claimedCourseIDs = await resolvePendingPreEnrollments(for: user, db: req.db, logger: req.logger)
+        // A newly enrolled student gets their LEARN lab group now, in the
+        // background, rather than at the next 10-minute sweep.
+        await startLearnGroupSyncAfterClaim(courseIDs: claimedCourseIDs, application: req.application)
         return try await postLoginRedirect(for: user, req: req)
     }
 
@@ -414,11 +417,12 @@ private func revokeToken(
 /// - Otherwise redirect to /.
 func postLoginRedirect(for user: APIUser, req: Request) async throws -> Response {
     // Honor a pending OAuth authorize request the user was bounced to /login
-    // from (MCP browser flow).  Only same-origin paths are accepted, so this
-    // can't be abused as an open redirect.
+    // from (MCP browser flow).  Only same-origin paths are accepted
+    // (`isSafeLocalPath`: no `//host`, no backslash), so this can't be abused
+    // as an open redirect.
     if let returnTo = req.session.data[MCPOAuthRoutes.returnToSessionKey] {
         req.session.data[MCPOAuthRoutes.returnToSessionKey] = nil
-        if returnTo.hasPrefix("/"), !returnTo.hasPrefix("//") {
+        if isSafeLocalPath(returnTo) {
             return req.redirect(to: returnTo)
         }
     }

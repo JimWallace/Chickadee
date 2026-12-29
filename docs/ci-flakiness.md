@@ -1,6 +1,6 @@
 # CI flakiness — known families
 
-**Open: Families 2, 3, 4, 7 and 8.** These can still make a check red, and
+**Open: Families 2, 3, 4, 7, 8, 11 and 12.** These can still make a check red, and
 the cause is not fixed in this repository. **Mitigated: Family 5.** It is closed
 for monitoring since 2026-09-28, but nobody found its cause. **Fixed: Families
 1, 6, 9 and 10.**
@@ -29,6 +29,8 @@ heading for each family.
 | 8 | A test lane misses the shared `.build` cache that `build` saved (cache eviction, inferred) | open (fails fast since the guard) | A `::error` "Family 8" in the `Swift test setup` step of a test lane, after "Cache not found for input keys". Before the guard: `[N / M]` compile lines inside a `Run …Tests` step, a timeout with no `Test run with` line, and "No wedge dump was written." Other lanes on the same run passed. | Not your diff. Do not use `/rerun-failed`: the cache is gone, so it misses again. Re-run all jobs, so `build` saves again. |
 | 9 | Workbench shell e2e: the editor click after the toolbar insert latched onto a hidden cell, `smoke (chromium)` | fixed | Step `Run workbench shell e2e (chromium)`: `SHELL FAIL — locator.click: Timeout 30000ms exceeded`, waiting for `.jp-Cell.jp-mod-active .cm-content`, which resolves to a `data-language="markdown"` editor that "is not visible". Since the fix the probe fails at "timed out: the inserted code cell is active" instead. | It should not recur. A new hit means that the insert did not land: read the `smoke-diagnostics-chromium` trace. |
 | 10 | `api-tests` statement timeout from stale planner statistics in a recycled pooled schema | fixed | A `PSQLError` in a test that seeds many rows (first seen: `CourseWideResultQueryBindLimitTests.theLearnTabSummaryReadsACoursePastTheBindLimit`). The Postgres log in the job shows `canceling statement due to statement timeout` on a query that takes under 1 s locally. | It should not recur. If it does, check that the schema came from `MigratedPostgresSchemaPool` and still has autovacuum off. |
+| 11 | chromium editor kernel never reaches idle after it fetched its packages, `smoke (chromium)` | open (cause unknown; no retry) | A chromium e2e step of `smoke` fails at its kernel wait: `MARGIN FAIL — timed out: ck:kernel idle` (120 s) or `SERVER-DRIVE FAIL — kernel never reported idle` (90 s). The server log shows `xpython.wasm`, `unpack-*.wasm` and every `kernel_packages/*.tar.gz` fetched, then only `client-diagnostics` POSTs and `api/contents` polls. The notebook renders. `smoke (webkit)` passes on the same run. | Not your diff. One `rerun-failed-jobs` (it passed both times). Download `smoke-diagnostics-chromium` and record the hit in the Family 11 table. |
+| 12 | `api-tests`: the worker job of a personalized assignment has no inputs after a stall (`PersonalizationGradingParityTests`) | open (product decision needed) | `browserSeedEndpointAndWorkerJobResolveIdentically()` fails at `job.personalizedInputs == inputs` with `job.personalizedInputs → nil`; the seed matches. The `POST /api/v1/worker/request` of the test logs `job_assigned`, then the log has a gap of more than 5 s. No warning names the evaluation. | Not your diff. One `/rerun-failed`. Add the hit to the Family 12 table. Do not widen the evaluation timeout in the test. |
 
 ## Before you chase a red check
 
@@ -516,6 +518,127 @@ reach this state. A test that runs `ANALYZE` or `VACUUM` itself on a pooled
 schema can. To see the plan, run `EXPLAIN` on the statement from the log
 against a schema in the same state. `auto_explain` cannot log a cancelled
 statement.
+
+## Family 11 — chromium editor kernel never reaches idle after it fetched its packages (`smoke (chromium)`) — OPEN, cause unknown
+
+**Tells.** One chromium e2e step of `smoke` in `browser-probes.yml` waits for
+the xeus-python kernel to report idle, and the wait expires. The message
+depends on the probe:
+
+```
+MARGIN FAIL — timed out: ck:kernel idle
+SERVER-DRIVE FAIL — kernel never reported idle
+```
+
+The earlier steps of the same job booted the same kernel without a problem.
+The server log tail (printed by `run-smoke.sh`) shows the package fetches.
+In the 2026-12-08 hit, the step's `server.log` in the
+`smoke-diagnostics-chromium` artifact shows that the editor fetched `bin/xpython.wasm`, `libxeus.so`, `empack_env_meta.json`,
+`unpack-*.wasm` and every `kernel_packages/*.tar.gz` with no error. After
+that, the log has only `POST /api/v1/client-diagnostics` (202) and
+`GET /jupyterlite/api/contents` polls until the probe gives up. The 2026-12-08
+failure screenshot shows the notebook and the margin cards drawn: JupyterLab and the
+Chickadee extension are up, and only the kernel is not. `smoke (webkit)`
+passes on the same run.
+
+**Seen.**
+
+| Date | Run | Ref | Step |
+|---|---|---|---|
+| 2026-12-04 | 47374744496, attempt 1 (job 145190744294) | `main`, scheduled | server drive e2e; attempt 2 passed |
+| 2026-12-08 | 48145173261, attempt 1 (job 147760599974) | `main`, scheduled | workbench margin e2e; attempt 2 passed |
+
+**What is known.** It is not a regression in one change: the 2026-12-04 hit
+did not repeat on a re-run, and the four scheduled runs between the two hits
+were green. It is not Family 9 (no click on a hidden editor) and not the
+`GRADED FAIL` caption race of 2026-12-02 (run 46813166866), which #3344 fixed.
+The shape matches the `bootStall` class of Family 2 (the kernel loads and
+never reaches idle), but on chromium, where Family 2 says a hang is rarer.
+Chromium legs of `smoke` have no retry, so one hit makes the gate red.
+
+**What is not known.** Why the kernel stops between the package unpack and
+idle. The two hits above have no browser console and no `kernel_phase`
+events, and the server does not log the body of the `client-diagnostics`
+beacons. Since 2026-12-09 each probe prints a "kernel-boot diagnostics"
+block on a kernel-wait timeout
+(`Tools/editor-smoke-test/kernel-boot-diagnostics.mjs`): the kernel-diag
+events that the editor posted (`window.__ckKernelDiag`) and the console of
+the page, its frames and the kernel worker. The next step is to read that
+block at the next hit: the last `kernel_phase` and any `kernel_error` show
+where the boot stopped, and the worker console shows why.
+
+**Handling.** Not your diff. Re-run the failed jobs once. Add the hit to the
+table. Do not add a chromium retry or a longer kernel wait to make it green:
+both hide the hang that this family is.
+
+## Family 12 — `api-tests`: the worker job of a personalized assignment has no inputs after a stall (`PersonalizationGradingParityTests`) — OPEN, product decision needed
+
+**Tells.** In `api-tests`, one test fails:
+
+```
+✘ Test browserSeedEndpointAndWorkerJobResolveIdentically() recorded an issue at PersonalizationGradingParityTests.swift:112:21: Expectation failed: job.personalizedInputs == inputs
+↳   job.personalizedInputs → nil
+↳   inputs → ["k": "6064"]
+```
+
+The seed assertion before it passes. In the server log, the
+`POST /api/v1/worker/request` of the test logs `runner_polled`,
+`assignment_requirements_loaded` and `job_assigned`. Then the log of the
+whole process stops for more than 5 s. No line names the evaluation.
+
+**Seen.**
+
+| Date | Run | Ref | Notes |
+|---|---|---|---|
+| 2026-12-10 | 48483174801, attempt 1 (job 148943675338) | PR #3407 (`steward/mutation-deeper-2026-12-09`), tests-only | attempt 2 passed |
+
+**Cause.** The worker claim evaluates the `=` expressions of the manifest in
+a `python3` subprocess (`PersonalizationEvaluator.evaluate`). The subprocess
+has a wall-clock limit of 5 s for Python, R, Lua and Octave
+(`defaultTimeoutSeconds`). In the 2026-12-10 hit, the browser seed request
+evaluated the same expression with no problem. One line later, at 06:17:35,
+the worker request logged `job_assigned` and started its evaluation. The next
+server line came at 06:17:48. GitHub received every line between 06:17:35 and
+06:17:48 in one block. Thus the process (or the host) stopped for about 13 s.
+The `[ci-pressure]` sampler shows the same stop: its 30 s sample after
+06:17:29 came 40 s later, and the next one reads `scopes=0.0/min` with
+`cpu_some=76%`. The 5 s limit probably expired during the stop, and the evaluator
+threw `timedOut`. The spawn gate (`spawnGate`) is not the cause: an
+evaluation can wait in its queue, but the timeout starts only after the
+wait.
+
+The evaluator throws, but nothing reports it.
+`PersonalizationSubstitution.resolve` catches every error and records it in
+`Resolution.evaluationError`. `gradingInputs` reads only the evaluated values
+and returns nil. `WorkerJobRoutes` then sends the job with
+`personalizedInputs: nil` and writes no log line. The log cannot show which
+error it was, because no code logs it. The timing makes `timedOut` the
+probable error.
+
+**Effect in production.** This is not only a test problem. When a loaded
+server stops for 5 s during a claim, the runner gets a job with no
+`_ck_inputs` file. Each generated script that reads a per-student value then
+fails closed (the doc comment of `gradingInputs` states this). The student gets a fail that the submission did not cause, and
+no log line shows why. The browser seed endpoint has the same fallback.
+
+**Decision for the maintainer.** The test is correct: it finds a real
+fallback. Do not change the test. The product needs one of these:
+
+1. Make the claim fail when an evaluation error occurs. Throw
+   `WorkerJobError.internalInconsistency`, as the claim does when the dataset
+   deal number fails. The stale-claim sweep then retries the job. Cost: a
+   broken expression (not a stall) makes every claim of that assignment fail
+   until an instructor fixes it.
+2. Try the evaluation again once, on `timedOut` only, before the claim sends
+   the job. Cost: a claim can take two timeouts, up to about 14 s for Python.
+3. Only log the `evaluationError` on both grading paths. Cost: the wrong
+   grade stays; only the diagnosis becomes possible.
+
+Each choice also needs a log line that names the error, so that the next hit
+shows the cause directly.
+
+**Handling.** Not your diff. Re-run the failed jobs once. Add the hit to the
+table. Do not widen the timeout or loosen the assertion in the test.
 
 ## Structural problems → current state
 

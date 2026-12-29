@@ -44,6 +44,7 @@ import Testing
         #expect(isLikelyTestSuiteScript(name: "check", leadingText: "#!/usr/bin/env bash\n"))
         #expect(isLikelyTestSuiteScript(name: "check", leadingText: "#!/usr/bin/env python3\n"))
         #expect(isLikelyTestSuiteScript(name: "check", leadingText: "#!/usr/bin/env lua\n"))
+        #expect(!isLikelyTestSuiteScript(name: "check", leadingText: "#!/usr/bin/env ruby\n"))
         #expect(!isLikelyTestSuiteScript(name: "notes", leadingText: "echo no shebang\n"))
         #expect(!isLikelyTestSuiteScript(name: "notes", leadingText: ""))
     }

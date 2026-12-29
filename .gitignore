@@ -69,6 +69,11 @@ Tools/vendor/node_modules/
 # probe means the code changed rather than Playwright did.
 Tools/browser-grading-smoke/node_modules/
 
+# MCP conformance suite (Tools/mcp-conformance): package.json and the lockfile
+# are checked in, so every run tests against the same scenarios and the
+# expected-failures baselines stay true.
+Tools/mcp-conformance/node_modules/
+
 # Visual-regression working dirs (Tools/visual-regression; committed baselines
 # live in Tools/visual-regression/baselines/).
 Tools/visual-regression/node_modules/
@@ -101,3 +106,8 @@ __pycache__/
 # LLVM coverage output. A test run built with coverage writes default.profraw
 # into the working directory; a 9 MB copy reached main by accident in #1558.
 *.profraw
+
+# Written on the host by scripts/db-major-upgrade.sh: the db image and volume
+# pin, and the lock that exists while an upgrade has the app down.
+docker-compose.db.yml
+.db-upgrade.lock

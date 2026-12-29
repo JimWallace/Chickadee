@@ -115,4 +115,42 @@ import Testing
             ) { _ in [] }
         }
     }
+
+    /// The refusal is logged as a warning. The address goes in the `ip`
+    /// metadata key and not in the message, because the admin `query_logs`
+    /// buffer redacts that key.
+    @Test("a refused address is logged as a warning with the address in its ip metadata only")
+    func refusalIsLoggedWithTheAddressInMetadata() async {
+        let log = CapturedLog()
+        await #expect(throws: SupportFileFetchError.blockedAddress(host: "files.example.org", ip: "10.0.0.5")) {
+            _ = try await SupportFileURLFetcher.pinnedDNSOverride(
+                urlString: "https://files.example.org/data.csv", host: "files.example.org", logger: log.logger
+            ) { _ in ["93.184.216.34", "10.0.0.5"] }
+        }
+        let record = log.record(.warning, containing: "mcp.support_file_fetch.blocked")
+        #expect(record?.message == "mcp.support_file_fetch.blocked host=files.example.org")
+        #expect(record?.metadata["ip"] == "10.0.0.5")
+    }
+
+    // MARK: - The client configuration
+
+    /// AsyncHTTPClient keeps the redirect mode internal, so the test reads it
+    /// by reflection. If the library renames the field, the test fails: it
+    /// cannot pass without seeing `disallow`.
+    @Test("the client follows no redirect, so a public URL cannot 302 to an internal address")
+    func clientFollowsNoRedirect() throws {
+        let configuration = SupportFileURLFetcher.clientConfiguration(dnsOverride: [:])
+        let mode = try #require(
+            Mirror(reflecting: configuration.redirectConfiguration).children.first { $0.label == "mode" })
+        #expect(String(describing: mode.value) == "disallow")
+    }
+
+    @Test("the client has a connect and a read timeout, so a stalled host cannot hold the fetch")
+    func clientHasTimeouts() {
+        let configuration = SupportFileURLFetcher.clientConfiguration(dnsOverride: [:])
+        #expect(configuration.timeout.connect == SupportFileURLFetcher.connectTimeout)
+        #expect(configuration.timeout.read == SupportFileURLFetcher.readTimeout)
+        #expect(SupportFileURLFetcher.connectTimeout < SupportFileURLFetcher.overallTimeout)
+        #expect(SupportFileURLFetcher.readTimeout < SupportFileURLFetcher.overallTimeout)
+    }
 }

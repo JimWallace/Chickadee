@@ -31,8 +31,12 @@ issues, deeper sweeps, and improvements to the nightly tests and to itself.
 
 ## Rules every job follows
 
-- Read the root `CLAUDE.md` first and load the `steward` skill before
-  driving a pull request.
+- Read the root `CLAUDE.md` first, and read `.claude/skills/steward/SKILL.md`
+  before driving a pull request. Read it with the Read tool. Do not call the
+  Skill tool or `/steward` for it: that name also belongs to a built-in
+  Claude Code skill that watches a pull request, and the built-in one wins.
+  It starts only from a line that a person types, so an unattended run that
+  calls it stops at once (the nights of 2026-11-26 and 2026-11-30).
 - Every pull request carries the `steward` label and a branch named
   `steward/<job>-<date>`, unless its procedure names another branch (the
   performance job does). Every pull request is authored by the
@@ -58,18 +62,26 @@ issues, deeper sweeps, and improvements to the nightly tests and to itself.
   one that a workflow opened, and leave it waiting. An open `minor-needed`
   issue is the maintainer's; list it in the report.
 - The maintainer approved this merge policy for the nightly task
-  (2026-11-13). The `steward` skill grants no merge rights of its own; the
+  (2026-11-13). The steward guidance file grants no merge rights of its own; the
   policy rests on that approval and on the task's permission settings.
 - Never skip, disable or quarantine a test, and never loosen a check, to get
   green. A job gets one re-run at most. No empty commits, and no closing and
   reopening a pull request to kick CI.
-- Do not edit an existing file under `Tests/`; the ask-before-test-edit hook
-  denies it when no person answers prompts. Add a new test file, or name the
-  exact edit in the night report and leave that change for the maintainer.
+- You may edit, merge, move and remove existing files under `Tests/` (the
+  maintainer's decision, 2026-11-21). The ask-before-test-edit hook lets a
+  change through on a `steward/` branch only, so do test work on that
+  branch, never on `main` or in the run's own checkout. Extend the suite
+  that already tests a type: do not add a `FooGapTests`, `FooRefusalTests`
+  or `FooEdgeTests` beside `FooTests`. Use the shared helpers in
+  `Tests/TestSupport` and the `Tests/APITests` top level; when a helper you
+  need is private to one file, move it there instead of copying it. A
+  change that weakens or removes an assertion is still the "never loosen a
+  check" rule above: make it only when the behaviour it pins was removed on
+  purpose, and say so in the pull request body.
 - One changelog fragment per pull request in `changelog.d/`. Never touch
   `VERSION`, `Sources/Core/ChickadeeVersion.swift` or `CHANGELOG.md`.
 - Write pull request bodies, issues and comments in ASD-STE100 English, as
-  the `steward` skill says, and end each with the Claude Code footer.
+  `.claude/skills/steward/SKILL.md` says, and end each with the Claude Code footer.
 - Each job ends with a short result (found, opened, merged, left for the
   maintainer) that goes into the night report.
 

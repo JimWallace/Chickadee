@@ -44,6 +44,18 @@ import VaporTesting
         return users
     }
 
+    /// The web routes app with the live board's clock pinned. The tag and the
+    /// roster snapshot both include a 30-second time bucket, so on the wall
+    /// clock two refreshes could fall either side of a bucket edge and get
+    /// different tags; a pinned clock keeps every refresh of a test in one
+    /// bucket.
+    private func withBoardApp(_ body: (Application) async throws -> Void) async throws {
+        try await withTestApp { app in
+            app.liveBoardClock = .fixed(at: Date(timeIntervalSince1970: 1_800_000_000))
+            try await body(app)
+        }
+    }
+
     private func refresh(
         _ path: String, cookie: String, etag: String? = nil, on app: Application
     ) async throws -> TestResponse {
@@ -56,7 +68,7 @@ import VaporTesting
     // MARK: - The refresh
 
     @Test func anUnchangedBoardIsAnswered304() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             try await seedBoard(on: app, setupID: "lbr_304")
             let path = "/testsetups/lbr_304/leaderboard?fragment=body"
@@ -74,7 +86,7 @@ import VaporTesting
     }
 
     @Test func aNewBestChangesTheTagAndTheRows() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             let users = try await seedBoard(on: app, setupID: "lbr_new")
             let path = "/testsetups/lbr_new/leaderboard?fragment=body"
@@ -96,7 +108,7 @@ import VaporTesting
     }
 
     @Test func aStaffTagChangesWithASubmissionThatSetsNoBest() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             let cookie = try await wrLoginAsInstructor(on: app)
             let instructor = try #require(
                 try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first())
@@ -117,7 +129,7 @@ import VaporTesting
     }
 
     @Test func eachViewerHasTheirOwnTag() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             try await seedBoard(on: app, setupID: "lbr_own")
             let window = try await refresh(
@@ -129,7 +141,7 @@ import VaporTesting
     }
 
     @Test func aBoardWithAHillIsBuiltEveryTime() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             try await seedBoard(
                 on: app, setupID: "lbr_hill",
@@ -143,7 +155,7 @@ import VaporTesting
     // MARK: - The shared snapshot
 
     @Test func aBoardFromTheSnapshotMatchesOneFromTheDatabase() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             _ = try await wrLoginAsStudent(on: app)
             let users = try await seedBoard(on: app, setupID: "lbr_parity", classmates: 6)
             let setup = try #require(try await APITestSetup.find("lbr_parity", on: app.db))
@@ -176,7 +188,7 @@ import VaporTesting
     }
 
     @Test func aSnapshotThatMissesARankedStudentIsNotUsed() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             _ = try await wrLoginAsStudent(on: app)
             let users = try await seedBoard(on: app, setupID: "lbr_miss")
             let setup = try #require(try await APITestSetup.find("lbr_miss", on: app.db))
@@ -192,7 +204,7 @@ import VaporTesting
     }
 
     @Test func theDigestFollowsAHandle() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             _ = try await wrLoginAsStudent(on: app)
             let users = try await seedBoard(on: app, setupID: "lbr_digest")
             let setup = try #require(try await APITestSetup.find("lbr_digest", on: app.db))
@@ -245,6 +257,116 @@ import VaporTesting
         }
         let snapshot = try await snapshots.snapshot(testSetupID: "s", groupID: nil, fingerprint: "f") { empty }
         #expect(snapshot.digest == "d")
+    }
+
+    // MARK: - The fingerprint
+
+    @Test func theRowsTokenRoundsOnlyTheLastBitsOfTheSum() {
+        func fingerprint(
+            count: Int = 2, sum: Double = 0.3, latest: Double = 1_800_000_000.25, staff: String? = nil
+        ) -> LiveBoardFingerprint {
+            LiveBoardFingerprint(entryCount: count, metricSum: sum, latestReachedAt: latest, staffCounts: staff)
+        }
+        let base = fingerprint()
+        // Postgres can add the rows in another order, which changes only
+        // the last bits of the sum.
+        #expect(0.1 + 0.2 != 0.3)
+        #expect(fingerprint(sum: 0.1 + 0.2).rowsToken == base.rowsToken)
+        let variants = [
+            fingerprint(count: 3),
+            fingerprint(sum: 0.300_01),
+            fingerprint(latest: 1_800_000_000.5),
+        ]
+        for variant in variants {
+            #expect(variant.rowsToken != base.rowsToken, "\(variant)")
+        }
+        #expect(base.token == base.rowsToken)
+        let staff = fingerprint(staff: "4:9")
+        #expect(staff.rowsToken == base.rowsToken)
+        #expect(staff.token == "\(base.rowsToken):4:9")
+    }
+
+    @Test func theFingerprintReadsOnlyItsOwnBoard() async throws {
+        try await withBoardApp { app in
+            let user = try await makeTestUser(on: app, username: "lbr_fp_user", role: "student")
+            let userID = try user.requireID()
+            try await wrInsertSetup(id: "lbr_fp", on: app)
+            try await wrInsertSetup(id: "lbr_fp_other", on: app)
+            let reached = Date(timeIntervalSince1970: 1_800_000_000.5)
+            try await APILeaderboardEntry(
+                testSetupID: "lbr_fp", userID: userID, submissionID: "lbr_fp_a", metric: 12.5, reachedAt: reached
+            ).save(on: app.db)
+            try await APILeaderboardEntry(
+                testSetupID: "lbr_fp_other", userID: userID, submissionID: "lbr_fp_b", metric: 900,
+                reachedAt: reached.addingTimeInterval(3600)
+            ).save(on: app.db)
+            let groupA = UUID()
+            for (group, metric, offset) in [(groupA, 4.0, 60.0), (groupA, 3.0, 30.0), (UUID(), 50.0, 7200.0)] {
+                let row = APIGroupLeaderboardEntry()
+                row.testSetupID = "lbr_fp"
+                row.groupID = group
+                row.userID = try await makeTestUser(
+                    on: app, username: "lbr_fp_\(Int(metric))", role: "student"
+                ).requireID()
+                row.submissionID = "lbr_fp_g\(Int(metric))"
+                row.metric = metric
+                row.reachedAt = reached.addingTimeInterval(offset)
+                try await row.save(on: app.db)
+            }
+
+            let board = try #require(
+                try await LiveBoardFingerprint.read(
+                    testSetupID: "lbr_fp", groupID: nil, staffCountsIn: nil, on: app.db))
+            #expect(board.entryCount == 1)
+            #expect(board.metricSum == 12.5)
+            #expect(board.latestReachedAt == reached.timeIntervalSince1970)
+            #expect(board.staffCounts == nil)
+
+            let group = try #require(
+                try await LiveBoardFingerprint.read(
+                    testSetupID: "lbr_fp", groupID: groupA, staffCountsIn: nil, on: app.db))
+            #expect(group.entryCount == 2)
+            #expect(group.metricSum == 7)
+            #expect(group.latestReachedAt == reached.addingTimeInterval(60).timeIntervalSince1970)
+
+            let empty = try #require(
+                try await LiveBoardFingerprint.read(
+                    testSetupID: "lbr_fp_none", groupID: nil, staffCountsIn: nil, on: app.db))
+            #expect(empty == LiveBoardFingerprint(entryCount: 0, metricSum: 0, latestReachedAt: 0, staffCounts: nil))
+        }
+    }
+
+    @Test func theStaffCountsAreTheSetupsSubmissionsAndTheCoursesEnrollments() async throws {
+        try await withBoardApp { app in
+            let setup = try await wrInsertSetup(id: "lbr_fpc", on: app)
+            try await wrInsertSetup(id: "lbr_fpc_other", on: app)
+            let other = try await makeTestCourse(on: app, code: "LBRFP2")
+            var users: [APIUser] = []
+            for index in 0..<3 {
+                let user = try await makeTestUser(on: app, username: "lbr_fpc_\(index)", role: "student")
+                try await wrEnrollUser(user, on: app)
+                users.append(user)
+            }
+            try await APICourseEnrollment(
+                userID: try users[0].requireID(), courseID: try other.requireID(), role: .student
+            ).save(on: app.db)
+            for index in 0..<2 {
+                _ = try await makeTestSubmission(
+                    on: app, id: "lbr_fpc_s\(index)", setupID: "lbr_fpc", userID: try users[index].requireID())
+            }
+            for index in 0..<4 {
+                _ = try await makeTestSubmission(
+                    on: app, id: "lbr_fpc_o\(index)", setupID: "lbr_fpc_other", userID: try users[0].requireID())
+            }
+            let enrolled = try await APICourseEnrollment.query(on: app.db)
+                .filter(\.$course.$id == setup.courseID).count()
+            #expect(enrolled != 2)
+
+            let fingerprint = try #require(
+                try await LiveBoardFingerprint.read(
+                    testSetupID: "lbr_fpc", groupID: nil, staffCountsIn: setup.courseID, on: app.db))
+            #expect(fingerprint.staffCounts == "2:\(enrolled)")
+        }
     }
 
     // MARK: - The pieces
@@ -315,8 +437,28 @@ import VaporTesting
         #expect(PresentModePresentation.pollUntil(ClassActivity(kind: .bestMetric), now: now) == fourHours)
     }
 
+    /// The refresh reads the app's clock, not the wall clock: the next bucket
+    /// on that clock changes the tag, so the old one is no longer a 304.
+    @Test func theTagFollowsTheAppsClock() async throws {
+        try await withBoardApp { app in
+            let cookie = try await wrLoginAsStudent(on: app)
+            try await seedBoard(on: app, setupID: "lbr_clock")
+            let path = "/testsetups/lbr_clock/leaderboard?fragment=body"
+
+            let first = try await refresh(path, cookie: cookie, on: app)
+            let etag = try #require(first.headers.first(name: .eTag))
+            #expect(try await refresh(path, cookie: cookie, etag: etag, on: app).status == .notModified)
+
+            app.liveBoardClock = .fixed(
+                at: Date(timeIntervalSince1970: 1_800_000_000 + LiveBoardETag.bucketSeconds))
+            let later = try await refresh(path, cookie: cookie, etag: etag, on: app)
+            #expect(later.status == .ok)
+            #expect(later.headers.first(name: .eTag) != etag)
+        }
+    }
+
     @Test func theWallsRefreshIsAnswered304Too() async throws {
-        try await withWebRoutesApp { app in
+        try await withBoardApp { app in
             let cookie = try await wrLoginAsInstructor(on: app)
             let instructor = try #require(
                 try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first())

@@ -18,6 +18,7 @@
 import Core
 import Fluent
 import Foundation
+import NIOFoundationCompat
 import Vapor
 
 extension CourseAdminRoutes {
@@ -66,9 +67,66 @@ extension CourseAdminRoutes {
             throw Self.webError(error)
         }
         let sectionID = try await resolveSectionID(body.sectionID, courseID: courseID, db: req.db)
+        // Validate the uploads before the item is saved, so a refused file
+        // leaves no item behind (#3214).
+        let uploads = try Self.validatedUploads(body.attachmentFiles)
         let item = try await CourseContentService.create(
             draft, courseID: courseID, sectionID: sectionID, on: req.db)
-        try await storeUploadedAttachments(body.attachmentFiles, for: item, req: req)
+        do {
+            try await storeAttachments(uploads, for: item, req: req)
+        } catch {
+            // A write that fails after validation removes the new item and
+            // any file already written, so the create is all or nothing.
+            try? await CourseContentService.delete(item, application: req.application, on: req.db)
+            throw error
+        }
+        return req.redirect(to: "/instructor")
+    }
+
+    // MARK: - POST /instructor/content-items/lecture
+
+    /// The add-lecture-notebook form (docs/lecture-notebooks.md).
+    struct LectureNotebookFormBody: Content {
+        var title: String
+        /// An `AssignmentLanguage` raw value with an editor kernel. Required.
+        var language: String?
+        var description: String?
+        var sectionID: String?
+        /// "true" or "false" (default: hidden, so a lecture can be prepared
+        /// ahead of class).
+        var isPublished: String?
+        /// The `.ipynb`; an empty part seeds a blank notebook.
+        var notebookFile: File?
+    }
+
+    @Sendable
+    func createLectureNotebook(req: Request) async throws -> Response {
+        let user = try req.auth.require(APIUser.self)
+        let courseID = try await req.requireActiveCourseForWrite(
+            user, atLeast: CourseRoleFloor.manageContentItems, action: "managing content items"
+        ).requireID()
+        let body = try await req.decodeContent(LectureNotebookFormBody.self)
+        let draft: ContentItemDraft
+        let language: AssignmentLanguage
+        do {
+            draft = try ContentItemDraft(
+                title: body.title, kind: ContentItemKind.notebook.rawValue, links: [],
+                description: body.description, updatedLabel: nil, isPublished: body.isPublished == "true")
+            language = try LectureNotebookService.parseLanguage(body.language)
+        } catch {
+            throw Self.webError(error)
+        }
+        let sectionID = try await resolveSectionID(body.sectionID, courseID: courseID, db: req.db)
+        let upload = body.notebookFile.flatMap { file in
+            file.data.readableBytes > 0 ? Data(file.data.readableBytesView) : nil
+        }
+        do {
+            _ = try await LectureNotebookService.create(
+                draft, language: language, notebookData: upload, in: (courseID, sectionID),
+                setupsDirectory: req.application.testSetupsDirectory, on: req.db)
+        } catch let error as CourseContentError {
+            throw Self.webError(error)
+        }
         return req.redirect(to: "/instructor")
     }
 
@@ -103,7 +161,7 @@ extension CourseAdminRoutes {
         } catch let error as CourseContentError {
             throw Self.webError(error)
         }
-        try await storeUploadedAttachments(body.attachmentFiles, for: item, req: req)
+        try await storeAttachments(Self.validatedUploads(body.attachmentFiles), for: item, req: req)
         return req.redirect(to: "/instructor")
     }
 
@@ -238,20 +296,18 @@ extension CourseAdminRoutes {
         return item
     }
 
-    /// Stores any uploaded attachment files on the item. Pre-validates the whole
-    /// batch (name / type / size) before writing any, so a bad file never leaves
-    /// partial files on disk, then appends to the item's existing attachments and
-    /// re-saves. No-op when no (non-empty) files were posted — an untouched file
-    /// input posts an empty part.
-    private func storeUploadedAttachments(
-        _ files: MultipartFileList?, for item: APICourseContentItem, req: Request
-    ) async throws {
-        guard let itemID = item.id, let files, !files.files.isEmpty else { return }
+    /// The posted attachment files, each validated (name / type / size) before
+    /// any is written, so a bad file never leaves partial files on disk or,
+    /// on create, an item with no attachments. An untouched file input posts
+    /// an empty part, which is dropped.
+    private static func validatedUploads(
+        _ files: MultipartFileList?
+    ) throws -> [(name: String, bytes: Data)] {
+        guard let files else { return [] }
         let candidates: [(name: String, bytes: Data)] = files.files.compactMap { file in
             let bytes = Data(file.data.readableBytesView)
             return bytes.isEmpty ? nil : (file.filename, bytes)
         }
-        guard !candidates.isEmpty else { return }
         do {
             for candidate in candidates {
                 try ContentAttachmentStore.validate(bytes: candidate.bytes, originalName: candidate.name)
@@ -259,6 +315,15 @@ extension CourseAdminRoutes {
         } catch let error as ContentAttachmentStore.StoreError {
             throw AppError.invalidParameter(name: "attachmentFiles", reason: error.reason)
         }
+        return candidates
+    }
+
+    /// Stores already validated uploads on the item, appended to its existing
+    /// attachments, and re-saves it. No-op when there are none.
+    private func storeAttachments(
+        _ candidates: [(name: String, bytes: Data)], for item: APICourseContentItem, req: Request
+    ) async throws {
+        guard let itemID = item.id, !candidates.isEmpty else { return }
         var attachments = item.attachments
         var nextOrder = (attachments.map(\.sortOrder).max() ?? 0) + 1
         for candidate in candidates {

@@ -26,7 +26,7 @@ import VaporTesting
     // MARK: - Upsert
 
     @Test func overridePostCreatesAndUpdatesRow() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -86,7 +86,7 @@ import VaporTesting
     // MARK: - Delete
 
     @Test func overrideDeleteRemovesRow() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -125,7 +125,7 @@ import VaporTesting
     // MARK: - Validation
 
     @Test func overrideRejectsOutOfRangePercent() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -161,7 +161,7 @@ import VaporTesting
     // MARK: - BrightSpace re-sync flag
 
     @Test func settingOverrideReflagsResultsForSync() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -205,10 +205,41 @@ import VaporTesting
         }
     }
 
+    /// A student with no submission has no result to flag, so the override
+    /// row carries the pending flag. A second change keeps the first
+    /// pending-since time, so the row keeps its place in the sweep queue.
+    @Test func anOverrideWithoutASubmissionCarriesThePendingFlagAndKeepsItsTime() async throws {
+        try await withTestApp { app in
+            let student = try await arInsertStudent(username: "ovr_nosub_student", on: app)
+            try await arInsertSetup(id: "ovr_nosub_setup", on: app)
+            let studentID = try student.requireID()
+            let row: () async throws -> APIGradeOverride = {
+                try #require(
+                    try await APIGradeOverride.query(on: app.db)
+                        .filter(\.$testSetupID == "ovr_nosub_setup").first())
+            }
+
+            try await applyGradeOverride(
+                testSetupID: "ovr_nosub_setup", studentUserID: studentID,
+                percent: 70, note: nil, grantedByUserID: nil, on: app.db)
+            let first = try await row()
+            #expect(first.brightspaceSyncPending == true)
+            let since = try #require(first.brightspacePendingSince)
+
+            try await applyGradeOverride(
+                testSetupID: "ovr_nosub_setup", studentUserID: studentID,
+                percent: 80, note: nil, grantedByUserID: nil, on: app.db)
+            let second = try await row()
+            #expect(second.overridePercent == 80)
+            #expect(second.brightspaceSyncPending == true)
+            #expect(second.brightspacePendingSince.map { abs($0.timeIntervalSince(since)) < 0.001 } == true)
+        }
+    }
+
     // MARK: - Page rendering
 
     @Test func groupedPageShowsOverrideValueAndTag() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
 
             let student = try await arInsertStudent(username: "ovr_render_student", on: app)
@@ -241,7 +272,7 @@ import VaporTesting
     // MARK: - Instructor roster + median
 
     @Test func overrideReplacesGradeOnInstructorRosterAndMedian() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
 
             let student = try await arInsertStudent(username: "ovr_roster_student", on: app)
@@ -293,7 +324,7 @@ import VaporTesting
         // both exist for the same submission, the CSV must export the higher grade.
         // "Highest grade wins" — a worker regrading must never lower the student's
         // exported mark.
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let manifest = """
@@ -352,7 +383,7 @@ import VaporTesting
     @Test func overrideWithoutSubmissionAppearsInGradesCSV() async throws {
         // A student who never submitted but has a manual grade override must still
         // appear in the CSV with the override points, not a blank cell.
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let manifest = """
@@ -393,7 +424,7 @@ import VaporTesting
     }
 
     @Test func overrideAppliedToGradesCSVAsPoints() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
 
             // Setup whose suite is worth 4 points, so a 50% override = 2.0 pts.
@@ -450,7 +481,7 @@ import VaporTesting
     // MARK: - Student submission page banner
 
     @Test func overrideBannerShownOnSubmissionPage() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             let student = try await wrStudentUser(on: app)
             try await wrEnrollUser(student, on: app)
@@ -497,7 +528,7 @@ import VaporTesting
     // grouped per-student page exercised above.
 
     @Test func rosterOverridePostCreatesAndUpdatesRow() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -557,7 +588,7 @@ import VaporTesting
     }
 
     @Test func rosterOverrideDeleteRemovesRow() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -592,7 +623,7 @@ import VaporTesting
     }
 
     @Test func rosterOverrideRejectsOutOfRangePercent() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -623,7 +654,7 @@ import VaporTesting
     }
 
     @Test func rosterOverrideRejectsUnenrolledStudent() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -654,8 +685,41 @@ import VaporTesting
         }
     }
 
+    /// The roster's per-student actions resolve the path id first. An id that
+    /// names no user, and an id that is not a UUID, are 404 on each action,
+    /// and no override row is written.
+    @Test(arguments: ["grade-override", "grade-override/delete", "regrant-reveal-token"])
+    func rosterActionsRejectAnIDThatNamesNoUser(action: String) async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await arInsertSetup(id: "roster_ovr_ghost_setup", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "roster_ovr_ghost_setup", title: "Roster Ghost", isOpen: true, on: app
+            )
+
+            for studentID in [UUID().uuidString, "not-a-uuid"] {
+                try await app.asyncTest(
+                    .POST,
+                    "/instructor/\(assignment.publicID)/students/\(studentID)/\(action)",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: sessionCookie)
+                        try req.content.encode(["_csrf": csrf, "overridePercent": "80"], as: .urlEncodedForm)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == .notFound, "\(action) for \(studentID)")
+                    }
+                )
+            }
+            let count = try await APIGradeOverride.query(on: app.db)
+                .filter(\.$testSetupID == "roster_ovr_ghost_setup")
+                .count()
+            #expect(count == 0)
+        }
+    }
+
     @Test func rosterRendersOverrideControl() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
 
             let student = try await arInsertStudent(username: "roster_ctrl_student", on: app)

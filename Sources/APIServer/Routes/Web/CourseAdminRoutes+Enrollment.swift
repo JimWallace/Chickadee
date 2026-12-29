@@ -308,6 +308,14 @@ extension CourseAdminRoutes {
         if !alreadyEnrolled {
             try await saveSeededEnrollment(for: user, courseID: courseID, on: req.db)
         }
+        // The LEARN lab recorded while they were pending (docs/lab-groups.md,
+        // "Pending students"), before the delete drops the placement.
+        // Best-effort, as at sign-in: the LEARN sync places them anyway.
+        do {
+            try await CourseGroupStore.placeClaimedStudent(userID: userID, preEnrollmentID: preID, on: req.db)
+        } catch {
+            req.logger.warning("Register: pending lab placement failed in course \(courseID): \(error)")
+        }
         try await preEnrollment.delete(on: req.db)
 
         await AuditLogger.record(

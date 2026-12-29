@@ -22,6 +22,7 @@ import { chromium, webkit, firefox } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { seedAssignment } from "./seed.mjs";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 
 const BROWSERS = { chromium, webkit, firefox };
 const browserName = process.env.SMOKE_BROWSER || "chromium";
@@ -82,6 +83,7 @@ async function main() {
       if (d && typeof d.ck === "string" && (d.ck.startsWith("ck:") || d.ck === "kernel-diag")) window.__ck.push(d);
     });
   });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
   context.on("page", (p) => p.close().catch(() => {}));
   const finish = async (code) => { await browser.close(); process.exit(code); };
@@ -109,14 +111,14 @@ async function main() {
     if (/\/login/.test(page.url())) return fail("redirected to login");
 
     // (1) The extension is loaded and reports the kernel.
-    await waitFor("ck:kernel idle", async () => (await events("ck:kernel")).some((d) => d.status === "idle"), KERNEL_BOOT_MS);
+    await kernelBoot.guard(page, waitFor("ck:kernel idle", async () => (await events("ck:kernel")).some((d) => d.status === "idle"), KERNEL_BOOT_MS));
     const chip = await page.locator("#nb-kernel-chip").getAttribute("data-state");
     console.log(`kernel chip: ${chip}`);
     if (chip !== "idle" && chip !== "busy") return fail(`kernel chip reads ${chip}, not idle`);
     // The hidden notebook toolbar keeps the execution indicator, so the boot
     // diagnostics still see the kernel come up, and the loading panel goes.
-    await waitFor("kernel-diag kernel_idle", async () =>
-      (await events("kernel-diag")).some((d) => d.kind === "kernel_phase" && d.source === "kernel_idle"));
+    await kernelBoot.guard(page, waitFor("kernel-diag kernel_idle", async () =>
+      (await events("kernel-diag")).some((d) => d.kind === "kernel_phase" && d.source === "kernel_idle")));
     await waitFor("loading panel closed", async () => !(await page.locator("#nb-boot").isVisible()));
     await shot("booted");
 

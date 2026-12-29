@@ -15,11 +15,12 @@
 //   GET  /instructor/brightspace/grade-objects         → [BrightSpaceGradeObject] (dropdown)
 //   POST /instructor/brightspace/sync-now              → hard reset: re-queue errored pushes, then sweep immediately
 //   POST /instructor/brightspace/reconcile-now         → re-check roster readiness vs LEARN
+//   POST /instructor/brightspace/import-students       → enrol the classlist's students (+LearnImport.swift)
 //   POST /instructor/:assignmentID/brightspace/push-all → re-push every grade for one assignment
 //
 // `ActiveCourseStaffMiddleware` admits a TA to this tab. Every action that
 // changes the course (connect, use-my-identity, bind-org-unit, auto-map,
-// sync-now, reconcile-now) is a "BrightSpace binding" action, so it passes
+// sync-now, reconcile-now, import-students) is a "BrightSpace binding" action, so it passes
 // `activeCourseForWrite(atLeast: CourseRoleFloor.brightSpaceBinding)` before it reads its form
 // (#2710). `disconnect` acts on the caller's own account and `test` only
 // reads, so a TA keeps both.
@@ -201,11 +202,12 @@ extension InstructorLMSRoutes {
     // MARK: - POST /instructor/brightspace/bind-org-unit
 
     /// Instructor self-serve org-unit binding: sets (or clears) the active
-    /// course's D2L org unit, makes the binder the course's grade-sync identity
-    /// (the "binder = default" rule), and verifies the org unit with that
-    /// instructor's own LEARN key. Requires the instructor to have connected —
-    /// verification and every subsequent push run as their key, so a key that
-    /// can't see the org unit fails loudly here instead of at grade-push time.
+    /// course's D2L org unit and verifies it with the course's resolved key,
+    /// so a key that can't see the org unit fails loudly here instead of at
+    /// grade-push time. A connected binder becomes the course's grade-sync
+    /// identity (the "binder = default" rule). An unconnected binder may bind
+    /// only on a deployment with a service account, and the course keeps its
+    /// sync identity (`BrightSpaceCourseBinding.bindOrgUnit`).
     @Sendable
     func brightspaceBindOrgUnit(req: Request) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
@@ -242,6 +244,8 @@ extension InstructorLMSRoutes {
         } catch BrightSpaceCourseBinding.BindError.binderNotConnected {
             return brightspaceRedirect(
                 req, error: "Connect your LEARN account first — the org unit is verified with your key.")
+        } catch BrightSpaceCourseBinding.BindError.notVerified(let refusal) {
+            return brightspaceRedirect(req, error: Self.unverifiedBindMessage(orgUnitID: rawOrgUnit, refusal))
         }
         await AuditLogger.record(
             action: .brightspaceOrgUnitBound,
@@ -253,10 +257,15 @@ extension InstructorLMSRoutes {
 
         switch verification {
         case .verified(let name):
+            let syncsAs =
+                switch course.brightspaceSyncUserID {
+                case userUUID: "your LEARN account"
+                case nil: "the service account"
+                default: "its designated instructor's LEARN account"
+                }
             return brightspaceRedirect(
                 req,
-                success:
-                    "Linked to \(name) (org unit \(rawOrgUnit)); this course syncs grades as your LEARN account.")
+                success: "Linked to \(name) (org unit \(rawOrgUnit)); this course syncs grades as \(syncsAs).")
         case .unverified:
             return brightspaceRedirect(req, success: "Org unit \(rawOrgUnit) saved (unverified).")
         case .notFound:
@@ -269,6 +278,21 @@ extension InstructorLMSRoutes {
             return brightspaceRedirect(
                 req, error: "Saved org unit \(rawOrgUnit), but couldn't verify it in D2L: \(reason)")
         }
+    }
+
+    /// The flash for a service-account bind that LEARN did not confirm. The
+    /// course was not changed, so each message says it was not linked.
+    static func unverifiedBindMessage(
+        orgUnitID: String, _ refusal: BrightSpaceCourseBinding.Verification
+    ) -> String {
+        let reason =
+            switch refusal {
+            case .notFound: "LEARN reports no such org unit, or the service account cannot see it."
+            case .failed(let detail): "LEARN could not confirm it: \(detail)"
+            case .unverified, .verified:
+                "No LEARN key is available for this course to confirm it; its designated instructor may need to reconnect."
+            }
+        return "Org unit \(orgUnitID) was not linked. \(reason)"
     }
 
     // MARK: - GET /instructor/brightspace/grade-objects
@@ -414,14 +438,11 @@ extension InstructorLMSRoutes {
         let submissionIDs = try await APISubmission.query(on: req.db)
             .filter(\.$testSetupID == assignment.testSetupID)
             .filter(\.$kind == APISubmission.Kind.student)
-            .all()
-            .compactMap(\.id)
-        let results =
-            submissionIDs.isEmpty
-            ? []
-            : try await APIResult.query(on: req.db)
-                .filter(\.$submissionID ~~ submissionIDs)
-                .all()
+            .all(\.$id)
+        var results: [APIResult] = []
+        for chunk in chunkedForInFilter(submissionIDs) {
+            results += try await APIResult.query(on: req.db).filter(\.$submissionID ~~ chunk).all()
+        }
         try await requeueForImmediateSync(results, on: req.db)
         // Override-only grades (no-submission students) carry their pending
         // flag on the override row; re-queue those for this assignment too.
@@ -459,7 +480,7 @@ extension InstructorLMSRoutes {
     /// Sets the flash the BrightSpace page shows on its next load and sends
     /// the browser back to it. Every mutating handler on the page ends here
     /// (#1714); the page reads and clears the two keys.
-    fileprivate func brightspaceRedirect(
+    func brightspaceRedirect(
         _ req: Request, success: String? = nil, error: String? = nil
     ) -> Response {
         if let success { req.session.data["bs_flash_success"] = success }

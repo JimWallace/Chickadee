@@ -275,7 +275,9 @@ duplicate.
 - **`.field-inline`**, `.field-stack` (+ `--grow`, `--narrow`),
   `.checkbox-row`, `.field-note` (+ `--muted`), `.field-help`,
   `.input-compact`, `.editor-input`, `.select-xs` — form-field layout, hints,
-  and the compact control sizes.
+  and the compact control sizes.  `TimeZoneNote` is the muted `.field-note`
+  "Times are in America/Toronto." under a `datetime-local` input, or under a
+  pair of them.
 - **`.cell-input`** (+ `--with-check`), `.input-mono`, `.points-input`,
   `.suite-name-input` — form controls embedded in dense table cells (inputs
   panels, case tables, suite rows).  Server-rendered rows and JS row
@@ -640,8 +642,11 @@ duplicate.
 - **`.section-items`** — the student dashboard's section list: one
   `.results-table`, five fixed tracks (`.section-items-tile`,
   `.section-items-status`, `.section-items-grade`, `.section-items-actions`,
-  and the flexible name track).  Rows stay in the instructor's order, so section
-  tables do not sort.  A graded row, a material row and a `.section-items-heading`
+  and the flexible name track).  The layout is fixed, so every `.section-items`
+  table opens with a `<colgroup>` naming its tracks; without one the browser
+  splits the row into equal columns (`ElementaryPageGuardTests`,
+  `everySectionListTableDeclaresItsColumns`).  Rows stay in the instructor's
+  order, so section tables do not sort.  A graded row, a material row and a `.section-items-heading`
   row each fill only the cells that apply.  The `thead` is `.visually-hidden`,
   not removed.  Each row leads with an `.item-tile` (in an `.item-tile-cell`),
   a square glyph coloured by `data-kind` (`slides`, `notebook`, `document`,
@@ -673,6 +678,7 @@ duplicate.
   assignment row in its own section (#2743).
 - **`.editor-split`** — an editor (a form) beside a facts `.card`; one column on a phone. The authoring-voice section of the instructor AI agents page.
 - **`.facts-actions`** — the buttons at the top right of a facts card (a `.detail-grid` in a `.card`): Test connection and a ⋯ on the LEARN page.
+- **`.section-items-count--wide`** (6.5rem) — a `.section-items-count` track that holds a word pill, not a number: the Deployment history's Result. It fits the longest result, "rolledback".
 - **`.section-items-combo`** (20rem) — the state track of a `.section-items` list whose control is a combobox plus its Save button.
 - **`.add-panel`** — a form that opens under a page or section header: the
   add-material form, the add-staff form, the slip-day settings.  Closed until a
@@ -709,6 +715,8 @@ duplicate.
 - **`.detail-grid--cells`** — the facts panel as an auto-fitting grid of
   label-over-value cells (`<div><dt>…</dt><dd>…</dd></div>`), for ten or more
   facts (the runner detail); omit a fact with no value rather than showing a dash.
+  A fact whose read failed shows `unavailable` in `.text-muted` instead of being
+  omitted (the admin Overview's Database card).
 - **`.spark-chart`** (with `.spark-chart-scale`, `.spark-chart-axis`) — a sparkline
   drawn large: a 100 / 50 / 0 scale, a taller plot and an x-axis of times, around
   the same `.diagnostic-spark` bars (height from `--bar-h`).  `data-state` on a
@@ -1000,6 +1008,13 @@ state track and a fixed right-aligned actions track.
 
 A Filter box appears only on lists of `ListFilterPolicy.minimumRows` (8) rows or
 more.  Column headers render, visually, only on a homogeneous list that sorts.
+
+The name and details column wraps an unbroken value (`overflow-wrap: anywhere`
+on `.section-items .item-main`), because a fixed-layout cell does not grow.
+Give each list fixture, in `ElementaryPageFixtures` and in the visual harness,
+at least one long unbroken value (a digest, a path): a fixture with
+short strings proves nothing about the row's edges, and a digest in the
+Deployment history ran under the Result pill for that reason.
 
 ## Interaction idioms
 
@@ -1505,6 +1520,8 @@ pages in both schemes: critical/serious violations are zero-tolerance,
 moderate/minor ratchet down via `a11y-baseline.json`. The job also runs each
 week on `main`, because its pull request trigger is path-filtered; a red
 weekly run files an issue (`Tools/visual-regression/README.md`).
+The capture also asserts layout on every listed page: no sideways page scroll
+at 320 px, and no text past the edge of its table cell at 320 and 1280 px.
 
 A screenshot cannot see everything, though — the capture fires ~300 ms after
 load, so it never observes a table's **background repaint**, where the shared

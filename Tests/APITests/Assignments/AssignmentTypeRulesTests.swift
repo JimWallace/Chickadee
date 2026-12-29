@@ -13,6 +13,7 @@ import Foundation
 import SQLKit
 import Testing
 import Vapor
+import VaporTesting
 
 @testable import APIServer
 
@@ -101,10 +102,10 @@ import Vapor
     }
 
     @Test func theTypeDecidesThePushAndTheSlipDays() {
-        let activity = APIAssignment(testSetupID: "s", title: "Live", dueAt: nil, isOpen: true, courseID: UUID())
+        let activity = APIAssignment(testSetupID: "s", title: "Live", dueAt: nil, visibility: .open, courseID: UUID())
         activity.assignmentType = .classActivity
         #expect(activity.isExcludedFromGradePush)
-        let lab = APIAssignment(testSetupID: "s", title: "Lab", dueAt: nil, isOpen: true, courseID: UUID())
+        let lab = APIAssignment(testSetupID: "s", title: "Lab", dueAt: nil, visibility: .open, courseID: UUID())
         lab.assignmentType = .lab
         #expect(!lab.isExcludedFromGradePush)
 
@@ -152,6 +153,32 @@ import Vapor
         }
     }
 
+    /// A C++ manifest that stores `notebook` and `browser` grades on the
+    /// worker, because C++ is upload-only. Declaring Python makes the stored
+    /// browser mode effective, which an Assignment refuses. Both language
+    /// writers check it.
+    @Test func theLanguageWritersRefuseToMakeBrowserGradingEffectiveOnAnAssignment() async throws {
+        try await withTestApp { app in
+            let manifest =
+                #"{"schemaVersion":1,"language":"cpp","languageDeclared":true,"submissionMode":"notebook","#
+                + #""gradingMode":"browser","testSuites":[],"timeLimitSeconds":10}"#
+            let assignment = try await seeded(
+                on: app, setupID: "setup_rule_lang", manifest: manifest, type: .assignment)
+            let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+            #expect(setup.decodedManifest()?.effectiveGradingMode == .worker)
+
+            let declared = await #expect(throws: AppError.self) {
+                try await declareManifestLanguage(setup: setup, to: .python, on: app.db)
+            }
+            #expect(declared?.reason == ManifestCoherence.assignmentBrowserGradingMessage)
+            let changed = await #expect(throws: AppError.self) {
+                try await changeDeclaredLanguage(setup: setup, to: .python, on: app.db)
+            }
+            #expect(changed?.reason == ManifestCoherence.assignmentBrowserGradingMessage)
+            #expect(setup.decodedManifest()?.language == .cpp, "a refused edit writes nothing")
+        }
+    }
+
     // MARK: - The type change
 
     @Test func aTypeChangeChecksTheRulesAndIsAudited() async throws {
@@ -181,6 +208,94 @@ import Vapor
                 .all()
             #expect(audits.count == 1)
             #expect(audits.first?.targetID == assignment.id?.uuidString)
+            let metadata = try #require(audits.first?.metadataDictionary)
+            #expect(metadata["previous"] == "classActivity")
+            #expect(metadata["current"] == "assignment")
+            #expect(metadata["via"] == "mcp")
+        }
+    }
+
+    /// A row that stores no type records its previous type as "none", and a
+    /// change to the type the row already declares writes no audit record.
+    @Test func aTypeChangeRecordsNoneForNoTypeAndSkipsAnUnchangedType() async throws {
+        try await withTestApp { app in
+            let assignment = try await seedMCPAssignment(
+                on: app, setupID: "setup_rule_none", manifest: Self.workerManifest)
+            assignment.assignmentTypeRaw = nil
+            try await assignment.save(on: app.db)
+
+            let out = try await UpdateAssignmentTool().execute(
+                .init(assignmentPublicID: assignment.publicID, assignmentType: "lab"), mcpContext(app))
+            #expect(out.assignmentType == "lab")
+            _ = try await UpdateAssignmentTool().execute(
+                .init(assignmentPublicID: assignment.publicID, assignmentType: "lab"), mcpContext(app))
+
+            let stored = try #require(try await APIAssignment.find(assignment.id, on: app.db))
+            #expect(stored.declaredAssignmentType == .lab)
+            let audits = try await APIAuditLogEntry.query(on: app.db)
+                .filter(\.$action == AuditAction.assignmentTypeChanged.rawValue)
+                .all()
+            #expect(audits.count == 1, "a change to the same type writes no audit record")
+            let metadata = try #require(audits.first?.metadataDictionary)
+            #expect(metadata["previous"] == "none")
+            #expect(metadata["current"] == "lab")
+        }
+    }
+
+    /// The web Type select goes through the same check as MCP: a change the
+    /// manifest allows is saved with a notice, and a change that breaks a
+    /// rule redirects with the rule's sentence and writes nothing.
+    @Test func theWebTypeSelectSavesOrRefusesWithTheRule() async throws {
+        try await withTestApp { app in
+            let cookie = try await wrLoginAsInstructor(on: app)
+            let instructor = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first())
+            try await wrEnrollUser(instructor, on: app)
+            try await wrInsertSetup(id: "setup_rule_web_ok", manifest: Self.workerManifest, on: app)
+            try await wrInsertSetup(id: "setup_rule_web_no", manifest: Self.browserManifest, on: app)
+            let workerLab = try await wrInsertAssignment(
+                testSetupID: "setup_rule_web_ok", title: "Worker Lab", isOpen: false, on: app)
+            let browserLab = try await wrInsertAssignment(
+                testSetupID: "setup_rule_web_no", title: "Browser Lab", isOpen: false, on: app)
+            for lab in [workerLab, browserLab] {
+                lab.assignmentType = .lab
+                try await lab.save(on: app.db)
+            }
+
+            func post(_ assignment: APIAssignment, type: String) async throws -> String? {
+                let (csrf, staffCookie) = try await csrfFields(
+                    for: "/instructor/\(assignment.publicID)/edit", cookie: cookie, on: app)
+                var location: String?
+                try await app.asyncTest(
+                    .POST, "/instructor/\(assignment.publicID)/assignment-type",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: staffCookie)
+                        try req.content.encode(["_csrf": csrf, "assignmentType": type], as: .urlEncodedForm)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == .seeOther)
+                        location = res.headers.first(name: .location)
+                    })
+                return location
+            }
+
+            let saved = try #require(try await post(workerLab, type: "assignment"))
+            #expect(saved.contains("notice=Assignment+type+saved"))
+            let storedOK = try #require(try await APIAssignment.find(workerLab.id, on: app.db))
+            #expect(storedOK.assignmentType == .assignment)
+
+            let refused = try #require(try await post(browserLab, type: "assignment"))
+            #expect(refused.contains("error="))
+            #expect(!refused.contains("notice="))
+            let decoded = refused.removingPercentEncoding?.replacingOccurrences(of: "+", with: " ") ?? ""
+            #expect(decoded.contains("An Assignment is graded by the native worker"))
+            let storedNo = try #require(try await APIAssignment.find(browserLab.id, on: app.db))
+            #expect(storedNo.assignmentType == .lab, "a refused change writes nothing")
+
+            let audits = try await APIAuditLogEntry.query(on: app.db)
+                .filter(\.$action == AuditAction.assignmentTypeChanged.rawValue)
+                .all()
+            #expect(audits.map(\.targetID) == [workerLab.id?.uuidString])
         }
     }
 
@@ -228,26 +343,30 @@ import Vapor
         }
     }
 
-    // MARK: - The section migration
+    // MARK: - The section columns
 
-    /// A section saved by this release omits the old grading-mode column,
-    /// which the migration gave a default, so the old color of a blue-green
-    /// deploy still reads a value.
-    @Test func aNewSectionGetsTheOldColumnsDefault() async throws {
+    /// A section carries no grading mode and no type: the migrated schema has
+    /// neither old column (`DropSectionDefaultColumns`), and a section still
+    /// saves.
+    @Test func sectionsHaveNoModeOrTypeColumn() async throws {
         try await withTestApp { app in
             let courseID = try await makeTestCourse(on: app, code: "MIG_SECT").requireID()
             let section = APICourseSection(name: "Labs", sortOrder: 1, courseID: courseID)
             try await section.save(on: app.db)
             let sql = try #require(app.db as? any SQLDatabase)
             struct Row: Decodable {
-                let mode: String
-                enum CodingKeys: String, CodingKey { case mode = "default_grading_mode" }
+                let name: String
+                enum CodingKeys: String, CodingKey { case name = "column_name" }
             }
-            let row = try #require(
-                try await sql.raw(
-                    "SELECT default_grading_mode FROM course_sections WHERE id = \(bind: try section.requireID())"
-                ).first(decoding: Row.self))
-            #expect(row.mode == "worker")
+            let columns = try await sql.raw(
+                """
+                SELECT column_name FROM information_schema.columns \
+                WHERE table_schema = current_schema() AND table_name = 'course_sections'
+                """
+            ).all(decoding: Row.self).map(\.name)
+            #expect(columns.contains("name"))
+            #expect(!columns.contains("default_grading_mode"))
+            #expect(!columns.contains("default_assignment_type"))
         }
     }
 }

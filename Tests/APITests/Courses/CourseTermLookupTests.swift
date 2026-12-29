@@ -33,16 +33,8 @@ import VaporTesting
         return course
     }
 
-    private func enroll(_ user: APIUser, in course: APICourse, role: CourseRole = .student) async throws {
-        try await APICourseEnrollment(
-            userID: try user.requireID(), courseID: try course.requireID(), role: role
-        ).save(on: app.db)
-    }
-
     private func toolContext(subject: String) -> ToolContext {
-        ToolContext(
-            request: makeTestRequest(on: app),
-            subject: subject, grantedScopes: [.read, .write])
+        mcpContext(app, subject: subject)
     }
 
     // MARK: - The unique index
@@ -123,6 +115,12 @@ import VaporTesting
             try await course("CS150", fall26)
             #expect(try await activeCourseCodeIsTaken("CS150-F26", term: nil, excluding: nil, on: app.db))
             #expect(try await activeCourseCodeIsTaken("cs150-f26", term: nil, excluding: nil, on: app.db))
+            // The new course has a term of its own, so only its code, not
+            // its key, matches the key of CS150 in Fall 2026. Mutation
+            // batch 37: with the last `||` in `courseKeysCollide` changed to
+            // `&&`, the last clause counted only when the one before it held
+            // too, and the pair was allowed.
+            #expect(try await activeCourseCodeIsTaken("CS150-F26", term: winter27, excluding: nil, on: app.db))
         }
     }
 
@@ -143,6 +141,13 @@ import VaporTesting
             #expect(!courseKeysCollide(code: "CS152", term: nil, with: termed))
             #expect(!courseKeysCollide(code: "CS152", term: winter27, with: termed))
             #expect(courseKeysCollide(code: "cs152", term: fall26, with: termed))
+            // The same rule from the other side: a termed course beside an
+            // existing course with no term. Mutation batch 37: without the
+            // `other.term != nil` test, the bare code of the course with no
+            // term was read as its key, and the pair was refused.
+            let bare = APICourse(code: "CS152", name: "Course", term: nil)
+            #expect(!courseKeysCollide(code: "CS152", term: fall26, with: bare))
+            #expect(!courseKeysCollide(code: "cs152", term: winter27, with: bare))
         }
     }
 
@@ -162,7 +167,8 @@ import VaporTesting
             let older = try await course("CS241", fall26)
             try await course("CS241", winter27)
             let student = try await makeTestUser(on: app, username: "lookup_student")
-            try await enroll(student, in: older)
+            try await makeTestEnrollment(
+                on: app, userID: try student.requireID(), courseID: try older.requireID(), role: .student)
             let found = try await findActiveCourse(byKey: "CS241", viewer: student.id, on: app.db)
             #expect(found?.id == older.id)
         }
@@ -183,6 +189,53 @@ import VaporTesting
             try await course("CS243", fall26)
             let found = try await findActiveCourse(byKey: "CS243-F26", viewer: nil, on: app.db)
             #expect(found?.id == legacy.id)
+        }
+    }
+
+    /// A bare code matches however the user types it. Mutation batch 37:
+    /// with the code compared byte for byte, "cs248" found no course, and a
+    /// hand-typed vanity link answered 404.
+    @Test func aBareCodeIgnoresCase() async throws {
+        try await withApp(app) { app in
+            let only = try await course("CS248", fall26)
+            #expect(try await findActiveCourse(byKey: "cs248", viewer: nil, on: app.db)?.id == only.id)
+            #expect(try await findActiveCourse(byKey: "Cs248", viewer: nil, on: app.db)?.id == only.id)
+        }
+    }
+
+    /// The preference reads the viewer's own enrollments. Mutation batch 37:
+    /// with the `userID` filter removed, another user's enrollment in the
+    /// newer offering made both offerings "enrolled", and the newest term
+    /// won over the viewer's own course.
+    @Test func aBareCodeTakesTheViewersOfferingNotAnotherUsers() async throws {
+        try await withApp(app) { app in
+            let older = try await course("CS245", fall26)
+            let newer = try await course("CS245", winter27)
+            let viewer = try await makeTestUser(on: app, username: "lookup_viewer")
+            let other = try await makeTestUser(on: app, username: "lookup_other")
+            try await makeTestEnrollment(
+                on: app, userID: try viewer.requireID(), courseID: try older.requireID(), role: .student)
+            try await makeTestEnrollment(
+                on: app, userID: try other.requireID(), courseID: try newer.requireID(), role: .student)
+            let found = try await findActiveCourse(byKey: "CS245", viewer: viewer.id, on: app.db)
+            #expect(found?.id == older.id)
+        }
+    }
+
+    /// A viewer who is enrolled in none of the offerings still gets one: the
+    /// newest term. Mutation batch 37: with the `!enrolled.isEmpty` guard
+    /// removed, the empty enrolled set replaced the pool and the lookup
+    /// found no course, so the vanity link answered 404.
+    @Test func aViewerInNoneOfTheOfferingsGetsTheNewestTerm() async throws {
+        try await withApp(app) { app in
+            try await course("CS246", fall26)
+            let newer = try await course("CS246", winter27)
+            let elsewhere = try await course("CS247", fall26)
+            let viewer = try await makeTestUser(on: app, username: "lookup_elsewhere")
+            try await makeTestEnrollment(
+                on: app, userID: try viewer.requireID(), courseID: try elsewhere.requireID(), role: .student)
+            let found = try await findActiveCourse(byKey: "CS246", viewer: viewer.id, on: app.db)
+            #expect(found?.id == newer.id)
         }
     }
 
@@ -210,7 +263,8 @@ import VaporTesting
             let cookie = try await loginUser(username: "vanity_term", password: "pw", role: "user", on: app)
             let student = try #require(
                 try await APIUser.query(on: app.db).filter(\.$username == "vanity_term").first())
-            try await enroll(student, in: older)
+            try await makeTestEnrollment(
+                on: app, userID: try student.requireID(), courseID: try older.requireID(), role: .student)
 
             // The bare code resolves to the offering the student is in.
             try await app.asyncTest(
@@ -243,8 +297,10 @@ import VaporTesting
             let older = try await course("CS246", fall26)
             let newer = try await course("CS246", winter27)
             let instructor = try await makeTestUser(on: app, username: "term_mcp", role: "instructor")
-            try await enroll(instructor, in: older, role: .instructor)
-            try await enroll(instructor, in: newer, role: .instructor)
+            try await makeTestEnrollment(
+                on: app, userID: try instructor.requireID(), courseID: try older.requireID(), role: .instructor)
+            try await makeTestEnrollment(
+                on: app, userID: try instructor.requireID(), courseID: try newer.requireID(), role: .instructor)
             let context = toolContext(subject: "term_mcp")
 
             let read = try await resolveMCPCourse(key: "CS246", context: context, forWrite: false)
@@ -270,7 +326,8 @@ import VaporTesting
             let active = try await course("CS247", winter27)
             let other = try await course("CS247", AcademicTerm(year: 2027, season: .spring))
             let instructor = try await makeTestUser(on: app, username: "term_mcp2", role: "instructor")
-            try await enroll(instructor, in: active, role: .instructor)
+            try await makeTestEnrollment(
+                on: app, userID: try instructor.requireID(), courseID: try active.requireID(), role: .instructor)
             _ = other
             let context = toolContext(subject: "term_mcp2")
 
@@ -293,8 +350,10 @@ import VaporTesting
             let legacy = try await course("CS243-F26", nil, archived: true)
             let termed = try await course("CS243", fall26)
             let instructor = try await makeTestUser(on: app, username: "term_mcp3", role: "instructor")
-            try await enroll(instructor, in: legacy, role: .instructor)
-            try await enroll(instructor, in: termed, role: .instructor)
+            try await makeTestEnrollment(
+                on: app, userID: try instructor.requireID(), courseID: try legacy.requireID(), role: .instructor)
+            try await makeTestEnrollment(
+                on: app, userID: try instructor.requireID(), courseID: try termed.requireID(), role: .instructor)
             let context = toolContext(subject: "term_mcp3")
 
             let overMCP = try await resolveMCPCourse(key: "CS243-F26", context: context, forWrite: true)
@@ -309,13 +368,101 @@ import VaporTesting
         }
     }
 
+    /// The refusal names each offering by key and term, newest first, and
+    /// says what to pass instead.
+    @Test func mcpAmbiguousWriteNamesEveryKeyNewestFirst() async throws {
+        try await withApp(app) { app in
+            let older = try await course("CS252", fall26)
+            let newer = try await course("CS252", winter27)
+            let instructor = try await makeTestUser(on: app, username: "term_mcp4", role: "instructor")
+            for offering in [older, newer] {
+                try await makeTestEnrollment(
+                    on: app, userID: try instructor.requireID(), courseID: try offering.requireID(), role: .instructor)
+            }
+            let context = toolContext(subject: "term_mcp4")
+
+            await #expect(
+                throws: MCPToolError.invalidArguments(
+                    detail: "The course code \"CS252\" names more than one offering: "
+                        + "CS252-W27 (Winter 2027), CS252-F26 (Fall 2026). "
+                        + "Pass the course key of the one to change.")
+            ) {
+                _ = try await resolveMCPCourse(key: "CS252", context: context, forWrite: true)
+            }
+        }
+    }
+
+    /// The key is trimmed before it is matched, and a key that matches no
+    /// course is refused with the trimmed key in the message.
+    @Test func mcpTrimsTheKeyAndNamesAnUnknownOne() async throws {
+        try await withApp(app) { _ in
+            let only = try await course("CS251", fall26)
+            let context = toolContext(subject: "term_mcp5")
+
+            let found = try await resolveMCPCourse(key: " CS251-F26\n", context: context, forWrite: true)
+            #expect(found.id == only.id)
+            await #expect(
+                throws: MCPToolError.invalidArguments(detail: "No course found with code \"CS998\".")
+            ) {
+                _ = try await resolveMCPCourse(key: "  CS998 ", context: context, forWrite: false)
+            }
+        }
+    }
+
+    /// When the account is enrolled in none of the offerings, the enrolled
+    /// filter does not empty the pool: a read still takes the newest.
+    @Test func mcpReadTakesTheNewestWhenTheAccountIsEnrolledInNone() async throws {
+        try await withApp(app) { app in
+            try await course("CS253", fall26)
+            let newer = try await course("CS253", winter27)
+            try await makeTestUser(on: app, username: "term_mcp6", role: "instructor")
+
+            let read = try await resolveMCPCourse(
+                key: "CS253", context: toolContext(subject: "term_mcp6"), forWrite: false)
+            #expect(read.id == newer.id)
+        }
+    }
+
+    /// The tools reach the resolver through `resolveCourse` (a read) and
+    /// `resolveCourseForWrite` (a write). With a bare code that two
+    /// offerings share, the read tool lists the newest offering and the
+    /// write tool is refused.
+    @Test func aReadToolTakesTheNewestAndAWriteToolRefusesAnAmbiguousCode() async throws {
+        try await withApp(app) { app in
+            let older = try await course("CS254", fall26)
+            let newer = try await course("CS254", winter27)
+            let instructor = try await makeTestUser(on: app, username: "term_mcp7", role: "instructor")
+            for offering in [older, newer] {
+                try await makeTestEnrollment(
+                    on: app, userID: try instructor.requireID(), courseID: try offering.requireID(), role: .instructor)
+            }
+            let context = toolContext(subject: "term_mcp7")
+
+            let listed = try await ListCourseSectionsTool().execute(.init(courseCode: "CS254"), context)
+            #expect(listed.courseKey == "CS254-W27")
+            await #expect(
+                throws: MCPToolError.invalidArguments(
+                    detail: "The course code \"CS254\" names more than one offering: "
+                        + "CS254-W27 (Winter 2027), CS254-F26 (Fall 2026). "
+                        + "Pass the course key of the one to change.")
+            ) {
+                _ = try await CreateCourseSectionTool().execute(.init(courseCode: "CS254", name: "Labs"), context)
+            }
+            let created = try await CreateCourseSectionTool().execute(
+                .init(courseCode: "CS254-F26", name: "Labs"), context)
+            #expect(created.courseKey == "CS254-F26")
+        }
+    }
+
     @Test func listCoursesReportsTermAndKey() async throws {
         try await withApp(app) { app in
             let termed = try await course("CS248", fall26, name: "Termed")
             let plain = try await course("CS249", nil, name: "Plain")
             let instructor = try await makeTestUser(on: app, username: "term_list", role: "instructor")
-            try await enroll(instructor, in: termed, role: .instructor)
-            try await enroll(instructor, in: plain, role: .instructor)
+            try await makeTestEnrollment(
+                on: app, userID: try instructor.requireID(), courseID: try termed.requireID(), role: .instructor)
+            try await makeTestEnrollment(
+                on: app, userID: try instructor.requireID(), courseID: try plain.requireID(), role: .instructor)
 
             let output = try await ListCoursesTool().execute(
                 ListCoursesTool.Input(), toolContext(subject: "term_list"))

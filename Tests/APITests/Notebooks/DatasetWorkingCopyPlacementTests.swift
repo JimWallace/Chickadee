@@ -54,6 +54,19 @@ import Testing
         #expect(try read(shared) == "id\n1\n2\n3\n")
     }
 
+    /// The first per-student write of a dataset lands where no file is yet
+    /// (`NotebookWorkingCopyStore` writes into a fresh student folder). A
+    /// mutation run (2026-12-05) flipped the link check to `== nil`: the write
+    /// then removed a file that did not exist and failed, and no test wrote to
+    /// an empty path.
+    @Test("A first write creates a real file where there was none")
+    func firstWriteCreatesARealFile() throws {
+        try DatasetWorkingCopyPlacement.write("id\n2\n", to: student)
+
+        #expect(DatasetWorkingCopyPlacement.linkTarget(of: student) == nil)
+        #expect(try read(student) == "id\n2\n")
+    }
+
     @Test("A link to somewhere else is retargeted")
     func linkElsewhereIsRetargeted() throws {
         let other = root + "/shared/old.csv"

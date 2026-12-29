@@ -6,7 +6,6 @@
 // helpers (makeFixture, writeEmptyZip, etc.).
 
 import Core
-import Crypto
 import Fluent
 import Foundation
 import Testing
@@ -326,7 +325,7 @@ import Vapor
                         AuthoredRawScript(
                             script: followup, tier: .pub, points: 1, displayName: nil,
                             dependsOn: ["family:bmi_category"])),
-                    .family(id: "bmi_category"),
+                    .family(id: "bmi_category", sectionID: nil),
                 ],
                 on: fixture.app.db
             )
@@ -372,7 +371,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [pfBMIFamily()],
-                authoredItems: [.script(rawEntry), .family(id: "bmi_category")],
+                authoredItems: [.script(rawEntry), .family(id: "bmi_category", sectionID: nil)],
                 on: fixture.app.db
             )
 
@@ -416,7 +415,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [pfBMIFamily()],
-                authoredItems: [.script(rawEntry), .family(id: "bmi_category")],
+                authoredItems: [.script(rawEntry), .family(id: "bmi_category", sectionID: nil)],
                 on: fixture.app.db
             )
 
@@ -542,6 +541,63 @@ import Vapor
         }
     }
 
+    /// A data-frame check writes two files: its script and its expected-CSV
+    /// sidecar. A re-apply that keeps the check deletes neither, and a
+    /// re-apply that removes the check deletes both.
+    @Test func apply_notebookCheckWritesItsScriptAndSidecarAndRemovalDeletesBoth() async throws {
+        try await withPatternFamilyFixture { fixture in
+            let expectedCSV = "age,bmi\n40,22.5\n"
+            let check = NotebookCheck(
+                id: "frame", kind: .dataFrameEquality, variable: "df", expectedCSV: expectedCSV)
+            let script = generatedCheckFilename(checkID: "frame", tier: .pub, language: .python)
+            let sidecar = expectedCSVSidecarFilename(checkID: "frame")
+
+            let added = try await applyPatternFamilies(
+                to: fixture.setup, nextFamilies: [], nextChecks: [check],
+                authoredItems: [.check(id: "frame", sectionID: nil)], on: fixture.app.db)
+            #expect(added.writtenFiles == [sidecar, script].sorted())
+            #expect(added.deletedFiles.isEmpty)
+            let written = await extractZipEntries(zipPath: fixture.setup.zipPath, entryNames: [script, sidecar])
+            #expect(written[sidecar] == Data(expectedCSV.utf8))
+            #expect(written[script]?.isEmpty == false)
+
+            let kept = try await applyPatternFamilies(
+                to: fixture.setup, nextFamilies: [], nextChecks: [check],
+                authoredItems: [.check(id: "frame", sectionID: nil)], on: fixture.app.db)
+            #expect(kept.deletedFiles.isEmpty, "A kept check must not delete its own sidecar")
+            #expect(await extractZipEntry(zipPath: fixture.setup.zipPath, entryName: sidecar) != nil)
+
+            let removed = try await applyPatternFamilies(
+                to: fixture.setup, nextFamilies: [], nextChecks: [], authoredItems: [], on: fixture.app.db)
+            #expect(removed.deletedFiles == [sidecar, script].sorted())
+            let entries = await Set(listZipEntries(zipPath: fixture.setup.zipPath))
+            #expect(entries.contains(script) == false)
+            #expect(entries.contains(sidecar) == false)
+        }
+    }
+
+    /// A hand-written script in the authored items goes into the zip with the
+    /// global inputs inlined.
+    @Test func apply_writesAHandWrittenScriptWithItsGlobalInputsInlined() async throws {
+        try await withPatternFamilyFixture { fixture in
+            let body = "print(threshold)\n"
+            let globals = [FamilyVariable(name: "threshold", value: .double(18.5))]
+            let item = AuthoredRawScript(
+                script: "publictest_raw.py", tier: .pub, points: 1, displayName: nil,
+                dependsOn: [], content: body)
+
+            let result = try await applyPatternFamilies(
+                to: fixture.setup, nextFamilies: [], authoredItems: [.script(item)],
+                globalVariables: globals, on: fixture.app.db)
+
+            let inlined = TestScriptVariablePrepender.prependToRawScript(
+                body, variables: globals, language: .python)
+            #expect(inlined != body)
+            #expect(result.writtenFiles == ["publictest_raw.py"])
+            #expect(await readScriptFromZip(zipPath: fixture.setup.zipPath, filename: "publictest_raw.py") == inlined)
+        }
+    }
+
     /// Family-level `dependsOn` propagates to every generated case, with
     /// family-ref tokens expanded to the referenced family's filenames.
     @Test func apply_familyLevelDepsExpandedAndInheritedByCases() async throws {
@@ -568,7 +624,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [family],
-                authoredItems: [.script(prereq), .family(id: family.id)],
+                authoredItems: [.script(prereq), .family(id: family.id, sectionID: nil)],
                 on: fixture.app.db
             )
 
@@ -621,7 +677,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [withDep],
-                authoredItems: [.script(prereq), .family(id: "bmi_category")],
+                authoredItems: [.script(prereq), .family(id: "bmi_category", sectionID: nil)],
                 on: fixture.app.db
             )
             let afterDep = try pfDecodeManifest(fixture.setup.manifest)
@@ -642,7 +698,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [cleared],
-                authoredItems: [.script(prereq), .family(id: "bmi_category")],
+                authoredItems: [.script(prereq), .family(id: "bmi_category", sectionID: nil)],
                 on: fixture.app.db
             )
             let afterClear = try pfDecodeManifest(fixture.setup.manifest)
@@ -656,7 +712,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [cleared],
-                authoredItems: [.family(id: "bmi_category")],
+                authoredItems: [.family(id: "bmi_category", sectionID: nil)],
                 on: fixture.app.db
             )
             let afterRemove = try pfDecodeManifest(fixture.setup.manifest)
@@ -685,7 +741,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [pfBMIFamily()],
-                authoredItems: [.script(followup), .family(id: "bmi_category")],
+                authoredItems: [.script(followup), .family(id: "bmi_category", sectionID: nil)],
                 on: fixture.app.db
             )
             // Now remove the family: the raw script's dependsOn has to drop the
@@ -734,7 +790,7 @@ import Vapor
                 _ = try await applyPatternFamilies(
                     to: fixture.setup,
                     nextFamilies: [family],
-                    authoredItems: [.script(a), .family(id: family.id)],
+                    authoredItems: [.script(a), .family(id: family.id, sectionID: nil)],
                     on: fixture.app.db
                 )
                 Issue.record("Expected cycle to be rejected")
@@ -767,7 +823,7 @@ import Vapor
                 _ = try await applyPatternFamilies(
                     to: fixture.setup,
                     nextFamilies: [fa, fb],
-                    authoredItems: [.family(id: "fa"), .family(id: "fb")],
+                    authoredItems: [.family(id: "fa", sectionID: nil), .family(id: "fb", sectionID: nil)],
                     on: fixture.app.db
                 )
                 Issue.record("Expected cycle to be rejected")
@@ -791,7 +847,7 @@ import Vapor
             do {
                 _ = try await applyPatternFamilies(
                     to: fixture.setup, nextFamilies: [f],
-                    authoredItems: [.family(id: "loop")], on: fixture.app.db)
+                    authoredItems: [.family(id: "loop", sectionID: nil)], on: fixture.app.db)
                 Issue.record("Expected self-ref to be rejected")
             } catch let abort as any AbortError {
                 #expect("\(abort.reason)".contains("itself") || "\(abort.reason)".contains("cycle"))
@@ -889,7 +945,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [pfBMIFamily()],
-                authoredItems: [.script(a), .family(id: "bmi_category"), .script(b)],
+                authoredItems: [.script(a), .family(id: "bmi_category", sectionID: nil), .script(b)],
                 on: fixture.app.db
             )
             let props = try pfDecodeManifest(fixture.setup.manifest)
@@ -904,6 +960,37 @@ import Vapor
                     "publictest_b.py",
                 ])
 
+        }
+    }
+
+    /// A family that the authored list leaves out is still saved: its guard
+    /// and cases go after every authored item, so no generated test is lost.
+    @Test func apply_familyMissingFromAuthoredItemsIsAppendedAtTheEnd() async throws {
+        try await withPatternFamilyFixture { fixture in
+            try await updateScriptInZip(
+                zipPath: fixture.setup.zipPath,
+                filename: "publictest_a.py", content: "passed('a')\n"
+            )
+            let a = AuthoredRawScript(
+                script: "publictest_a.py", tier: .pub, points: 1,
+                displayName: nil, dependsOn: []
+            )
+            _ = try await applyPatternFamilies(
+                to: fixture.setup,
+                nextFamilies: [pfBMIFamily()],
+                authoredItems: [.script(a)],
+                on: fixture.app.db
+            )
+            let props = try pfDecodeManifest(fixture.setup.manifest)
+            #expect(
+                props.testSuites.map(\.script) == [
+                    "publictest_a.py",
+                    "publictest_bmi_category_exists.py",
+                    "publictest_bmi_category_01.py",
+                    "publictest_bmi_category_02.py",
+                    "publictest_bmi_category_03.py",
+                ])
+            #expect(props.testSuites.dropFirst().allSatisfy { $0.generatedBy == "bmi_category" })
         }
     }
 
@@ -948,7 +1035,7 @@ import Vapor
                 nextFamilies: [familyWithDep],
                 authoredItems: [
                     .script(prereq),
-                    .family(id: familyWithDep.id),
+                    .family(id: familyWithDep.id, sectionID: nil),
                     .script(tail),
                 ],
                 on: fixture.app.db
@@ -1000,7 +1087,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [pfBMIFamily()],
-                authoredItems: [.script(a), .family(id: "bmi_category"), .script(b)],
+                authoredItems: [.script(a), .family(id: "bmi_category", sectionID: nil), .script(b)],
                 on: fixture.app.db
             )
 
@@ -1076,7 +1163,7 @@ import Vapor
             _ = try await applyPatternFamilies(
                 to: fixture.setup,
                 nextFamilies: [pfBMIFamily()],
-                authoredItems: [.script(a), .family(id: "bmi_category"), .script(b)],
+                authoredItems: [.script(a), .family(id: "bmi_category", sectionID: nil), .script(b)],
                 on: fixture.app.db
             )
             let draftProps = try pfDecodeManifest(fixture.setup.manifest)

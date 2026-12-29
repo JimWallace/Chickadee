@@ -108,7 +108,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func aLinkedCourseReadsItsGroupsFromTheLearnSections() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app)
             let cookie = try await arLoginAsInstructor(on: app)
 
@@ -134,7 +134,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func syncNowReadsTheLearnSectionsAgain() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app)
             let cookie = try await arLoginAsInstructor(on: app)
             try await CourseGroupStore.setSource(.learnSections, courseID: try course.requireID(), on: app.db)
@@ -148,7 +148,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func stopSyncingKeepsTheGroupsAndMakesThemEditable() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app)
             let cookie = try await arLoginAsInstructor(on: app)
             _ = try await post(
@@ -169,7 +169,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func aCourseNotLinkedToLearnIsRefused() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app, linked: false)
             let cookie = try await arLoginAsInstructor(on: app)
 
@@ -182,8 +182,23 @@ private final class LearnStub: Client, Sendable {
         }
     }
 
+    /// A source value that the page does not offer is 400, and no group set
+    /// is made. A LEARN group choice with no category, and a missing value,
+    /// are refused the same way.
+    @Test(arguments: [["source": "spreadsheet"], ["source": "learnGroups:"], [:]])
+    func aSourceThePageDoesNotOfferIsRefused(fields: [String: String]) async throws {
+        try await withTestApp { app in
+            let course = try await connect(app)
+            let cookie = try await arLoginAsInstructor(on: app)
+
+            let response = try await post("/instructor/groups/source", fields: fields, cookie: cookie, on: app)
+            #expect(response.status == .badRequest)
+            #expect(try await labSet(course, on: app) == nil)
+        }
+    }
+
     @Test func aTAMayNotChangeTheSource() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app)
             let cookie = try await loginAsCourseTA("gsrc_ta", on: app)
 
@@ -195,7 +210,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func aFailedFirstReadPutsTheSetBack() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             // LEARN answers nothing for org unit 901, so the read fails.
             let course = try await connect(app, orgUnit: "901")
             let cookie = try await arLoginAsInstructor(on: app)
@@ -214,7 +229,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func aLabMadeHereKeepsItsSessionWhenTheSetSwitchesToLearn() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app)
             let cookie = try await arLoginAsInstructor(on: app)
             let courseID = try course.requireID()
@@ -236,7 +251,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func aRemovedLabMadeHereStaysRemovedWhenTheSetSwitchesToLearn() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app)
             let cookie = try await arLoginAsInstructor(on: app)
             let set = try await CourseGroupStore.createSet(courseID: try course.requireID(), name: "Labs", on: app.db)
@@ -280,7 +295,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func aSourceChangeEndsTheJoinPlacements() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app)
             let cookie = try await arLoginAsInstructor(on: app)
             _ = try await joinPlacement(app, course: course)
@@ -292,7 +307,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func aFailedReadKeepsTheJoinPlacements() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app, orgUnit: "901")
             let cookie = try await arLoginAsInstructor(on: app)
             let set = try await joinPlacement(app, course: course)
@@ -305,7 +320,7 @@ private final class LearnStub: Client, Sendable {
     }
 
     @Test func syncNowRefusesAManualSet() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let course = try await connect(app)
             let cookie = try await arLoginAsInstructor(on: app)
             _ = try await CourseGroupStore.createSet(courseID: try course.requireID(), name: "Labs", on: app.db)

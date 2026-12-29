@@ -28,6 +28,8 @@ struct InstructorLMSRoutes: RouteCollection {
         r.post("brightspace", "auto-map", use: brightspaceAutoMap)
         r.post("brightspace", "sync-now", use: brightspaceSyncNow)
         r.post("brightspace", "reconcile-now", use: brightspaceReconcileNow)
+        // Enrol the LEARN classlist's students (adds only; never removes).
+        r.post("brightspace", "import-students", use: brightspaceImportStudents)
         // LMS grades through the LTI grade service (docs/lti-1-3.md, AGS).
         r.get("lti-grades", use: ltiGradesPage)
         r.post("lti-grades", "transport", use: saveLTIGradeTransport)

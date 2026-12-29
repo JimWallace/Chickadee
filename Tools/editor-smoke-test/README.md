@@ -36,6 +36,18 @@ open greenlight decisions (browser matrix, blocking-vs-advisory, CI wiring).
 
   CI runs both checks under the Chromium + WebKit matrix.
 
+## On a kernel-wait timeout
+
+Each check that waits for the kernel to reach idle uses
+`kernel-boot-diagnostics.mjs`. When that wait expires, the check prints a
+block between `--- kernel-boot diagnostics` and `--- end kernel-boot
+diagnostics ---`, then fails as before. The block holds the kernel-diag
+events that the editor posted to its parent page (`window.__ckKernelDiag`:
+`kernel_phase`, `kernel_error`, and the size of `shell_assets`), and the
+last 400 console lines of the page, its frames and the kernel worker, each
+with the URL of its source. A passing run prints nothing more. See
+`docs/ci-flakiness.md`, Family 11.
+
 ## What it asserts
 
 Loading `/jupyterlite/repl/index.html` (the same Pyodide kernel + vendored

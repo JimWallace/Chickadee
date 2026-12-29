@@ -157,35 +157,24 @@ extension OperationalDiagnosticsService {
         // setup read and a second student count.
         var pendingValidation = 0
         var pendingStudentsBySetupID: [String: Int] = [:]
-        if let sql = db as? (any SQLDatabase) {
-            let rows = try await sql.select()
-                .column("kind")
-                .column("test_setup_id")
-                .column(SQLFunction("COUNT", args: SQLLiteral.all), as: "total")
-                .from(APISubmission.schema)
-                .where("status", .equal, SubmissionStatus.pending.rawValue)
-                .where("kind", .in, [APISubmission.Kind.student] + validationKinds)
-                .groupBy("kind")
-                .groupBy("test_setup_id")
-                .all(decoding: PendingKindSetupCountRow.self)
-            for row in rows {
-                if row.kind == APISubmission.Kind.student {
-                    pendingStudentsBySetupID[row.testSetupID, default: 0] += row.total
-                } else {
-                    pendingValidation += row.total
-                }
-            }
-        } else {
-            pendingValidation = try await APISubmission.query(on: db)
-                .filter(\.$status == SubmissionStatus.pending.rawValue)
-                .filter(\.$kind ~~ validationKinds)
-                .count()
-            for setupID in try await APISubmission.query(on: db)
-                .filter(\.$status == SubmissionStatus.pending.rawValue)
-                .filter(\.$kind == APISubmission.Kind.student)
-                .all(\.$testSetupID)
-            {
-                pendingStudentsBySetupID[setupID, default: 0] += 1
+        guard let sql = db as? (any SQLDatabase) else {
+            throw AppError.internalFailure(reason: "The pending queue depth needs a SQL database.")
+        }
+        let rows = try await sql.select()
+            .column("kind")
+            .column("test_setup_id")
+            .column(SQLFunction("COUNT", args: SQLLiteral.all), as: "total")
+            .from(APISubmission.schema)
+            .where("status", .equal, SubmissionStatus.pending.rawValue)
+            .where("kind", .in, [APISubmission.Kind.student] + validationKinds)
+            .groupBy("kind")
+            .groupBy("test_setup_id")
+            .all(decoding: PendingKindSetupCountRow.self)
+        for row in rows {
+            if row.kind == APISubmission.Kind.student {
+                pendingStudentsBySetupID[row.testSetupID, default: 0] += row.total
+            } else {
+                pendingValidation += row.total
             }
         }
         let countedRows = pendingStudentsBySetupID.values.reduce(pendingValidation, +)
@@ -217,28 +206,24 @@ extension OperationalDiagnosticsService {
         now: Date,
         on db: any Database
     ) async throws -> QueueDepthTimeline {
+        // One read of the five columns the timeline uses, for every row that
+        // can move the depth inside the window: submitted in it, assigned in
+        // it, or still pending. A row in two of those groups comes once.
         var relevantSubmissions: [String: APISubmission] = [:]
-
         for submission in try await APISubmission.query(on: db)
-            .filter(\.$submittedAt >= windowStart)
-            .all()
-        {
-            if let id = submission.id {
-                relevantSubmissions[id] = submission
-            }
-        }
-
-        for submission in try await APISubmission.query(on: db)
-            .filter(\.$assignedAt >= windowStart)
-            .all()
-        {
-            if let id = submission.id {
-                relevantSubmissions[id] = submission
-            }
-        }
-
-        for submission in try await APISubmission.query(on: db)
-            .filter(\.$status == SubmissionStatus.pending.rawValue)
+            .group(
+                .or,
+                { group in
+                    group.filter(\.$submittedAt >= windowStart)
+                    group.filter(\.$assignedAt >= windowStart)
+                    group.filter(\.$status == SubmissionStatus.pending.rawValue)
+                }
+            )
+            .field(\.$id)
+            .field(\.$kind)
+            .field(\.$testSetupID)
+            .field(\.$submittedAt)
+            .field(\.$assignedAt)
             .all()
         {
             if let id = submission.id {

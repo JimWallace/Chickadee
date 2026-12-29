@@ -281,6 +281,53 @@ import Vapor
         }
     }
 
+    /// A promote names the support file to move: without a filename there is
+    /// nothing to move, and the library keeps only the fixture's dataset.
+    @Test func createDatasetRefusesAPromoteWithNoFilename() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture()
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await CreateDatasetTool().execute(
+                    .init(
+                        courseCode: "CDT1", name: "Notes", slug: nil, description: nil, provenance: nil,
+                        licence: nil, sourceUrl: nil, note: nil, assignmentPublicID: fx.assignment.publicID,
+                        filename: nil),
+                    mcpContext(self.app, subject: "cdt_staff"))
+            }
+            guard case .invalidArguments(let detail) = error else {
+                Issue.record("Expected invalidArguments, got \(String(describing: error)).")
+                return
+            }
+            #expect(detail.contains("Pass filename"), "\(detail)")
+            #expect(try await CourseDatasetService.find(courseID: fx.courseID, slug: "notes", on: app.db) == nil)
+        }
+    }
+
+    /// A format passed with a promote must agree with the file's extension. A
+    /// file whose extension is no dataset format is refused by the extension
+    /// that the format needs, before the promote reads the file.
+    @Test func createDatasetRefusesToPromoteAFileWithNoDatasetExtension() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture()
+            try await updateScriptInZip(
+                zipPath: setup(of: fx).zipPath, filename: "notes.txt", content: "id,note\n1,a\n")
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await CreateDatasetTool().execute(
+                    .init(
+                        courseCode: "CDT1", name: "Notes", slug: nil, description: nil, provenance: nil,
+                        licence: nil, sourceUrl: nil, note: nil, assignmentPublicID: fx.assignment.publicID,
+                        filename: "notes.txt", format: "csv"),
+                    mcpContext(self.app, subject: "cdt_staff"))
+            }
+            guard case .invalidArguments(let detail) = error else {
+                Issue.record("Expected invalidArguments, got \(String(describing: error)).")
+                return
+            }
+            #expect(detail.contains("'notes.txt' does not end in .csv"), "\(detail)")
+            #expect(try await CourseDatasetService.find(courseID: fx.courseID, slug: "notes", on: app.db) == nil)
+        }
+    }
+
     @Test func createDatasetRefusesToPromoteAFileOfAnotherCourse() async throws {
         try await withApp(app) { app in
             let fx = try await fixture()

@@ -132,6 +132,22 @@ import VaporTesting
         }
     }
 
+    @Test func theMonitorSweepDeletesEventsOlderThanTheDefaultMaxAge() async throws {
+        try await withApp(app) { app in
+            let now = Date()
+            let user = try await makeUser("activity_reaper_monitor_user")
+            let stale = try await seedEvent(userID: user, secondsAgo: 40 * 86_400, now: now)
+            let fresh = try await seedEvent(userID: user, secondsAgo: 2 * 86_400, now: now)
+
+            let monitor = app.userActivityEventReaperMonitor
+            #expect(monitor.name == "Activity-event reaper")
+            await monitor.sweepOnce(application: app)
+
+            #expect(try await APIUserActivityEvent.find(stale, on: app.db) == nil)
+            #expect(try await APIUserActivityEvent.find(fresh, on: app.db) != nil)
+        }
+    }
+
     @Test func reaper_zeroMaxAgeIsNoOp() async throws {
         try await withApp(app) { _ in
             let now = Date()
@@ -164,5 +180,19 @@ import VaporTesting
         #expect(await throttle.shouldRecord(userID: UUID(), now: now) == true)
         // A different user is independent even within the same instant.
         #expect(await throttle.shouldRecord(userID: UUID(), now: now) == true)
+    }
+
+    /// The eviction runs only above 2048 users. Below that cap no entry is
+    /// dropped, so a user stays throttled even when the clock steps back by
+    /// more than two windows between two calls.
+    @Test func belowTheCapNoEntryIsEvicted() async {
+        let throttle = UserActivityEventThrottle(window: 300)
+        let user = UUID()
+        let t0 = Date()
+        #expect(await throttle.shouldRecord(userID: user, now: t0) == true)
+        // Another user, more than two windows later: the cutoff would drop `user`.
+        #expect(await throttle.shouldRecord(userID: UUID(), now: t0.addingTimeInterval(1000)) == true)
+        // The clock steps back into `user`'s window: the entry is still there.
+        #expect(await throttle.shouldRecord(userID: user, now: t0.addingTimeInterval(60)) == false)
     }
 }

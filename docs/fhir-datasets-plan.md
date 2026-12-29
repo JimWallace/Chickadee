@@ -64,7 +64,7 @@ read the bytes, and so the places that must branch on the format:
 What does **not** need to change, because the library keeps decision D2 (the
 pinned bytes are copied into the setup zip):
 
-- The worker, `TestSetupCache` and the runner. `TestProperties.runnerSanitized()`
+- The worker, `TestSetupCache` and the runner. `TestProperties.runnerManifest()`
   strips every `DatasetSpec`; the runner sees only the materialized file.
 - The seeds (`DatasetSeedDerivation`, `CourseSeedStore`, `DatasetDeals`) and
   every delivery path that calls `DatasetResolver.resolve`. They pass bytes;
@@ -320,7 +320,8 @@ FHIR file (§7).
 
 ### Server
 
-One migration, `AddCourseDatasetFormat`:
+One migration, `AddCourseDatasetFormat` (since folded into
+`CreateCourseDatasets`):
 
 - `course_datasets.format`: text, not null, default `'csv'`. Set at create and
   never changed; `add_dataset_version` refuses a file of another format.

@@ -23,12 +23,6 @@ import VaporTesting
 
     // MARK: - Helpers
 
-    private func makeUser(username: String) async throws -> APIUser {
-        let user = APIUser(username: username, passwordHash: "x", role: "student")
-        try await user.save(on: app.db)
-        return user
-    }
-
     private func makeAssignment(
         courseID: UUID, secretRevealEnabled: Bool = false
     ) async throws
@@ -63,7 +57,7 @@ import VaporTesting
 
     @Test func spendToken_createsRowAndIsIdempotent() async throws {
         try await withApp(app) { _ in
-            let user = try await makeUser(username: "alice")
+            let user = try await makeTestUser(on: app, username: "alice", passwordHash: "x")
             let course = try await makeCourse()
             let assignment = try await makeAssignment(courseID: try course.requireID())
             let userID = try user.requireID()
@@ -91,7 +85,7 @@ import VaporTesting
 
     @Test func regrantToken_deletesRowAndReportsExistence() async throws {
         try await withApp(app) { _ in
-            let user = try await makeUser(username: "bob")
+            let user = try await makeTestUser(on: app, username: "bob", passwordHash: "x")
             let course = try await makeCourse()
             let assignment = try await makeAssignment(courseID: try course.requireID())
             let userID = try user.requireID()
@@ -115,9 +109,9 @@ import VaporTesting
 
     @Test func spentUserIDs_returnsExactlyTheSpenders() async throws {
         try await withApp(app) { _ in
-            let alice = try await makeUser(username: "alice2")
-            let bob = try await makeUser(username: "bob2")
-            let carol = try await makeUser(username: "carol2")
+            let alice = try await makeTestUser(on: app, username: "alice2", passwordHash: "x")
+            let bob = try await makeTestUser(on: app, username: "bob2", passwordHash: "x")
+            let carol = try await makeTestUser(on: app, username: "carol2", passwordHash: "x")
             let course = try await makeCourse()
             let assignment = try await makeAssignment(courseID: try course.requireID())
             let other = try await makeAssignment(courseID: try course.requireID())
@@ -137,9 +131,75 @@ import VaporTesting
         }
     }
 
+    @Test func spendAndRegrant_touchOnlyOneStudentOnOneAssignment() async throws {
+        try await withApp(app) { _ in
+            let alice = try await makeTestUser(on: app, username: "alice3", passwordHash: "x")
+            let bob = try await makeTestUser(on: app, username: "bob3", passwordHash: "x")
+            let course = try await makeCourse()
+            let lab = try await makeAssignment(
+                courseID: try course.requireID(), secretRevealEnabled: true)
+            let otherLab = try await makeAssignment(
+                courseID: try course.requireID(), secretRevealEnabled: true)
+            let aliceID = try alice.requireID()
+            let bobID = try bob.requireID()
+            let labID = try lab.requireID()
+            let otherLabID = try otherLab.requireID()
+
+            // Only Alice spends, and only on `lab`.
+            try await SecretRevealStore.spendToken(userID: aliceID, assignmentID: labID, on: app.db)
+
+            let bobSpent = try await SecretRevealStore.hasSpentToken(
+                userID: bobID, assignmentID: labID, on: app.db)
+            #expect(bobSpent == false, "a classmate's spend is not this student's spend")
+            let aliceOtherSpent = try await SecretRevealStore.hasSpentToken(
+                userID: aliceID, assignmentID: otherLabID, on: app.db)
+            #expect(aliceOtherSpent == false, "a spend on one assignment is not a spend on another")
+
+            let bobState = try await SecretRevealState.resolve(
+                assignment: lab, userID: bobID, isStaff: false, on: app.db)
+            #expect(bobState.revealed == false, "a classmate's spend must not reveal secret results")
+            let aliceOtherState = try await SecretRevealState.resolve(
+                assignment: otherLab, userID: aliceID, isStaff: false, on: app.db)
+            #expect(aliceOtherState.revealed == false)
+
+            // A re-grant for another student, or for another assignment, finds
+            // no row and leaves Alice's spend in place.
+            let bobRegrant = try await SecretRevealStore.regrantToken(
+                userID: bobID, assignmentID: labID, on: app.db)
+            #expect(bobRegrant == false)
+            let otherLabRegrant = try await SecretRevealStore.regrantToken(
+                userID: aliceID, assignmentID: otherLabID, on: app.db)
+            #expect(otherLabRegrant == false)
+            let aliceStillSpent = try await SecretRevealStore.hasSpentToken(
+                userID: aliceID, assignmentID: labID, on: app.db)
+            #expect(aliceStillSpent, "a re-grant for someone else must not give Alice her token back")
+        }
+    }
+
+    @Test func spendToken_throwsWhenTheWriteFails() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeCourse()
+            let assignment = try await makeAssignment(
+                courseID: try course.requireID(), secretRevealEnabled: true)
+            let assignmentID = try assignment.requireID()
+            // No user has this ID, so the foreign key refuses the row. The
+            // spend must report the failure, not return as if it was recorded.
+            let unknownUserID = UUID()
+
+            await #expect(throws: (any Error).self) {
+                try await SecretRevealStore.spendToken(
+                    userID: unknownUserID, assignmentID: assignmentID, on: app.db)
+            }
+            let rowCount = try await APISecretRevealUnlock.query(on: app.db)
+                .filter(\.$assignmentID == assignmentID)
+                .count()
+            #expect(rowCount == 0)
+        }
+    }
+
     @Test func spendRows_cascadeDeleteWithAssignment() async throws {
         try await withApp(app) { _ in
-            let user = try await makeUser(username: "dave")
+            let user = try await makeTestUser(on: app, username: "dave", passwordHash: "x")
             let course = try await makeCourse()
             let assignment = try await makeAssignment(courseID: try course.requireID())
             let userID = try user.requireID()
@@ -160,7 +220,7 @@ import VaporTesting
 
     @Test func resolve_revealedOnlyWhenEnabledAndSpent() async throws {
         try await withApp(app) { _ in
-            let user = try await makeUser(username: "erin")
+            let user = try await makeTestUser(on: app, username: "erin", passwordHash: "x")
             let course = try await makeCourse()
             let assignment = try await makeAssignment(
                 courseID: try course.requireID(), secretRevealEnabled: true)
@@ -182,7 +242,7 @@ import VaporTesting
 
     @Test func resolve_toggleOffHidesEvenWithSpendRow() async throws {
         try await withApp(app) { _ in
-            let user = try await makeUser(username: "frank")
+            let user = try await makeTestUser(on: app, username: "frank", passwordHash: "x")
             let course = try await makeCourse()
             let assignment = try await makeAssignment(
                 courseID: try course.requireID(), secretRevealEnabled: true)
@@ -206,7 +266,7 @@ import VaporTesting
 
     @Test func resolve_staffAndMissingInputsShortCircuit() async throws {
         try await withApp(app) { _ in
-            let user = try await makeUser(username: "grace")
+            let user = try await makeTestUser(on: app, username: "grace", passwordHash: "x")
             let course = try await makeCourse()
             let assignment = try await makeAssignment(
                 courseID: try course.requireID(), secretRevealEnabled: true)

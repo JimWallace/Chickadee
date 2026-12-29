@@ -95,6 +95,26 @@ import VaporTesting
         }
     }
 
+    @Test func theMonitorSweepFailsAnInterruptedExport() async throws {
+        try await withApp(app) { app in
+            // One export row per user (unique on user_id), so each row has its own owner.
+            let stale = try await insertExport(
+                userID: try await makeUser(), status: .pending,
+                requestedAt: Date().addingTimeInterval(-(dataExportStalePendingAge + 60)))
+            let fresh = try await insertExport(
+                userID: try await makeUser(), status: .pending, requestedAt: Date())
+
+            let monitor = app.staleDataExportReaperMonitor
+            #expect(monitor.name == "Stale data-export reaper")
+            await monitor.sweepOnce(application: app)
+
+            let reloadedStale = try #require(try await APIDataExport.find(stale.id, on: app.db))
+            let reloadedFresh = try #require(try await APIDataExport.find(fresh.id, on: app.db))
+            #expect(reloadedStale.statusValue == .failed)
+            #expect(reloadedFresh.statusValue == .pending)
+        }
+    }
+
     @Test func failStalePending_neverClobbersACompletedExport() async throws {
         try await withApp(app) { _ in
             // A slow-but-genuine export that completed long ago must not be
@@ -111,6 +131,56 @@ import VaporTesting
             let reloaded = try #require(try await APIDataExport.find(row.id, on: app.db))
             #expect(reloaded.statusValue == .complete)
             #expect(reloaded.zipPath == "/tmp/does-not-matter.zip")
+        }
+    }
+
+    @Test func aRowAtTheCutoffIsFailedAtTheGivenTimeWithTheAgeInMinutes() async throws {
+        try await withApp(app) { _ in
+            // Whole seconds, so the stored timestamps compare exactly.
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let maxAge: TimeInterval = 90
+            let atCutoff = try await insertExport(
+                userID: try await makeUser(), status: .pending, requestedAt: now.addingTimeInterval(-maxAge))
+            let afterCutoff = try await insertExport(
+                userID: try await makeUser(), status: .pending, requestedAt: now.addingTimeInterval(-maxAge + 1))
+
+            let failed = try await failStalePendingDataExports(
+                on: app.db, logger: app.logger, maxAge: maxAge, now: now)
+            #expect(failed == 1)
+
+            let reloaded = try #require(try await APIDataExport.find(atCutoff.id, on: app.db))
+            #expect(reloaded.statusValue == .failed)
+            #expect(reloaded.completedAt == now)
+            // 90 seconds is 1.5 minutes, which rounds to 2.
+            #expect(reloaded.failureReason?.hasPrefix("Generation did not complete within 2 minutes ") == true)
+            let untouched = try #require(try await APIDataExport.find(afterCutoff.id, on: app.db))
+            #expect(untouched.statusValue == .pending)
+        }
+    }
+
+    @Test func eachFailedExportIsCountedAndLoggedWithItsUser() async throws {
+        try await withApp(app) { _ in
+            let requestedAt = Date().addingTimeInterval(-(dataExportStalePendingAge + 60))
+            let firstUser = try await makeUser()
+            let secondUser = try await makeUser()
+            let first = try await insertExport(userID: firstUser, status: .pending, requestedAt: requestedAt)
+            let second = try await insertExport(userID: secondUser, status: .pending, requestedAt: requestedAt)
+            let log = CapturedLog()
+
+            let failed = try await failStalePendingDataExports(on: app.db, logger: log.logger)
+            #expect(failed == 2)
+
+            let lines = log.records.filter { $0.message.hasPrefix("data_export reaper: failed stale pending export") }
+            try #require(lines.count == 2)
+            #expect(lines.allSatisfy { $0.level == .warning })
+            #expect(Set(lines.compactMap { $0.metadata["user_id"] }) == [firstUser.uuidString, secondUser.uuidString])
+            let ids = try [first.requireID(), second.requireID()].map(\.uuidString)
+            #expect(ids.allSatisfy { id in lines.contains { $0.message.contains(id) } })
+            // The message names the export, never the user.
+            #expect(
+                lines.allSatisfy {
+                    !$0.message.contains(firstUser.uuidString) && !$0.message.contains(secondUser.uuidString)
+                })
         }
     }
 

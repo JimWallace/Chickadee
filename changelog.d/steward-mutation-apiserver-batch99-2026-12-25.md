@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 99).** New tests check the Lua pattern-family renderer and the lab group that a per-group leaderboard shows. The type aliases `double`, `array` and `nil` map to their predicates, the `input:` line separates the arguments with ", ", the expected value is a named per-student binding only when a name is given, and section variables come before the family's. A student sees the session that they joined last, a removed join no longer decides the group, and only the student's latest row of this activity picks a ranked group. Staff in no group read the first group, a student's page shows when their lab meets, and the board refreshes only while the session is open. No behaviour changes.

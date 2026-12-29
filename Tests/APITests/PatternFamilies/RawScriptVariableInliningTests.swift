@@ -27,7 +27,9 @@ import Testing
 
 @testable import APIServer
 
-@Suite struct RawScriptVariableInliningTests {
+/// A time limit, because the overlay test reads a zip through an `unzip`
+/// subprocess.
+@Suite(.timeLimit(.minutes(2))) struct RawScriptVariableInliningTests {
 
     private static let manifest = TestProperties(
         requiredFiles: [], testSuites: [], timeLimitSeconds: 10,
@@ -118,6 +120,31 @@ import Testing
         #expect(script.contains("body"), "the instructor's own content must survive")
     }
 
+    /// A script saved with no new content keeps its zip copy, and the overlay
+    /// writes it again only when the inputs change it. A mutation run
+    /// (2026-12-05) flipped `updated != existing` to `==`, so a script whose
+    /// inputs changed was not rewritten and one whose inputs had not changed
+    /// was. No test ran the overlay on a zip.
+    @Test func theOverlayRewritesAZippedScriptOnlyWhenItsInputsChangeIt() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("raw-script-overlay-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let zipPath = root.appendingPathComponent("setup.zip").path
+        let inlined = TestScriptVariablePrepender.prependToRawScript(
+            "body\n", variables: Self.manifest.globalVariables, language: .python)
+        try await writeZipFixture(at: zipPath, entries: [("fresh.py", "body\n"), ("current.py", inlined)])
+        let items = ["fresh.py", "current.py"].map { name in
+            AuthoredSuiteItem.script(
+                AuthoredRawScript(script: name, tier: .pub, points: 1, displayName: nil, dependsOn: []))
+        }
+
+        let writes = await rawScriptOverlayWrites(
+            items: items, generatedFilenames: [], zipPath: zipPath,
+            globalVariables: Self.manifest.globalVariables, sectionVarsByID: [:])
+        #expect(writes == ["fresh.py": inlined])
+    }
+
     /// C++ is the one language that declines, and not as a limitation: its
     /// graded scripts are `.sh` wrappers, so a bare `.cpp` in the suite is not
     /// a thing the runner executes and an inlined declaration would never be
@@ -160,6 +187,20 @@ import Testing
             filename: "publictest_x.py",
             content: "#!/usr/bin/env python3\nprint(threshold)\n", manifest: Self.manifest)
         #expect(script.hasPrefix("#!/usr/bin/env python3\n"))
+        // The body after the shebang stays, below the inserted block.
+        let lines = script.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let bodyIndex = lines.firstIndex(of: "print(threshold)")
+        let declIndex = lines.firstIndex { $0.hasPrefix("threshold = ") }
+        #expect(bodyIndex != nil, "the script body after the shebang is missing")
+        #expect((declIndex ?? .max) < (bodyIndex ?? .min), "the declaration must come before the body")
+    }
+
+    /// A script that is only a shebang line keeps it, with the block below.
+    @Test func aShebangOnlyScriptKeepsItsShebang() {
+        let script = TestScriptVariablePrepender.applyForRawScript(
+            filename: "publictest_x.py", content: "#!/usr/bin/env python3", manifest: Self.manifest)
+        #expect(script.hasPrefix("#!/usr/bin/env python3\n"))
+        #expect(script.contains("threshold = "))
     }
 
     // MARK: - Idempotency and recovery

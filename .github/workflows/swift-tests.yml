@@ -301,6 +301,9 @@ jobs:
       - name: Check every compose tmpfs mount allows exec
         run: scripts/check-compose-tmpfs-exec.sh
 
+      - name: Check the README Swift badge matches swift-tools-version
+        run: scripts/check-readme-badges.sh
+
       - name: Deployment-target resolution self-tests
         run: scripts/deployment-target-tests.sh
 
@@ -447,6 +450,11 @@ jobs:
           CACHE_HIT: ${{ steps.setup.outputs.cache-hit }}
         run: scripts/ci-swift-test-lane.sh core-tests --parallel --filter "CoreTests|LoadTestTests"
 
+      - name: Report the slowest suites
+        # A report, never a gate: the script always exits 0.
+        if: always()
+        run: scripts/report-slow-suites.sh
+
   api-tests:
     runs-on: ubuntu-latest
     needs: [changes, build]
@@ -481,7 +489,7 @@ jobs:
       options: "--privileged --tmpfs /tmp:rw,exec,size=2g"
     services:
       postgres:
-        image: ghcr.io/jimwallace/chickadee/postgres:16
+        image: ghcr.io/jimwallace/chickadee/postgres:18
         credentials:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
@@ -515,6 +523,13 @@ jobs:
           build-cache: require
           tools: zip unzip
 
+      # MCPConformanceSuiteTests runs the official MCP conformance suite
+      # against the live /mcp endpoint. Its trait skips the suite where the
+      # package is not installed, and the lane fails on any skip, so the
+      # install is what keeps it running (docs/mcp-swift-sdk.md).
+      - name: Install the MCP conformance suite
+        run: npm ci --prefix Tools/mcp-conformance --no-audit --no-fund
+
       - name: Run APITests
         # Swift Testing schedules many class-suite instances in parallel
         # regardless of the swift test --parallel flag, and during the
@@ -532,6 +547,11 @@ jobs:
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "4"
           CACHE_HIT: ${{ steps.setup.outputs.cache-hit }}
         run: scripts/ci-swift-test-lane.sh api-tests --filter APITests
+
+      - name: Report the slowest suites
+        # A report, never a gate: the script always exits 0.
+        if: always()
+        run: scripts/report-slow-suites.sh
 
   browser-runner-tests:
     runs-on: ubuntu-latest
@@ -573,7 +593,7 @@ jobs:
       # `node --test` semantics move between majors. `.node-version` is the
       # one Node pin of the repository. It is the exact version that the
       # swift-ci image installs, not only the major (#1985).
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -672,6 +692,11 @@ jobs:
           SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: "4"
           CACHE_HIT: ${{ steps.setup.outputs.cache-hit }}
         run: scripts/ci-swift-test-lane.sh worker-tests --filter WorkerTests
+
+      - name: Report the slowest suites
+        # A report, never a gate: the script always exits 0.
+        if: always()
+        run: scripts/report-slow-suites.sh
 
       - name: Print the wedge watchdog dump
         # WedgeWatchdog writes its thread table to a file before it aborts,

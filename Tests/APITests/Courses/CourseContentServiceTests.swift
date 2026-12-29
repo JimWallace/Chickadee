@@ -108,6 +108,25 @@ import Vapor
         #expect(!ContentItemEdit(isPublished: true).isEmpty)
     }
 
+    /// A heading has no buttons, so an attached item cannot become one. An
+    /// item on no assignment can.
+    @Test func onlyAnAttachedItemRefusesTheHeadingKind() throws {
+        let attached = APICourseContentItem(
+            courseID: UUID(), sectionID: nil, sortOrder: 1, title: "Notes", kind: .slides, links: [],
+            isPublished: true)
+        attached.assignmentID = UUID()
+        #expect(throws: CourseContentError.headingCannotAttach) {
+            try CourseContentService.apply(ContentItemEdit(kind: "heading"), to: attached)
+        }
+        #expect(attached.kind == .slides)
+
+        let free = APICourseContentItem(
+            courseID: UUID(), sectionID: nil, sortOrder: 1, title: "Week 1", kind: .slides, links: [],
+            isPublished: true)
+        try CourseContentService.apply(ContentItemEdit(kind: "heading"), to: free)
+        #expect(free.kind == .heading)
+    }
+
     // MARK: - Writes
 
     @Test func createAppendsToTheEndOfTheSectionLane() async throws {
@@ -160,6 +179,39 @@ import Vapor
             let stored = try #require(try await APICourseContentItem.find(item.id, on: app.db))
             #expect(stored.title == "Kept")
             #expect(stored.kind == .link)
+        }
+    }
+
+    @Test func anAttachedItemCannotMoveOnItsOwn() async throws {
+        try await withTestApp { app in
+            let courseID = try await makeTestCourse(on: app, code: "CCS_ATTACHED").requireID()
+            let week1 = APICourseSection(name: "Week 1", sortOrder: 1, courseID: courseID)
+            try await week1.save(on: app.db)
+            let week2 = APICourseSection(name: "Week 2", sortOrder: 2, courseID: courseID)
+            try await week2.save(on: app.db)
+            try await makeTestSetup(on: app, id: "ccs_attached_lab", courseID: courseID)
+            let lab = try await makeTestAssignment(on: app, testSetupID: "ccs_attached_lab", courseID: courseID)
+            lab.sectionID = week1.id
+            try await lab.save(on: app.db)
+            let item = try await CourseContentService.create(
+                try draft(title: "Slides"), courseID: courseID, sectionID: nil, on: app.db)
+            try await CourseContentService.attach(item, toAssignment: try lab.requireID(), on: app.db)
+            #expect(item.sectionID == week1.id)
+
+            await #expect(throws: CourseContentError.attachedItemCannotMove) {
+                try await CourseContentService.update(
+                    item, with: ContentItemEdit(title: "Lost"), movingTo: .some(week2.id), on: app.db)
+            }
+            let stored = try #require(try await APICourseContentItem.find(item.id, on: app.db))
+            #expect(stored.title == "Slides")
+            #expect(stored.sectionID == week1.id)
+
+            // A "move" to the section it is already in is no move, so the edit saves.
+            try await CourseContentService.update(
+                item, with: ContentItemEdit(title: "Kept"), movingTo: .some(week1.id), on: app.db)
+            let edited = try #require(try await APICourseContentItem.find(item.id, on: app.db))
+            #expect(edited.title == "Kept")
+            #expect(edited.assignmentID == lab.id)
         }
     }
 

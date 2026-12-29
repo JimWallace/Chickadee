@@ -369,7 +369,9 @@ private struct AdminCourseRoster: HTML {
     var body: some HTML {
         section(.class("page-section")) {
             div(.class("page-titlebar")) {
-                h2 { "Enrolled (\(course.enrollmentCount))" }
+                // Every person the table lists, staff included, so the count
+                // matches the rows (UI audit #3424, finding 15).
+                h2 { "Enrolled (\(enrolledUsers.count))" }
                 div(.class("toolbar")) {
                     enrollmentModeForm
                     if !course.isArchived {

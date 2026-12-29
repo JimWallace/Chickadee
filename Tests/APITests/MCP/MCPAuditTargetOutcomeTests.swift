@@ -17,10 +17,7 @@ import Vapor
     }
 
     private func context(_ app: Application, subject: String) -> ToolContext {
-        ToolContext(
-            request: makeTestRequest(on: app),
-            subject: subject, grantedScopes: [.read],
-            actingClientID: "agent-1", actingClientName: "Claude Bot")
+        mcpContext(app, subject: subject, scopes: [.read], actingClientID: "agent-1", actingClientName: "Claude Bot")
     }
 
     private func auditRows(_ app: Application) async throws -> [APIAuditLogEntry] {
@@ -32,6 +29,30 @@ import Vapor
         JSONRPCRequest(
             jsonrpc: "2.0", id: .number(1), method: "tools/call",
             params: .object(["name": .string(name), "arguments": arguments]))
+    }
+
+    /// The target comes from `assignmentPublicID` first, then `courseCode`.
+    /// Arguments that name neither, or name them empty, give no target.
+    @Test func auditTargetReadsOnlyANonEmptyAssignmentOrCourseIdentifier() throws {
+        let both = try #require(
+            MCPAuditTarget(
+                arguments: .object([
+                    "assignmentPublicID": .string("ABC123"), "courseCode": .string("CS246"),
+                ])))
+        #expect(both.type == .assignment)
+        #expect(both.id == "ABC123")
+
+        let course = try #require(
+            MCPAuditTarget(
+                arguments: .object(["assignmentPublicID": .string(""), "courseCode": .string("CS246")])))
+        #expect(course.type == .course)
+        #expect(course.id == "CS246")
+
+        #expect(MCPAuditTarget(arguments: nil) == nil)
+        #expect(MCPAuditTarget(arguments: .array([.string("ABC123")])) == nil)
+        #expect(MCPAuditTarget(arguments: .object(["content": .string("print(1)")])) == nil)
+        #expect(MCPAuditTarget(arguments: .object(["courseCode": .string("")])) == nil)
+        #expect(MCPAuditTarget(arguments: .object(["assignmentPublicID": .int(7)])) == nil)
     }
 
     @Test func recordsAssignmentTargetAndSuccessOutcome() async throws {

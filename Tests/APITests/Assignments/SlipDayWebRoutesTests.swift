@@ -84,7 +84,7 @@ import VaporTesting
     // MARK: - Dashboard offer surface
 
     @Test func dashboardShowsBalanceAndCalendarActionWhenEligible() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedSlipDayFixture(app: app, setupID: "setup_sd1")
             let (status, html) = try await pageHTML(app: app, path: "/", cookie: cookie)
             #expect(status == .ok)
@@ -94,8 +94,42 @@ import VaporTesting
         }
     }
 
+    /// The budget adds the adjustment of the student's own enrollment in the
+    /// active course. Another student's enrollment in the course, and the
+    /// student's enrollment in another course, each carry a different
+    /// adjustment, so a read of either row gives a different budget.
+    @Test func dashboardBudgetReadsTheStudentsOwnEnrollmentInTheCourse() async throws {
+        try await withTestApp { app in
+            let (cookie, student, assignment) = try await seedSlipDayFixture(app: app, setupID: "setup_sd_adj")
+            let studentID = try student.requireID()
+            let courseID = assignment.courseID
+            let own = try #require(
+                try await APICourseEnrollment.query(on: app.db)
+                    .filter(\.$userID == studentID).filter(\.$course.$id == courseID).first())
+            own.slipDaysAdjustment = 1
+            try await own.save(on: app.db)
+
+            let classmate = APIUser(username: "classmate_adj", passwordHash: "x", role: "student")
+            try await classmate.save(on: app.db)
+            let classmateRow = APICourseEnrollment(userID: try classmate.requireID(), courseID: courseID)
+            classmateRow.slipDaysAdjustment = 3
+            try await classmateRow.save(on: app.db)
+
+            // Archived, so it never becomes the active course.
+            let other = APICourse(code: "CS102", name: "Other", isArchived: true)
+            try await other.save(on: app.db)
+            let otherRow = APICourseEnrollment(userID: studentID, courseID: try other.requireID())
+            otherRow.slipDaysAdjustment = 5
+            try await otherRow.save(on: app.db)
+
+            let (status, html) = try await pageHTML(app: app, path: "/", cookie: cookie)
+            #expect(status == .ok)
+            #expect(html.contains("3 of 3 slip days"))
+        }
+    }
+
     @Test func dashboardHidesSlipDaySurfaceWhenPolicyOff() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedSlipDayFixture(
                 app: app, setupID: "setup_sd2", enabled: false)
             let (status, html) = try await pageHTML(app: app, path: "/", cookie: cookie)
@@ -106,7 +140,7 @@ import VaporTesting
     }
 
     @Test func dashboardHidesActionWhenStaffExtensionExists() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, student, assignment) = try await seedSlipDayFixture(
                 app: app, setupID: "setup_sd3")
             // Foreign-extension provenance keys off the missing spend rows,
@@ -129,7 +163,7 @@ import VaporTesting
     // MARK: - Confirmation page
 
     @Test func confirmPageRendersTheOffer() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedSlipDayFixture(app: app, setupID: "setup_sd4")
             let (status, html) = try await pageHTML(
                 app: app, path: "/testsetups/setup_sd4/slip-day", cookie: cookie)
@@ -142,7 +176,7 @@ import VaporTesting
     }
 
     @Test func confirmPageRedirectsWhenDeadlineNotPassed() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedSlipDayFixture(
                 app: app, setupID: "setup_sd5", dueAgo: -3600)
             let (status, _) = try await pageHTML(
@@ -151,10 +185,50 @@ import VaporTesting
         }
     }
 
+    @Test func confirmPage404ForMissingSetup() async throws {
+        try await withTestApp { app in
+            let (cookie, _, _) = try await seedSlipDayFixture(app: app, setupID: "setup_sd_missing")
+            let (status, _) = try await pageHTML(
+                app: app, path: "/testsetups/nonexistent/slip-day", cookie: cookie)
+            #expect(status == .notFound)
+        }
+    }
+
+    /// A test setup with no published assignment makes no offer, so the page
+    /// sends the student home.
+    @Test func confirmPageRedirectsForASetupWithNoAssignment() async throws {
+        try await withTestApp { app in
+            let (cookie, _, _) = try await seedSlipDayFixture(app: app, setupID: "setup_sd_published")
+            try await wrInsertSetup(id: "setup_sd_bare", on: app)
+            let res = try await getResponse("/testsetups/setup_sd_bare/slip-day", cookie: cookie, on: app)
+            #expect(res.status == .seeOther)
+            #expect(res.headers.first(name: .location) == "/")
+        }
+    }
+
+    /// After one spend, the page offers a second day on top of the first:
+    /// it names the extension the student holds now, the deadline plus one
+    /// extension period.
+    @Test func confirmPageNamesTheHeldExtensionWhenStacked() async throws {
+        try await withTestApp { app in
+            let (cookie, _, assignment) = try await seedSlipDayFixture(app: app, setupID: "setup_sd_stack")
+            let dueAt = try #require(assignment.dueAt)
+            #expect(try await slipDayPOST(app: app, setupID: "setup_sd_stack", cookie: cookie) == .seeOther)
+
+            let (status, html) = try await pageHTML(
+                app: app, path: "/testsetups/setup_sd_stack/slip-day", cookie: cookie)
+            #expect(status == .ok)
+            #expect(html.contains("Use another slip day"))
+            #expect(html.contains("You currently hold a slip-day extension until"))
+            let held = waterlooDateTimeFormatter().string(from: dueAt.addingTimeInterval(24 * 3600))
+            #expect(html.contains(held))
+        }
+    }
+
     // MARK: - The spend POST
 
     @Test func spendWritesLedgerExtensionAndAudit() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, student, assignment) = try await seedSlipDayFixture(
                 app: app, setupID: "setup_sd6")
             let userID = try student.requireID()
@@ -195,7 +269,7 @@ import VaporTesting
     }
 
     @Test func secondSpendStacksAndThirdIsRefused() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, student, assignment) = try await seedSlipDayFixture(
                 app: app, setupID: "setup_sd7")
             let userID = try student.requireID()
@@ -218,7 +292,7 @@ import VaporTesting
     }
 
     @Test func spendRefusedOutsideTheClaimWindow() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, student, _) = try await seedSlipDayFixture(
                 app: app, setupID: "setup_sd8", dueAgo: 25 * 3600)
             let status = try await slipDayPOST(app: app, setupID: "setup_sd8", cookie: cookie)
@@ -228,7 +302,7 @@ import VaporTesting
     }
 
     @Test func spendRefusedForStaff() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             _ = try await seedSlipDayFixture(app: app, setupID: "setup_sd9")
             let staffCookie = try await wrLoginAsInstructor(on: app)
             let staff = try #require(
@@ -244,7 +318,7 @@ import VaporTesting
     }
 
     @Test func spendRefusedWhenStaffExtensionExists() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, student, assignment) = try await seedSlipDayFixture(
                 app: app, setupID: "setup_sd10")
             let userID = try student.requireID()

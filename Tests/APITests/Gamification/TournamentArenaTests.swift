@@ -63,7 +63,7 @@ import VaporTesting
     /// Four entrants, two first-round matches: both wait for the arena, and
     /// the runner's claim scan finds neither.
     @Test func aBrowserGradedRoundWaitsForTheArenaAndNoRunnerClaimsIt() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await fixture(app, prefix: "wait", students: 4)
             let run = try await startTournament(setup: setup, schedule: .bracket, startedBy: nil, on: app.db)
             let matches = try await APISubmission.query(on: app.db)
@@ -80,7 +80,7 @@ import VaporTesting
     /// The lowest undecided slot comes first, with the seed a runner would
     /// set for the same match.
     @Test func theNextMatchIsTheLowestWaitingSlotWithTheWorkerSeed() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await fixture(app, prefix: "next", students: 4)
             try await startTournament(setup: setup, schedule: .bracket, startedBy: nil, on: app.db)
             let match = try #require(try await nextArenaMatch(testSetupID: "next_setup", on: app.db))
@@ -102,7 +102,7 @@ import VaporTesting
     /// second round also waits for the arena, and the last result names the
     /// winner. Seed 1 wins every match it plays as the home side.
     @Test func resultsDecideSlotsAndTheNextRoundAlsoWaitsForTheArena() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await fixture(app, prefix: "play", students: 4)
             let run = try await startTournament(setup: setup, schedule: .bracket, startedBy: nil, on: app.db)
             var rounds: [Int] = []
@@ -133,7 +133,7 @@ import VaporTesting
 
     /// A match lands once; a submission that is no arena match never does.
     @Test func aMatchLandsOnceAndNothingElseLands() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await fixture(app, prefix: "once", students: 2)
             try await startTournament(setup: setup, schedule: .bracket, startedBy: nil, on: app.db)
             let match = try #require(try await nextArenaMatch(testSetupID: "once_setup", on: app.db))
@@ -178,7 +178,7 @@ import VaporTesting
     /// Staff read the next match, download its two sides and post its
     /// result; a second post is a conflict, and a student reaches nothing.
     @Test func staffPlayAMatchThroughTheRoutes() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let setup = try await fixture(app, prefix: "route", students: 2)
             try await startTournament(setup: setup, schedule: .bracket, startedBy: nil, on: app.db)
@@ -244,10 +244,64 @@ import VaporTesting
         }
     }
 
+    /// A result post lands only on a match that waits for the arena. A body
+    /// that is not a collection is 422, an unknown ID is 404, and an entrant's
+    /// own submission (not a match) is 404. Each refusal leaves the match
+    /// waiting, so the arena still offers it.
+    @Test func aResultPostLandsOnlyOnAWaitingMatch() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let setup = try await fixture(app, prefix: "refuse", students: 2)
+            try await startTournament(setup: setup, schedule: .bracket, startedBy: nil, on: app.db)
+            let base = "/testsetups/refuse_setup/arena"
+            let assignment = try #require(
+                try await APIAssignment.query(on: app.db).filter(\.$testSetupID == "refuse_setup").first())
+            let (csrf, sessionCookie) = try await csrfFields(
+                for: "/instructor/\(assignment.publicID)/submissions", cookie: cookie, on: app)
+
+            var match: ArenaMatchResponse?
+            try await app.asyncTest(
+                .GET, base + "/next",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: sessionCookie) },
+                afterResponse: { res in match = try? res.content.decode(ArenaMatchResponse.self) })
+            let next = try #require(match)
+
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            let valid = try #require(
+                String(data: encoder.encode(collection(setupID: "refuse_setup", passed: true)), encoding: .utf8))
+            let cases: [(matchID: String, collection: String, expected: HTTPStatus)] = [
+                (next.matchSubmissionID, "{\"not\": \"a collection\"}", .unprocessableEntity),
+                ("refuse_no_such_match", valid, .notFound),
+                ("refuse_s2", valid, .notFound),
+            ]
+            for item in cases {
+                try await app.asyncTest(
+                    .POST, base + "/matches/\(item.matchID)/result",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: sessionCookie)
+                        req.headers.add(name: "x-csrf-token", value: csrf)
+                        try req.content.encode(ArenaResultBody(collection: item.collection), as: .json)
+                    },
+                    afterResponse: { res in #expect(res.status == item.expected, "\(item.matchID)") })
+            }
+
+            var after: ArenaMatchResponse?
+            try await app.asyncTest(
+                .GET, base + "/next",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: sessionCookie) },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    after = try? res.content.decode(ArenaMatchResponse.self)
+                })
+            #expect(after?.matchSubmissionID == next.matchSubmissionID)
+        }
+    }
+
     /// The present page shows the arena control only on a browser-graded
     /// tournament, and loads the grading stack with it.
     @Test func thePresentPageCarriesTheArenaOnlyWhenBrowserGraded() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             _ = try await fixture(app, prefix: "show", students: 2)
             try await app.asyncTest(

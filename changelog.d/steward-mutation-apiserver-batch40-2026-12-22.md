@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 40).** New tests check the attempt history that a result-page celebration compares against, and the fingerprint that lets a live board refresh answer 304. The history reads only the student's own student submissions to the same setup, finds the previous attempt in any input order, and takes the newest worker result of an attempt, or else its newest result. The fingerprint reads only its own board or lab group, rounds only the last bits of the metric sum, and counts the setup's submissions and the course's enrollments for staff. No behaviour changes.

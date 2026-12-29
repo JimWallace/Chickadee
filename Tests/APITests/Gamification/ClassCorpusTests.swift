@@ -21,6 +21,9 @@ import VaporTesting
 
     // MARK: - Fixtures
 
+    /// The worker secret the ingest tests sign their result reports with.
+    private static let workerSecret = "class-corpus-ingest-secret"
+
     private func notebookJSON(cells: [String]) -> String {
         let body = cells.joined(separator: ",")
         return """
@@ -130,9 +133,11 @@ import VaporTesting
         return submission
     }
 
-    private func collection(_ submissionID: String, earned: Double, total: Int) -> TestOutcomeCollection {
+    private func collection(
+        _ submissionID: String, earned: Double, total: Int, setupID: String = ""
+    ) -> TestOutcomeCollection {
         TestOutcomeCollection(
-            submissionID: submissionID, testSetupID: "", attemptNumber: 1,
+            submissionID: submissionID, testSetupID: setupID, attemptNumber: 1,
             buildStatus: .passed, compilerOutput: nil, outcomes: [],
             totalTests: total, passCount: 0, failCount: 0, errorCount: 0, timeoutCount: 0,
             executionTimeMs: 1, totalPoints: total, earnedPoints: earned,
@@ -144,7 +149,7 @@ import VaporTesting
     /// Every contributor's slot cells, in one notebook, with the instructor's
     /// test cells behind them — and the same inputs always give the same bytes.
     @Test func theCorpusHoldsEveryContributionAndIsDeterministic() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "build")
             try await submit(app, fx: fx, user: fx.a, id: "build_a1", slots: ["test_a1", "test_a2"])
             try await submit(app, fx: fx, user: fx.b, id: "build_b1", slots: ["test_b1"])
@@ -168,10 +173,31 @@ import VaporTesting
         }
     }
 
+    /// Contributors, and their cells, come in ascending user ID order, so the
+    /// order does not depend on who submitted first.
+    @Test func theContributorsComeInAscendingIDOrder() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "order")
+            try await submit(app, fx: fx, user: fx.a, id: "order_a1", slots: ["test_a1"])
+            try await submit(app, fx: fx, user: fx.b, id: "order_b1", slots: ["test_b1"])
+            let aID = try fx.a.requireID()
+            let ids = [aID, try fx.b.requireID()].sorted { $0.uuidString < $1.uuidString }
+            let firstCell = ids[0] == aID ? "test_a1" : "test_b1"
+            let secondCell = firstCell == "test_a1" ? "test_b1" : "test_a1"
+
+            let corpus = try #require(
+                try await assembleClassCorpus(setup: fx.setup, app: app, on: app.db))
+            #expect(corpus.contributors == ids)
+            let sources = try #require(NotebookCellSources.cells(from: corpus.notebook)).map(
+                NotebookCellSources.cellSource)
+            #expect(Array(sources.prefix(2)) == [firstCell, secondCell])
+        }
+    }
+
     /// A submission with nothing in any slot contributes no cell and no
     /// contributor, so it cannot inflate the breadth half of a goal.
     @Test func anEmptySubmissionIsNotAContribution() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "empty")
             try await submit(app, fx: fx, user: fx.a, id: "empty_a1", slots: ["test_a1"])
             try await submit(app, fx: fx, user: fx.b, id: "empty_b1", slots: ["   "])
@@ -185,7 +211,7 @@ import VaporTesting
     /// Staff never enter the corpus: an instructor's own test submission would
     /// report the reference solution's coverage as the class's.
     @Test func staffContributionsStayOutOfTheCorpus() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "staff")
             let ta = try await arInsertStudent(username: "staff_ta", on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
@@ -206,7 +232,7 @@ import VaporTesting
     /// An assignment that declares no contribution slots has no corpus, which
     /// is what keeps every ordinary assignment off this path.
     @Test func anOrdinaryAssignmentHasNoCorpus() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "plain", declaresSlots: false)
             try await submit(app, fx: fx, user: fx.a, id: "plain_a1", slots: ["test_a1"])
 
@@ -219,7 +245,7 @@ import VaporTesting
     /// The corpus submission belongs to nobody, carries the aggregate kind, and
     /// opens exactly one run row.
     @Test func theCorpusRunIsOwnedByNoStudent() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "own")
             try await submit(app, fx: fx, user: fx.a, id: "own_a1", slots: ["test_a1"])
             await scheduleClassCorpusRun(
@@ -238,10 +264,30 @@ import VaporTesting
         }
     }
 
+    /// The enqueue writes one info line with the submission, the setup and the
+    /// contributor count. It is the only sign in the log that a corpus run was
+    /// queued.
+    @Test func anEnqueuedRunIsLoggedWithItsContributorCount() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "logged")
+            try await submit(app, fx: fx, user: fx.a, id: "logged_a1", slots: ["test_a1"])
+            try await submit(app, fx: fx, user: fx.b, id: "logged_b1", slots: ["test_b1"])
+            let capture = CapturedLog(minimumLevel: .info)
+            await scheduleClassCorpusRun(
+                setupID: fx.setupID, app: app, on: app.db, logger: capture.logger)
+
+            let run = try #require(try await APIClassCoverageRun.query(on: app.db).first())
+            let lines = capture.messages(containing: "Class corpus run \(run.submissionID) enqueued")
+            #expect(
+                lines == ["Class corpus run \(run.submissionID) enqueued for setup \(fx.setupID) with 2 contributor(s)"]
+            )
+        }
+    }
+
     /// One run in flight at a time: a deadline spike queues one corpus run, not
     /// one per submission.
     @Test func aSecondScheduleWhileOneIsInFlightIsANoOp() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "debounce")
             try await submit(app, fx: fx, user: fx.a, id: "debounce_a1", slots: ["test_a1"])
             await scheduleClassCorpusRun(
@@ -268,11 +314,59 @@ import VaporTesting
     /// An assignment with no `classCoverage` goal asks for no number, so it
     /// spends no runner time producing one.
     @Test func noGoalMeansNoRun() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "nogoal", withCoverageGoal: false)
             try await submit(app, fx: fx, user: fx.a, id: "nogoal_a1", slots: ["test_a1"])
             await scheduleClassCorpusRun(
                 setupID: fx.setupID, app: app, on: app.db, logger: app.logger)
+
+            #expect(try await APIClassCoverageRun.query(on: app.db).count() == 0)
+            #expect(
+                try await APISubmission.query(on: app.db)
+                    .filter(\.$kind == APISubmission.Kind.classAggregate).count() == 0)
+        }
+    }
+
+    // MARK: - The ingest path schedules the run
+
+    /// A runner's report on a student's contribution starts the corpus run
+    /// through the real result route (`ResultIngestEffects.apply`): the
+    /// report itself is what re-grades the class's corpus.
+    @Test func aStudentReportOnAContributionAssignmentSchedulesTheRun() async throws {
+        try await withTestApp { app in
+            await app.workerSecretStore.setRuntimeOverride(Self.workerSecret)
+            let fx = try await fixture(app, prefix: "ingest")
+            try await submit(app, fx: fx, user: fx.a, id: "ingest_a1", slots: ["test_a1"])
+            try await markClaimedForResultReport("ingest_a1", on: app.db)
+
+            let response = try await postWorkerReport(
+                app, collection("ingest_a1", earned: 1, total: 1, setupID: fx.setupID),
+                workerSecret: Self.workerSecret)
+            #expect(response.status == .ok)
+
+            let runs = try await APIClassCoverageRun.query(on: app.db).all()
+            #expect(runs.count == 1)
+            #expect(runs.first?.testSetupID == fx.setupID)
+            #expect(runs.first?.contributors == [try fx.a.requireID()])
+            #expect(
+                try await APISubmission.query(on: app.db)
+                    .filter(\.$kind == APISubmission.Kind.classAggregate).count() == 1)
+        }
+    }
+
+    /// The same report on an assignment that declares no contribution slots
+    /// schedules nothing, which keeps every ordinary assignment off this path.
+    @Test func aStudentReportOnAnOrdinaryAssignmentSchedulesNoRun() async throws {
+        try await withTestApp { app in
+            await app.workerSecretStore.setRuntimeOverride(Self.workerSecret)
+            let fx = try await fixture(app, prefix: "ingestplain", declaresSlots: false)
+            try await submit(app, fx: fx, user: fx.a, id: "ingestplain_a1", slots: ["test_a1"])
+            try await markClaimedForResultReport("ingestplain_a1", on: app.db)
+
+            let response = try await postWorkerReport(
+                app, collection("ingestplain_a1", earned: 1, total: 1, setupID: fx.setupID),
+                workerSecret: Self.workerSecret)
+            #expect(response.status == .ok)
 
             #expect(try await APIClassCoverageRun.query(on: app.db).count() == 0)
             #expect(
@@ -286,7 +380,7 @@ import VaporTesting
     /// The run's grade fraction is the coverage number, and the latest
     /// COMPLETED run is what a reader gets.
     @Test func theLatestCompletedRunCarriesTheNumber() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "read")
             try await submit(app, fx: fx, user: fx.a, id: "read_a1", slots: ["test_a1"])
             await scheduleClassCorpusRun(
@@ -316,7 +410,7 @@ import VaporTesting
     /// A corpus that could not build says nothing about what the class covers,
     /// so the run completes with no number rather than with zero.
     @Test func aFailedBuildCompletesTheRunWithoutANumber() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "failed")
             try await submit(app, fx: fx, user: fx.a, id: "failed_a1", slots: ["test_a1"])
             await scheduleClassCorpusRun(
