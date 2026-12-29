@@ -49,6 +49,8 @@ Consequences that differ from C++:
   public class must live in a file of its own name, so a pattern family's
   `function` carries a qualified `Class.method` (`Solution.classify`). A bare
   name is refused at save time. Instance methods are refused too, for now.
+  A `variable_equality` case names a static field the same way, in its
+  `args[0]`: `Solution.threshold`.
 - **A hand-written `.java` suite entry IS runnable**, via source mode — more
   than `.cpp` gets, and the reason Java claims its own `ScriptInterpreter` case
   while C++ leaves `.cpp` unrunnable.
