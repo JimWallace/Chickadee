@@ -17,7 +17,7 @@
 //     then the debounced `scheduleValidationAfterSuiteEdit`.
 //   - reference solution → a fresh `kind == .validation` submission via
 //     `enqueueRunnerValidationSubmission`, linked as the assignment's
-//     validation submission — the same storage the "Save & Validate" button
+//     validation submission — the same storage the "Save & validate" button
 //     and `update_solution` use, because that submission *is* where an
 //     assignment's solution lives.
 //
@@ -28,7 +28,7 @@
 //     deliberately do not, because pulling an assignment out from under a lab
 //     in progress is worse than the risk being guarded against — neither
 //     notebook changes what the suite grades.  This is a live-edit endpoint, so
-//     it follows the live-edit rule.  The `Save & Validate` button on the edit
+//     it follows the live-edit rule.  The `Save & validate` button on the edit
 //     page still closes, as it always has.
 //   - **The author's working copy is written too**, so a reload of the editor
 //     (which reseeds from disk when the server's copy is newer) shows what was
@@ -364,7 +364,7 @@ extension WebRoutes {
 
         // Report "no-runner" rather than a `pending` that nothing can claim —
         // the same pre-check `enqueueValidationForEditedAssignment` runs on the
-        // Save & Validate path. The submission row is still stored (it is the
+        // Save & validate path. The submission row is still stored (it is the
         // solution), so it validates on its own once a runner comes up.
         let requirementSpec = try await loadAssignmentRequirementSpec(
             assignment: assignment, on: req.db)

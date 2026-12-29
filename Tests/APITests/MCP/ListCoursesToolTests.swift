@@ -66,6 +66,32 @@ import Vapor
         }
     }
 
+    @Test func everyEnrolledCourseIsListedWithItsOwnName() async throws {
+        // Mutation batch 70: a row that reported the course code as its name
+        // survived. No test read `name`, and a course's name is the only field
+        // that tells an agent what an opaque code is. Two courses, so a list
+        // cut to its first course also fails here.
+        try await withTestApp { app in
+            let cs136 = try await makeTestCourse(on: app, code: "CS136", name: "Systems")
+            let cs246 = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
+            let tester = try await makeTestUser(on: app, username: "tester", role: "instructor")
+            try await makeTestEnrollment(on: app, userID: tester.requireID(), courseID: try cs136.requireID())
+            try await makeTestEnrollment(on: app, userID: tester.requireID(), courseID: try cs246.requireID())
+
+            let output = try await ListCoursesTool().execute(
+                ListCoursesTool.Input(), mcpContext(app, subject: "tester"))
+            #expect(output.courses.map(\.code) == ["CS136", "CS246"])
+            #expect(output.courses.map(\.name) == ["Systems", "OOP"])
+        }
+    }
+
+    @Test func aReadOnlyGrantMayListCourses() {
+        // Mutation batch 70: a `[.write]` scope requirement survived. An agent
+        // with a read-only grant calls this tool first to learn where it may
+        // read; requiring write would refuse it that first step.
+        #expect(ListCoursesTool.requiredScopes == [.read])
+    }
+
     @Test func unknownSubjectIsDenied() async throws {
         try await withTestApp { app in
             _ = try await makeTestCourse(on: app, code: "CS136", name: "Systems")

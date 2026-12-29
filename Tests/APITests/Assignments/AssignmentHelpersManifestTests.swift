@@ -703,6 +703,31 @@ final class AssignmentHelpersManifestTests {
         #expect(zipEntries.contains("Makefile"))
     }
 
+    @Test func createRunnerSetupZipDetectsOnlyAMakefileByName() async throws {
+        // The test above has a Makefile, so it cannot tell "a Makefile is
+        // present" from "any file is present" (a mutation survivor,
+        // 2026-12-09).
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("runner-setup-make-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let zipPath = tempRoot.appendingPathComponent("setup.zip").path
+
+        let cases: [(files: [String], hasMakefile: Bool)] = [
+            (["tests.py", "helper.txt"], false),
+            (["tests.py", "makefile.txt"], false),
+            (["tests.py", "GNUmakefile"], true),
+            (["tests.py", "makefile"], true),
+        ]
+        for (files, expected) in cases {
+            let package = try await createRunnerSetupZip(
+                suiteFiles: files.map { ahMakeFile(named: $0, contents: "x") },
+                suiteConfigJSON: nil,
+                zipPath: zipPath)
+            #expect(package.hasMakefile == expected, "\(files)")
+        }
+    }
+
     @Test func extractSupportFilesToSharedDirectoryRefreshesAndFiltersReservedEntries() async throws {
         let tempRoot = FileManager.default.temporaryDirectory
             .appendingPathComponent("support-files-\(UUID().uuidString)")
@@ -778,6 +803,111 @@ final class AssignmentHelpersManifestTests {
         // Ordinary support files still extract; the test script does not.
         #expect(FileManager.default.fileExists(atPath: sharedDir + "dbgen.py"))
         #expect(FileManager.default.fileExists(atPath: sharedDir + "tests.py") == false)
+    }
+
+    // MARK: - Each reason to fill the shared directory, alone
+    //
+    // The shared directory is made when there is a support file, a solution
+    // notebook or a server-side `solution.py` to put in it. The tests above
+    // always had a support file, so a mutation run (2026-12-09) found that no
+    // test read the other two reasons, or the case with none of the three.
+
+    /// A fresh test-setups directory under a temporary root, and the zip path
+    /// beside it. The caller removes `root`.
+    private struct SharedDirFixture {
+        let root: URL
+        let zipPath: String
+        let testSetupsDirectory: String
+        let sharedDir: String
+    }
+
+    private func sharedDirFixture(_ entries: [(String, String)], setupID: String) async throws -> SharedDirFixture {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("shared-dir-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let zipPath = root.appendingPathComponent("setup.zip").path
+        try await writeZipFixture(at: zipPath, entries: entries)
+        let testSetupsDirectory = root.appendingPathComponent("testsetups").path + "/"
+        return SharedDirFixture(
+            root: root, zipPath: zipPath, testSetupsDirectory: testSetupsDirectory,
+            sharedDir: testSetupsDirectory + "shared/\(setupID)/")
+    }
+
+    @Test func extractSupportFiles_aSupportFileAloneIsExtracted() async throws {
+        let fixture = try await sharedDirFixture(
+            [("tests.py", "print('t')"), ("data.csv", "a\n1\n")], setupID: "setup_data")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        await extractSupportFilesToSharedDirectory(
+            zipPath: fixture.zipPath, setupID: "setup_data", testSuiteScripts: ["tests.py"],
+            testSetupsDirectory: fixture.testSetupsDirectory)
+
+        let onDisk = try? String(contentsOfFile: fixture.sharedDir + "data.csv", encoding: .utf8)
+        #expect(onDisk == "a\n1\n")
+        #expect(FileManager.default.fileExists(atPath: fixture.sharedDir + "solution.py") == false)
+    }
+
+    @Test func extractSupportFiles_aSolutionNotebookAloneWritesSolutionPy() async throws {
+        let notebook = """
+            {"cells": [{"cell_type": "code", "metadata": {}, "outputs": [], "execution_count": null,
+            "source": ["def answer():\\n", "    return 42\\n"]}],
+            "metadata": {}, "nbformat": 4, "nbformat_minor": 5}
+            """
+        let fixture = try await sharedDirFixture(
+            [("tests.py", "print('t')"), ("solution.ipynb", notebook)], setupID: "setup_nb")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        await extractSupportFilesToSharedDirectory(
+            zipPath: fixture.zipPath, setupID: "setup_nb", testSuiteScripts: ["tests.py"],
+            testSetupsDirectory: fixture.testSetupsDirectory)
+
+        let onDisk = try? String(contentsOfFile: fixture.sharedDir + "solution.py", encoding: .utf8)
+        #expect(onDisk?.contains("def answer():") == true)
+    }
+
+    @Test func extractSupportFiles_aServerSideSolutionPyAloneSurvivesTheRebuild() async throws {
+        let fixture = try await sharedDirFixture([("tests.py", "print('t')")], setupID: "setup_only_sol")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try FileManager.default.createDirectory(atPath: fixture.sharedDir, withIntermediateDirectories: true)
+        try "def answer():\n    return 42\n".write(
+            toFile: fixture.sharedDir + "solution.py", atomically: true, encoding: .utf8)
+
+        await extractSupportFilesToSharedDirectory(
+            zipPath: fixture.zipPath, setupID: "setup_only_sol", testSuiteScripts: ["tests.py"],
+            testSetupsDirectory: fixture.testSetupsDirectory)
+
+        let onDisk = try? String(contentsOfFile: fixture.sharedDir + "solution.py", encoding: .utf8)
+        #expect(onDisk == "def answer():\n    return 42\n")
+    }
+
+    @Test func extractSupportFiles_nothingToShareLeavesNoDirectory() async throws {
+        let fixture = try await sharedDirFixture([("tests.py", "print('t')")], setupID: "setup_empty")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+
+        await extractSupportFilesToSharedDirectory(
+            zipPath: fixture.zipPath, setupID: "setup_empty", testSuiteScripts: ["tests.py"],
+            testSetupsDirectory: fixture.testSetupsDirectory)
+
+        #expect(FileManager.default.fileExists(atPath: fixture.sharedDir) == false)
+    }
+
+    @Test func extractSupportFiles_aSolutionPyInTheZipReplacesTheServerSideCopy() async throws {
+        // The zip is authoritative: an instructor-uploaded `solution.py`
+        // support file wins over the copy that the solution-save path wrote.
+        let fixture = try await sharedDirFixture(
+            [("tests.py", "print('t')"), ("solution.py", "def answer():\n    return 1\n")],
+            setupID: "setup_zip_sol")
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try FileManager.default.createDirectory(atPath: fixture.sharedDir, withIntermediateDirectories: true)
+        try "def answer():\n    return 42\n".write(
+            toFile: fixture.sharedDir + "solution.py", atomically: true, encoding: .utf8)
+
+        await extractSupportFilesToSharedDirectory(
+            zipPath: fixture.zipPath, setupID: "setup_zip_sol", testSuiteScripts: ["tests.py"],
+            testSetupsDirectory: fixture.testSetupsDirectory)
+
+        let onDisk = try? String(contentsOfFile: fixture.sharedDir + "solution.py", encoding: .utf8)
+        #expect(onDisk == "def answer():\n    return 1\n")
     }
 
     @Test func applyScriptChanges_filtersGraderOnlyEntryFromZipCopy() async throws {

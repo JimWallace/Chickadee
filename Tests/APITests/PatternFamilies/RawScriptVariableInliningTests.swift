@@ -187,6 +187,20 @@ import Testing
             filename: "publictest_x.py",
             content: "#!/usr/bin/env python3\nprint(threshold)\n", manifest: Self.manifest)
         #expect(script.hasPrefix("#!/usr/bin/env python3\n"))
+        // The body after the shebang stays, below the inserted block.
+        let lines = script.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let bodyIndex = lines.firstIndex(of: "print(threshold)")
+        let declIndex = lines.firstIndex { $0.hasPrefix("threshold = ") }
+        #expect(bodyIndex != nil, "the script body after the shebang is missing")
+        #expect((declIndex ?? .max) < (bodyIndex ?? .min), "the declaration must come before the body")
+    }
+
+    /// A script that is only a shebang line keeps it, with the block below.
+    @Test func aShebangOnlyScriptKeepsItsShebang() {
+        let script = TestScriptVariablePrepender.applyForRawScript(
+            filename: "publictest_x.py", content: "#!/usr/bin/env python3", manifest: Self.manifest)
+        #expect(script.hasPrefix("#!/usr/bin/env python3\n"))
+        #expect(script.contains("threshold = "))
     }
 
     // MARK: - Idempotency and recovery

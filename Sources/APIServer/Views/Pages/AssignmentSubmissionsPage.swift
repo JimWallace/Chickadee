@@ -78,7 +78,7 @@ struct AssignmentSubmissionsPage: HTML {
                             SortHeader(key: "student_id", type: "text", label: "Student ID", hideOnPhone: true)
                             SortHeader(key: "grade", type: "number", label: "Grade")
                             SortHeader(key: "history", type: "date", label: "History", hideOnPhone: true)
-                            th { "Action" }
+                            th { "Actions" }
                         }
                     }
                     tbody {

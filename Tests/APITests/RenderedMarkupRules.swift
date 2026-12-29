@@ -64,6 +64,23 @@ enum RenderedMarkupRules {
         }
     }
 
+    // MARK: - Fixed-layout list tables (docs/ui-design.md, "Section list")
+
+    /// A `.section-items` table is `table-layout: fixed`, so without a
+    /// `<colgroup>` the browser splits it into equal tracks: the Groups tab
+    /// squeezed its lab rosters into the middle third and broke usernames
+    /// mid-word. The colgroup comes first, after an optional caption.
+    static func sectionItemsColgroupViolations(in html: String) -> [String] {
+        html.matches(of: /<table(\s[^>]*)?>(<caption[^>]*>[\s\S]*?<\/caption>)?/).compactMap { match in
+            guard let attributes = match.1,
+                let classes = attributes.firstMatch(of: /\sclass="([^"]*)"/)?.1,
+                classes.split(separator: " ").contains("section-items")
+            else { return nil }
+            let rest = html[match.range.upperBound...]
+            return rest.hasPrefix("<colgroup") ? nil : "<table\(attributes)> has no colgroup"
+        }
+    }
+
     // MARK: - Scripts (check-styles.sh rules 3b, 3b-2 and 3b-3)
 
     /// The CSP permits no inline execution: a script loads from `src` or is a

@@ -84,6 +84,19 @@ import VaporTesting
         }
     }
 
+    /// The route refuses an earned item before it calls the store. The store
+    /// refuses one too, so no other caller can grant an earned item as found.
+    @Test func theStoreRefusesToGrantAnEarnedItemAsFound() async throws {
+        try await withTestApp { app in
+            _ = try await wrLoginAsStudent(on: app)
+            let student = try await wrStudentUser(on: app)
+            await #expect(throws: AppError.self) {
+                _ = try await WardrobeUnlockStore.grantFound(.chirpFace, for: student.requireID(), on: app.db)
+            }
+            #expect(try await storedUnlocks(on: app).isEmpty)
+        }
+    }
+
     @Test func aPostWithoutTheCSRFTokenIsRefused() async throws {
         try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)

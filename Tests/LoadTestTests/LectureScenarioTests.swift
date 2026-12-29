@@ -212,4 +212,48 @@ import Testing
         #expect(LectureReport.formatBytes(8_700_000_000) == "8.7 GB")
         #expect(LectureReport.formatBytes(512) == "512 bytes")
     }
+
+    @Test func aRequestStreamReportsItsRateStatusesAndBytes() {
+        let summary = LatencySummary(
+            durationsMs: [400, 100, 300, 200], statusCounts: [302: 1, 200: 3], transportErrors: 2)
+        let lines = LectureReport.streamLines(.page, summary: summary, byteCount: 2_500_000, durationSeconds: 8)
+        #expect(
+            lines == [
+                "GET /testsetups/:id/notebook",
+                "  requests:  4 (0.5 per second)",
+                "  statuses:  200: 3, 302: 1",
+                "  no reply:  2",
+                "  received:  2.5 MB",
+                "  latency:   p50 200 ms, p95 400 ms, p99 400 ms, max 400 ms",
+            ])
+    }
+
+    @Test func aRequestStreamWithNoRepliesSaysNoneAndOmitsTheBytes() {
+        let summary = LatencySummary(durationsMs: [], statusCounts: [:], transportErrors: 3)
+        // A zero duration counts as one second, so the rate is not a division by zero.
+        let lines = LectureReport.streamLines(.board, summary: summary, byteCount: 0, durationSeconds: 0)
+        #expect(lines.contains("  requests:  0 (0 per second)"))
+        #expect(lines.contains("  statuses:  none"))
+        #expect(lines.contains("  no reply:  3"))
+        #expect(!lines.contains { $0.contains("received") })
+        #expect(lines.last == "  latency:   p50 - ms, p95 - ms, p99 - ms, max - ms")
+    }
+
+    @Test func aPageJoinAndRedirectedSessionsAreNamedNotJudged() {
+        let empty = LatencySummary(durationsMs: [], statusCounts: [:], transportErrors: 0)
+        let lines = LectureReport.targetLines(
+            joinMode: .page, join: empty, resultVisible: empty,
+            totals: LectureTotals(transportErrors: 2, signInRedirects: 7))
+        #expect(lines.first == "Targets")
+        #expect(lines.contains("  -     Warm join, p95 under 5 s: not checked, this run fetched no kernel files"))
+        #expect(lines.contains("  -     Result visible after submit, p95 under 10 s: no samples"))
+        #expect(lines.contains("  FAIL  No server errors: 0 5xx, 2 with no reply"))
+        #expect(lines.contains { $0.hasPrefix("  NOTE  7 requests were redirected") })
+        #expect(lines.contains { $0.contains("not measured by this tool") })
+    }
+
+    @Test func aTargetExactlyAtItsLimitFails() {
+        #expect(LectureReport.verdict("Warm join", value: 5_000, limit: 5_000) == "  FAIL  Warm join (p95 5000 ms)")
+        #expect(LectureReport.verdict("Warm join", value: 4_999.96, limit: 5_000) == "  PASS  Warm join (p95 5000 ms)")
+    }
 }

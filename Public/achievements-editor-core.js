@@ -265,11 +265,18 @@
     }
 
     /// The message for a failed PUT: the server's `reason` when the body is
-    /// JSON, else the raw text, else the status; capped for the status line.
-    function persistErrorMessage(text, status) {
-        var msg = text || ('HTTP ' + status);
-        try { var p = JSON.parse(text); if (p && p.reason) msg = p.reason; } catch (_) { /* text */ }
-        return msg.slice(0, 240);
+    /// JSON, else a plain next step; capped
+    /// for the status line. Never the HTTP status: `ChickadeeUI.fetchJSON`
+    /// logs that to the console (UI audit #3424). Kept local, not
+    /// `ChickadeeUI.errorMessage`, because the node tests load this core alone.
+    function persistErrorMessage(text) {
+        var msg = '';
+        try {
+            var p = JSON.parse(text);
+            var r = p && (p.reason || p.error || p.message);
+            if (typeof r === 'string') msg = r.trim();
+        } catch (_) { /* not JSON: a proxy page or plain text is not shown */ }
+        return (msg || 'The change was not saved. Try again.').slice(0, 240);
     }
 
     var api = {

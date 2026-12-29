@@ -44,6 +44,15 @@ import Testing
         #expect(names.contains("hint"), "The pervasive instructor hint must be a common schema field")
     }
 
+    /// The blank option stands for `full`, which is stored as absence, so
+    /// `full` is not offered a second time. Every other setting is offered.
+    @Test func failureDetailOffersTheBlankDefaultAndEachOtherSetting() throws {
+        let schema = notebookCheckFormSchema(language: nil)
+        let field = try #require(schema.common.first { $0.name == "failureDetail" })
+        let values = try #require(field.enumOptions).map(\.value)
+        #expect(values == ["", "actualOnly", "verdictOnly"])
+    }
+
     @Test func schemaSerialisesToJSONObject() {
         let json = notebookCheckFormSchemaJSON(language: nil)
         #expect(json.hasPrefix("{"))

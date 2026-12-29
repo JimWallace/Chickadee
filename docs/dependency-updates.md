@@ -31,6 +31,24 @@ update fails.
    It then enables auto-merge. The required checks on `main` decide the merge:
    a green PR merges, a red PR waits, and `auto-release.yml` deploys a merge as
    it deploys any other.
+
+   The exception is a contract update (`docs/release-gate.md`), which gets the
+   `minor-release` label and no auto-merge. The workflow judges that by the
+   files the PR changes, not by the surface it bumps. A kernel pin is a
+   contract path. The extension and vendor lockfiles are not, so a build-only
+   bump whose rebuild reproduces the committed bytes merges as a patch. When
+   the rebuild changes `Public/`, the regeneration commit carries those paths
+   and its run applies the label. A label already on the PR is kept, so a person
+   removes it to release a PR that a later rebase made build-only. On such a
+   regeneration commit the `contract-change` check is red until the run for that commit
+   applies the label. `dependency-failure.yml` does not watch that check.
+
+   The removal of `minor-release` starts the workflow again (`unlabeled`), and
+   that run judges the PR from its files. It puts the label back on a contract
+   path. Otherwise it enables auto-merge under the rules for a push that is not
+   Dependabot's: on an update that feeds committed output, only when the head
+   is a regeneration commit. When the head is Dependabot's bare bump, comment
+   `@dependabot recreate` instead.
 3. **An issue reports each failure.** The label is `dependency-update-failed`,
    and there is one issue per problem (`scripts/dependency-issue.sh`).
    - `dependency-failure.yml` reports a red check on a Dependabot PR, with the

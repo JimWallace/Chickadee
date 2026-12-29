@@ -9,6 +9,7 @@
 import Core
 import Fluent
 import Foundation
+import Logging
 import Testing
 import Vapor
 import VaporTesting
@@ -173,6 +174,22 @@ import VaporTesting
         }
     }
 
+    /// A reference job whose row is gone (a second prepare replaced the
+    /// render while the job waited) gets no inputs, and the warning is the
+    /// one sign of why. A mutation run (batch 14) removed the warning and no
+    /// test saw it.
+    @Test func aReferenceJobWithNoRowGetsNoInputsAndAWarning() async throws {
+        try await withTestApp { app in
+            let f = try await fixture("norow", on: app)
+            let manifest = try #require(try await setup(f, on: app).decodedManifest())
+            let log = CapturedLog()
+            let inputs = await CompositeReferences.gradingInputs(
+                manifest: manifest, submissionID: "reference_gone", on: app.db.logging(to: log.logger))
+            #expect(inputs == nil)
+            #expect(log.contains(.warning, "composite: reference job reference_gone has no reference row"))
+        }
+    }
+
     @Test func aReferenceJobGetsItsRowsSlot() async throws {
         try await withTestApp { app in
             let f = try await fixture("inputs", on: app)
@@ -210,6 +227,21 @@ import VaporTesting
                 try await CompositeReferences.progress(assignmentID: f.assignmentID, on: app.db))
             #expect(progress.ready == 3)
             #expect(progress.total == 4)
+
+            // A render that fails keeps its valid payload, and it is not
+            // ready. A mutation run (batch 14) changed the `&&` in `progress`
+            // to `||` and no test saw it: every row that did not pass also
+            // had no data.
+            let second = try #require(try await references(f, on: app).dropFirst().first)
+            let secondJob = try #require(try await APISubmission.find(second.submissionID, on: app.db))
+            try await CompositeReferences.record(
+                submission: secondJob,
+                collection: collection(second.submissionID, setupID: f.setupID, status: .fail, data: referencePixels),
+                on: app.db)
+            let failed = try #require(try await references(f, on: app).dropFirst().first)
+            #expect(failed.data == referencePixels)
+            #expect(!failed.passed)
+            #expect(try await CompositeReferences.progress(assignmentID: f.assignmentID, on: app.db)?.ready == 2)
         }
     }
 

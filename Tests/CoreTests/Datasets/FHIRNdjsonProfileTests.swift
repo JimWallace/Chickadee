@@ -88,6 +88,25 @@ import Testing
         #expect(try FHIRNdjsonProfile.profile(line).codes.first?.count == 1)
     }
 
+    /// A coding with no code, an empty code, a code that is not a string, or
+    /// an entry that is not an object is not listed, and it does not refuse
+    /// the file. An empty system reads as no system.
+    @Test func codingsWithoutAUsableCodeAreSkipped() throws {
+        let line =
+            #"{"resourceType":"Observation","id":"o1","code":{"coding":["#
+            + #"{"system":"http://loinc.org"},"#
+            + #"{"system":"http://loinc.org","code":""},"#
+            + #"{"system":"http://loinc.org","code":8310},"#
+            + #""8310-5","#
+            + #"{"system":"","code":"x-1"}]}}"#
+        let summary = try FHIRNdjsonProfile.profile(line)
+        #expect(summary.resourceCount == 1)
+        let code = try #require(summary.codes.first)
+        #expect(summary.codes.count == 1)
+        #expect(code.code == "x-1")
+        #expect(code.system == nil)
+    }
+
     @Test(
         "Each structural problem is refused with its line",
         arguments: [

@@ -63,20 +63,43 @@ name: Dependabot auto-merge
 # write) on this repository. The first step checks it, and a missing or broken
 # token fails the run, which dependency-failure.yml turns into an issue.
 
-# A CONTRACT UPDATE WAITS FOR A MINOR. All three surfaces above regenerate
-# into the student contract (scripts/contract-paths.txt: Public/vendor,
-# Public/jupyterlite, and the kernel pins), and so may an update that touches
-# a contract path directly. Such an update is still regenerated, but it never
-# gets auto-merge: `plan` labels it `minor-release`, and it merges just before
-# the next minor is cut by hand (docs/release-gate.md). The weekly sweep in
-# dependency-health.yml leaves a `minor-release` pull request alone.
+# A CONTRACT UPDATE WAITS FOR A MINOR. An update is a contract update when the
+# files it changes include a contract path (scripts/contract-paths.txt), or
+# when it already carries `minor-release`. Such an update is still
+# regenerated, but it never gets auto-merge: `plan` labels it
+# `minor-release`, and it merges just before the next minor is cut by hand
+# (docs/release-gate.md). The weekly sweep in dependency-health.yml leaves a
+# `minor-release` pull request alone.
+#
+# RELEASING A LABEL. A person who judges that a labelled update no longer
+# changes the contract removes `minor-release`. That removal starts this
+# workflow (`unlabeled`), so `plan` judges the PR again from its files. Without
+# it nothing would run: Dependabot refuses to rebase a branch that carries a
+# regeneration commit, so no new push comes (#3358 waited 15 days, #3456). The
+# run's sender is the person, so it regenerates nothing and follows NO BARE
+# BUMP MERGES. If the files still hold a contract path, `plan` puts the label
+# back. A removal of any other label starts no job. Such a run enables
+# auto-merge on an update that feeds committed output only when the head is a
+# regeneration commit; when the head is Dependabot's bare bump, ask Dependabot
+# to recreate the PR instead, so that its own push regenerates and decides.
+#
+# The decision reads the bytes, not the surface. All three surfaces above CAN
+# regenerate into the contract, but a build-only bump (a bundler, a test tool)
+# often rebuilds to identical bytes. So the bump itself is judged by its own
+# files: the kernel pins are contract paths, the extension's and the vendor
+# lockfiles are not. When the rebuild changes output, the regenerated commit
+# starts this workflow again, its file list now holds Public/..., and that run
+# labels it. When the rebuild reproduces the committed bytes, nothing a
+# student loads changes, and the update merges as a patch.
 
 on:
   pull_request:
-    types: [opened, reopened, synchronize]
+    types: [opened, reopened, synchronize, unlabeled]
 
 concurrency:
-  group: dependabot-auto-${{ github.event.pull_request.number }}
+  # The removal of a label other than `minor-release` runs no job. It gets a
+  # group of its own, so it cannot replace a real run that waits in this one.
+  group: dependabot-auto-${{ github.event.pull_request.number }}${{ github.event.action == 'unlabeled' && github.event.label.name != 'minor-release' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -89,6 +112,8 @@ jobs:
     if: >-
       github.event.pull_request.user.login == 'dependabot[bot]'
       && github.event.pull_request.head.repo.full_name == github.repository
+      && (github.event.action != 'unlabeled'
+          || github.event.label.name == 'minor-release')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -110,7 +135,7 @@ jobs:
       # send a token out. A new host that a change really needs goes on this
       # list, in the same change.
       - name: Restrict network egress
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           disable-telemetry: true
@@ -162,9 +187,16 @@ jobs:
           if has '^Tools/jupyterlite/requirements\.(txt|in)$'; then kernels=true; fi
           feeds_output=false
           if [ "$vendor$extension$kernels" != "falsefalsefalse" ]; then feeds_output=true; fi
-          # Every surface that feeds output regenerates into a contract path.
-          contract="$feeds_output"
+          # A contract update by its own files, not by the surface it bumps.
+          # A rebuild that changes output pushes a regeneration commit, and the
+          # run for that commit sees the contract paths. See the header.
+          contract=false
           if [ -n "$(scripts/contract-changes.sh <<<"$files")" ]; then contract=true; fi
+          # A label already on the PR stays decisive: an earlier run, or a
+          # person, judged it a contract update. An assignment, so a failed
+          # read stops the step instead of reading as "no label".
+          labels="$(gh pr view "$PR" --repo "$R" --json labels --jq '[.labels[].name] | join(",")')"
+          case ",$labels," in *,minor-release,*) contract=true ;; esac
           merge=true
           if [ "$SENDER" = "dependabot[bot]" ]; then
             # Dependabot's own push: regenerate, and let the regenerated
@@ -245,7 +277,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -340,7 +372,7 @@ jobs:
       # compromised dependency cannot send a token out. A new host that a change
       # really needs goes on this list, in the same change.
       - name: Restrict network egress
-        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: block
           disable-telemetry: true
@@ -392,7 +424,7 @@ jobs:
 
           Rebuilt by .github/workflows/dependabot-auto.yml. Regenerated output only."
           git push origin "HEAD:$HEAD_REF"
-          echo "Pushed the regenerated bytes. The update changes the student contract, so it waits for the next minor (docs/release-gate.md)." >> "$GITHUB_STEP_SUMMARY"
+          echo "Pushed the regenerated bytes. The run for that commit decides from its paths whether the update waits for the next minor (docs/release-gate.md)." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Re-vendor the kernels on this branch
         if: needs.plan.outputs.kernels == 'true'

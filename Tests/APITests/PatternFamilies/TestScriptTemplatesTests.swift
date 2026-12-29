@@ -75,6 +75,15 @@ import Testing
 
     }
 
+    /// The reference takes the function's own parameters, and takes any
+    /// arguments when the function declares none.
+    @Test func differentialTemplate_referenceSignatureFollowsTheParameters() {
+        let named = pythonTestScript(type: .differential, functionName: "area", paramNames: ["w", "h"])
+        #expect(named.contains("def _reference_area(w, h):"))
+        let bare = pythonTestScript(type: .differential, functionName: "area", paramNames: [])
+        #expect(bare.contains("def _reference_area(*args, **kwargs):"))
+    }
+
     @Test func allPythonTemplateTypes_nonEmpty() {
         for type in PythonTestTemplateType.allCases {
             let s = pythonTestScript(type: type, functionName: "f", paramNames: ["x"])

@@ -539,12 +539,11 @@ course.
   unpublished datasets, marked, and every assignment. The download needs no
   published dataset, because the student already receives those rows. It is
   sent with `Cache-Control: private, no-store`.
-- **Links.** The dashboard links to the Data page when the active course has a
-  published dataset. The upload page (`SubmitPage`) lists each dataset file of
-  the assignment with its row count and a download, and links to the Data
-  page when a file comes from a published library dataset. A notebook
-  assignment's student has the file in the editor already; the Data page
-  serves them too.
+- **Links.** The upload page (`SubmitPage`) lists each dataset file of the
+  assignment with its row count and a download, and links to the Data page
+  when a file comes from a published library dataset. That is the only link
+  to the Data page. The dashboard does not link to it, because a notebook
+  assignment's student has the file in the editor already.
 
 Tests: `StudentDataRoutesTests`, and the `CourseDataPage` and upload-page
 fixtures in `ElementaryPageFixtures+Datasets.swift`.

@@ -110,9 +110,9 @@ import {
     function fetchTemplates() {
         if (templateCache) return Promise.resolve(templateCache);
         var language = global.ChickadeeLanguage && global.ChickadeeLanguage.facts().name;
-        return global.ChickadeeUI.fetchJSON(Core.templatesURL(language), {
-            errorMessage: function (text, status) { return String(status); }
-        }).then(function (data) { templateCache = data; return data; });
+        // fetchJSON logs the status; the message is the server reason or a
+        // next step, never the bare status (UI audit #3424).
+        return global.ChickadeeUI.fetchJSON(Core.templatesURL(language)).then(function (data) { templateCache = data; return data; });
     }
 
     var renderer = {

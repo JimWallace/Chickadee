@@ -291,4 +291,173 @@ import VaporTesting
             #expect(try String(contentsOfFile: storedPath, encoding: .utf8).contains("{{patients}}"))
         }
     }
+
+    @Test func saveNotebookFromEditorReturns404ForAnUnknownSetup() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await staffCookie(username: "notebook_save_unknown")
+            try await postNotebookSave(
+                setupID: "setup_nb_save_nothing", cookie: cookie, body: notebookJSON(markdown: "Lost")
+            ) { res in
+                #expect(res.status == .notFound)
+            }
+        }
+    }
+
+    @Test func saveNotebookFromEditorRejectsAnEmptyBody() async throws {
+        try await withApp(app) { _ in
+            // An empty body is refused before anything is parsed or written.
+            let cookie = try await staffCookie(username: "notebook_save_empty")
+
+            let setupID = "setup_nb_save_empty"
+            _ = try await insertSetup(id: setupID, notebookJSON: notebookJSON(markdown: "Original"))
+            _ = try await insertAssignment(testSetupID: setupID, title: "Empty Lab", isOpen: false)
+
+            try await postNotebookSave(setupID: setupID, cookie: cookie, body: "") { res in
+                #expect(res.status == .badRequest)
+                #expect(res.body.string.contains("The request body must be the notebook JSON."))
+            }
+
+            let storedPath = try #require(
+                try await APITestSetup.find(setupID, on: app.db)?.notebookPath)
+            #expect(try String(contentsOfFile: storedPath, encoding: .utf8).contains("Original"))
+        }
+    }
+
+    @Test func saveNotebookFromEditorWritesADraftSolutionWithNoAssignmentRow() async throws {
+        try await withApp(app) { _ in
+            // A draft has no assignment to validate against, so a solution save
+            // writes the draft solution file that the new-assignment page reads,
+            // and enqueues no validation submission.
+            let cookie = try await staffCookie(username: "notebook_save_draft_solution")
+
+            let setupID = "setup_nb_save_draft_solution"
+            _ = try await insertSetup(id: setupID, notebookJSON: notebookJSON(markdown: "Draft starter"))
+
+            try await postNotebookSave(
+                setupID: setupID, cookie: cookie, file: "solution",
+                body: notebookJSON(markdown: "Draft answer key")
+            ) { res in
+                #expect(res.status == .ok)
+                #expect(res.body.string.contains("Solution saved to the draft."))
+            }
+
+            let draftPath = draftSolutionNotebookPath(
+                testSetupsDirectory: app.testSetupsDirectory, setupID: setupID)
+            #expect(try String(contentsOfFile: draftPath, encoding: .utf8).contains("Draft answer key"))
+            let validations = try await APISubmission.query(on: app.db)
+                .filter(\.$testSetupID == setupID)
+                .filter(\.$kind == APISubmission.Kind.validation)
+                .count()
+            #expect(validations == 0)
+            // The starter notebook is not the solution's destination.
+            let starterPath = try #require(
+                try await APITestSetup.find(setupID, on: app.db)?.notebookPath)
+            #expect(try String(contentsOfFile: starterPath, encoding: .utf8).contains("Draft starter"))
+        }
+    }
+
+    // MARK: - The author's server-drive draft (#2925)
+
+    /// The path of the draft of `username` for `setupID`.
+    private func draftPath(username: String, setupID: String) async throws -> String {
+        let staff = try #require(try await APIUser.query(on: app.db).filter(\.$username == username).first())
+        return workingCopyPath(setupID: setupID, userID: try staff.requireID())
+    }
+
+    /// The names of the dated backups beside the draft at `draft`. The folder
+    /// must exist.
+    private func backups(of draft: String) throws -> [String] {
+        let folder = URL(fileURLWithPath: draft).deletingLastPathComponent().path
+        return try FileManager.default.contentsOfDirectory(atPath: folder)
+            .filter { $0.contains("(unsaved draft ") }.sorted()
+    }
+
+    private func writeDraft(_ json: String, at path: String) throws {
+        try FileManager.default.createDirectory(
+            atPath: URL(fileURLWithPath: path).deletingLastPathComponent().path, withIntermediateDirectories: true)
+        try Data(json.utf8).write(to: URL(fileURLWithPath: path))
+    }
+
+    /// A save rewrites a draft that holds other bytes, for example newer
+    /// autosaved edits. The draft goes to a dated backup first. A mutation
+    /// run (batch 132) found that no test failed when the backup was not made.
+    @Test func aSaveThatRewritesTheDraftKeepsItInABackup() async throws {
+        try await withApp(app) { _ in
+            let username = "notebook_save_draft_backup"
+            let cookie = try await staffCookie(username: username)
+            let setupID = "setup_nb_save_draft_backup"
+            _ = try await insertSetup(id: setupID, notebookJSON: notebookJSON(markdown: "Original"))
+            _ = try await insertAssignment(testSetupID: setupID, title: "Backup Lab", isOpen: false)
+            let draft = try await draftPath(username: username, setupID: setupID)
+            try writeDraft(notebookJSON(markdown: "Autosaved after the capture"), at: draft)
+
+            try await postNotebookSave(
+                setupID: setupID, cookie: cookie, body: notebookJSON(markdown: "Captured version")
+            ) { res in
+                #expect(res.status == .ok)
+            }
+
+            #expect(try String(contentsOfFile: draft, encoding: .utf8).contains("Captured version"))
+            let names = try backups(of: draft)
+            #expect(names.count == 1)
+            let folder = URL(fileURLWithPath: draft).deletingLastPathComponent().path + "/"
+            let name = try #require(names.first)
+            let backup = try String(contentsOfFile: folder + name, encoding: .utf8)
+            #expect(backup.contains("Autosaved after the capture"))
+        }
+    }
+
+    /// A save leaves a draft that already holds the saved notebook alone, and
+    /// makes no backup of it. A mutation run (batch 132) found that no test
+    /// failed when every save backed up and rewrote the draft.
+    @Test func aSaveTheDraftAlreadyHoldsMakesNoBackup() async throws {
+        try await withApp(app) { _ in
+            let username = "notebook_save_draft_held"
+            let cookie = try await staffCookie(username: username)
+            let setupID = "setup_nb_save_draft_held"
+            _ = try await insertSetup(id: setupID, notebookJSON: notebookJSON(markdown: "Original"))
+            _ = try await insertAssignment(testSetupID: setupID, title: "Held Lab", isOpen: false)
+            let draft = try await draftPath(username: username, setupID: setupID)
+            try writeDraft(notebookJSON(markdown: "Saved as it is"), at: draft)
+
+            try await postNotebookSave(
+                setupID: setupID, cookie: cookie, body: notebookJSON(markdown: "Saved as it is")
+            ) { res in
+                #expect(res.status == .ok)
+            }
+
+            #expect(try backups(of: draft).isEmpty)
+        }
+    }
+
+    /// A save records the draft as in sync with the notebook it stored. So
+    /// an edit made after the save is an unpublished edit, which the next
+    /// load keeps in place. A mutation run (batch 132) found that no test
+    /// failed when the save recorded nothing: the next load then moved the
+    /// edit to a backup and opened the stored notebook.
+    @Test func anEditAfterASaveStaysInTheDraftOnTheNextLoad() async throws {
+        try await withApp(app) { _ in
+            let username = "notebook_save_draft_base"
+            let cookie = try await staffCookie(username: username)
+            let setupID = "setup_nb_save_draft_base"
+            _ = try await insertSetup(id: setupID, notebookJSON: notebookJSON(markdown: "Original"))
+            _ = try await insertAssignment(testSetupID: setupID, title: "Base Lab", isOpen: false)
+
+            try await postNotebookSave(
+                setupID: setupID, cookie: cookie, body: notebookJSON(markdown: "Saved version")
+            ) { res in
+                #expect(res.status == .ok)
+            }
+            let draft = try await draftPath(username: username, setupID: setupID)
+            try writeDraft(notebookJSON(markdown: "Saved version and a later edit"), at: draft)
+
+            try await app.asyncTest(
+                .GET, "/testsetups/\(setupID)/notebook/source?edit=1",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in
+                    #expect(res.body.string.contains("Saved version and a later edit"))
+                })
+            #expect(try backups(of: draft).isEmpty)
+        }
+    }
 }

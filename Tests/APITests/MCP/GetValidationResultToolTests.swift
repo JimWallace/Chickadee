@@ -164,7 +164,62 @@ import Vapor
         }
     }
 
+    /// The linked validation run wins over a newer validation run of the same
+    /// setup: the link names the run that the assignment's status describes.
+    @Test func prefersTheLinkedValidationRunOverANewerOne() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let linked = try await makeTestSubmission(
+                on: app, id: "sub_linked", setupID: "setup_val", userID: testerID(on: app),
+                kind: APISubmission.Kind.validation)
+            linked.submittedAt = Date().addingTimeInterval(-600)
+            try await linked.save(on: app.db)
+            try await makeTestResult(
+                on: app, submissionID: "sub_linked",
+                collectionJSON: collectionJSON(
+                    submissionID: "sub_linked", outcomes: [outcome("linked check", .pass, short: "ok")]))
+            let newer = try await makeTestSubmission(
+                on: app, id: "sub_newer", setupID: "setup_val", userID: testerID(on: app),
+                kind: APISubmission.Kind.validation)
+            newer.submittedAt = Date()
+            try await newer.save(on: app.db)
+            try await makeTestResult(
+                on: app, submissionID: "sub_newer",
+                collectionJSON: collectionJSON(
+                    submissionID: "sub_newer", outcomes: [outcome("newer check", .pass, short: "ok")]))
+            assignment.validationSubmissionID = "sub_linked"
+            assignment.validationStatus = "passed"
+            try await assignment.save(on: app.db)
+
+            let output = try await run(app, publicID: assignment.publicID)
+            #expect(output.outcomes.map(\.testName) == ["linked check"])
+        }
+    }
+
     // MARK: - Guardrails
+
+    /// A link that names a student submission is not followed: the tool
+    /// reports no run rather than the student's result.
+    @Test func neverFollowsALinkToAStudentSubmission() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            try await makeTestSubmission(
+                on: app, id: "sub_student_linked", setupID: "setup_val", userID: testerID(on: app),
+                kind: APISubmission.Kind.student)
+            try await makeTestResult(
+                on: app, submissionID: "sub_student_linked",
+                collectionJSON: collectionJSON(
+                    submissionID: "sub_student_linked",
+                    outcomes: [outcome("student secret", .pass, short: "leaked?")]))
+            assignment.validationSubmissionID = "sub_student_linked"
+            assignment.validationStatus = "pending"
+            try await assignment.save(on: app.db)
+
+            let output = try await run(app, publicID: assignment.publicID)
+            #expect(output.outcomes.isEmpty)
+            #expect(output.counts == nil)
+        }
+    }
 
     @Test func neverSurfacesStudentSubmissions() async throws {
         try await withTestApp { app in

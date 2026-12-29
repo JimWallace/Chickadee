@@ -108,18 +108,6 @@ enum AssignmentVersionSnapshotBuilder {
             manifest: setup.manifest, fileMap: fileMap, notebookHash: notebookHash)
     }
 
-    /// True when `zipPath` is a valid, empty archive rather than a corrupt one.
-    ///
-    /// Sized against the canonical 22-byte end-of-central-directory record
-    /// `writeEmptyZip` emits; the small slack allows a trailing comment without
-    /// admitting anything that could hold real entries.
-    private static func isEmptyArchive(zipPath: String) async -> Bool {
-        guard await listZipEntries(zipPath: zipPath).isEmpty else { return false }
-        let size =
-            (try? FileManager.default.attributesOfItem(atPath: zipPath))?[.size] as? Int ?? .max
-        return size <= 64
-    }
-
     /// Extracts the zip to a temp directory, stores every regular file as a
     /// blob, and returns the path → hash map.
     private static func captureZipEntries(
@@ -140,11 +128,20 @@ enum AssignmentVersionSnapshotBuilder {
             // from-scratch assignment has one, and so does a suite whose last
             // script was just deleted. Treating that as unreadable meant the
             // first version of every from-scratch assignment silently failed to
-            // record. The size check is what keeps this from also swallowing a
-            // genuinely corrupt archive: `writeEmptyZip` emits exactly the
-            // 22-byte end-of-central-directory record, and no real archive
-            // fits in that.
-            guard await isEmptyArchive(zipPath: zipPath) else {
+            // record. The strict listing is what keeps this from also
+            // swallowing a corrupt archive: it reads `unzip`'s own "Empty
+            // zipfile." answer and throws on any other failure, so a 0-byte or
+            // truncated zip is an error, not an empty file map. A size check
+            // alone let those through, because the lenient listing answers
+            // every unreadable zip with no entries.
+            let entries: [String]
+            do {
+                entries = try await listZipEntriesStrictly(zipPath: zipPath)
+            } catch let listingError {
+                throw AssignmentVersionSnapshotError.zipUnreadable(
+                    path: zipPath, reason: listingError.description)
+            }
+            guard entries.isEmpty else {
                 throw AssignmentVersionSnapshotError.zipUnreadable(
                     path: zipPath, reason: "\(error)")
             }

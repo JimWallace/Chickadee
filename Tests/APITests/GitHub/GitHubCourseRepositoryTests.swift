@@ -148,8 +148,8 @@ import VaporTesting
     }
 
     /// An opted-in assignment with the template, and a linked, enrolled student.
-    private func studentWithTemplate(dueAt: Date? = nil) async throws -> String {
-        try await wrInsertSetup(id: "gh_setup", manifest: Self.manifest, on: app)
+    private func studentWithTemplate(dueAt: Date? = nil, manifest: String = manifest) async throws -> String {
+        try await wrInsertSetup(id: "gh_setup", manifest: manifest, on: app)
         try await wrInsertAssignment(testSetupID: "gh_setup", title: "Lab 1", isOpen: true, dueAt: dueAt, on: app)
         try await APIGitHubAssignmentTemplate(
             testSetupID: "gh_setup", templateRepoID: Self.template.id, templateFullName: Self.template.fullName
@@ -295,6 +295,101 @@ import VaporTesting
             // A callback whose state is not the binding's goes to account linking.
             try await get("/github/link/callback?code=abc123&state=other", cookie: cookie) { res in
                 #expect(res.headers.first(name: .location)?.hasPrefix("/account") == true)
+            }
+        }
+    }
+
+    /// Text that is not an organization login goes back to the page with the
+    /// text kept, and the binding does not start: no state goes to GitHub.
+    @Test func anInvalidOrganizationNameIsRefusedBeforeGitHub() async throws {
+        try await withApp(app) { _ in
+            try await registerApp()
+            let cookie = try await instructor()
+            for text in ["-cs101", "cs101--org", "cs 101"] {
+                try await post("/instructor/github/bind", form: ["organization": text], cookie: cookie) { res in
+                    #expect(res.status == .seeOther)
+                    let location = try #require(res.headers.first(name: .location))
+                    #expect(location.hasPrefix("/instructor/github?error=invalidOrganization"), "\(text)")
+                    let query = URLComponents(string: location)?.queryItems
+                    #expect(query?.first { $0.name == "org" }?.value == text)
+                }
+            }
+            try await get("/instructor/github?error=invalidOrganization&org=-cs101", cookie: cookie) { res in
+                #expect(res.body.string.contains(GitHubCourseBindError.invalidOrganization.message))
+            }
+        }
+    }
+
+    /// A callback with no usable code (the instructor cancelled on GitHub)
+    /// is `cancelled`. Nothing is exchanged, so no token is revoked.
+    @Test func aCallbackWithNoUsableCodeIsCancelled() async throws {
+        try await withApp(app) { app in
+            try await registerApp()
+            let instructorCookie = try await instructor()
+            for query in ["error=access_denied", "code=not%20a%20code"] {
+                let (state, cookie) = try await startBind(cookie: instructorCookie)
+                try await get("/github/link/callback?\(query)&state=\(state)", cookie: cookie) { res in
+                    let location = res.headers.first(name: .location) ?? ""
+                    #expect(location.hasPrefix("/instructor/github?error=cancelled"), "\(query)")
+                    #expect(location.contains("org=cs101-org"), "\(query)")
+                }
+            }
+            #expect(try await APIGitHubCourseOrganization.query(on: app.db).count() == 0)
+            #expect(revoked.withLockedValue { $0 }.isEmpty)
+        }
+    }
+
+    /// A code that GitHub does not exchange is `exchangeFailed`. No token
+    /// came back, so none is revoked.
+    @Test func aFailedCodeExchangeIsExchangeFailed() async throws {
+        app.githubOAuthClient.exchangeCode = { _ in throw GitHubSubmitError.githubFailed }
+        try await withApp(app) { app in
+            try await registerApp()
+            let (state, cookie) = try await startBind(cookie: try await instructor())
+            try await get("/github/link/callback?code=abc123&state=\(state)", cookie: cookie) { res in
+                #expect(res.headers.first(name: .location)?.contains("error=exchangeFailed") == true)
+            }
+            #expect(try await APIGitHubCourseOrganization.query(on: app.db).count() == 0)
+            #expect(revoked.withLockedValue { $0 }.isEmpty)
+        }
+    }
+
+    /// A lookup that fails after the exchange is `githubFailed`, and the
+    /// user token is still revoked.
+    @Test func aFailedInstallationLookupIsGitHubFailedAndRevokesTheToken() async throws {
+        app.githubOAuthClient.userInstallations = { _ in throw GitHubSubmitError.githubFailed }
+        try await withApp(app) { app in
+            try await registerApp()
+            let (state, cookie) = try await startBind(cookie: try await instructor())
+            try await get("/github/link/callback?code=abc123&state=\(state)", cookie: cookie) { res in
+                #expect(res.headers.first(name: .location)?.contains("error=githubFailed") == true)
+            }
+            #expect(try await APIGitHubCourseOrganization.query(on: app.db).count() == 0)
+            #expect(revoked.withLockedValue { $0 } == ["user-token-abc123"])
+        }
+    }
+
+    /// Each `ok` value shows its own sentence on the page. A value that
+    /// names no notice shows no notice.
+    @Test func eachNoticeShowsItsSentence() async throws {
+        try await withApp(app) { _ in
+            try await registerApp()
+            let cookie = try await instructor()
+            let notices = [
+                ("bound", "GitHub organization bound."),
+                ("unbound", "GitHub organization unbound."),
+                ("template", "Template saved."),
+                ("archived", "Course repositories archived."),
+            ]
+            for (value, sentence) in notices {
+                try await get("/instructor/github?ok=\(value)", cookie: cookie) { res in
+                    #expect(res.status == .ok)
+                    #expect(res.body.string.contains(sentence), "\(value)")
+                }
+            }
+            try await get("/instructor/github?ok=Bound", cookie: cookie) { res in
+                let body = res.body.string
+                for (_, sentence) in notices { #expect(!body.contains(sentence)) }
             }
         }
     }
@@ -516,6 +611,63 @@ import VaporTesting
         }
     }
 
+    /// In course-repository mode Chickadee made the repository from the
+    /// template, so a starter in the manifest adds no "not made from the
+    /// starter" note.
+    @Test func courseModeShowsNoStarterNote() async throws {
+        try await withApp(app) { app in
+            try await registerApp()
+            try await bindOrganization()
+            let manifest = """
+                {"schemaVersion":1,"githubSubmission":true,"githubStarterRepository":"cs101/lab1-starter",\
+                "submissionMode":"uploadOnly","testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10}
+                """
+            let cookie = try await studentWithTemplate(manifest: manifest)
+            let student = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+            try await APIGitHubCourseRepository(
+                testSetupID: "gh_setup", userID: try student.requireID(), repoID: Self.made.id,
+                repoFullName: Self.made.fullName, invited: true
+            ).save(on: app.db)
+
+            try await get("/testsetups/gh_setup/github", cookie: cookie) { res in
+                let body = res.body.string
+                #expect(body.contains("Submit commit 0123abc"))
+                #expect(!body.contains("not made from the starter"))
+            }
+        }
+    }
+
+    /// Course-repository mode resolves the caller's own repository, not a
+    /// classmate's for the same assignment, and its token belongs to the
+    /// organization's account, which is the cache entry a refusal drops.
+    @Test func courseModeResolvesTheCallersRepositoryWithTheOrganizationsAccount() async throws {
+        try await withApp(app) { app in
+            try await registerApp()
+            let courseID = try await course()
+            try await APIGitHubCourseOrganization(
+                courseID: courseID, installationID: 55, orgID: Self.orgID, orgLogin: "cs101-org"
+            ).save(on: app.db)
+            _ = try await studentWithTemplate()
+            let classmate = try await makeTestStudent(on: app, username: "gh_classmate")
+            try await APIGitHubCourseRepository(
+                testSetupID: "gh_setup", userID: try classmate.requireID(), repoID: 401,
+                repoFullName: "cs101-org/lab-1-classmate", invited: true
+            ).save(on: app.db)
+            let student = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+            try await APIGitHubCourseRepository(
+                testSetupID: "gh_setup", userID: try student.requireID(), repoID: Self.made.id,
+                repoFullName: Self.made.fullName, invited: true
+            ).save(on: app.db)
+
+            let access = try await GitHubSubmissionAccess.resolveCourseRepository(
+                userID: try student.requireID(), testSetupID: "gh_setup", courseID: courseID,
+                req: makeTestRequest(on: app))
+            #expect(access.courseRepositoryID == Self.made.id)
+            #expect(access.tokenAccountID == Self.orgID)
+            #expect(access.githubUserID == Self.studentGitHubID)
+        }
+    }
+
     @Test func aFailedInvitationIsSentAgainWithoutASecondRepository() async throws {
         useRepos(inviteFails: true)
         try await withApp(app) { app in
@@ -670,6 +822,89 @@ import VaporTesting
             try await get("/testsetups/gh_setup/github?error=linkedAccountGone", cookie: cookie) { res in
                 #expect(res.body.string.contains("no longer exists"))
             }
+        }
+    }
+
+    /// The removal of the earlier account is recorded before the new
+    /// invitation is sent, so an invitation that fails leaves the row with
+    /// no invitation and no earlier account (#2208).
+    @Test func aFailedInvitationAfterTheRemovalRecordsNoInvitation() async throws {
+        let classmateID: Int64 = 9_999
+        useRepos(inviteFails: true)
+        try await withApp(app) { app in
+            try await registerApp()
+            try await bindOrganization()
+            let cookie = try await studentWithTemplate()
+            useRemovals(classmateID: classmateID)
+            let student = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+            let row = APIGitHubCourseRepository(
+                testSetupID: "gh_setup", userID: try student.requireID(), repoID: Self.made.id,
+                repoFullName: Self.made.fullName, invited: true)
+            row.invitedGitHubUserID = classmateID
+            try await row.save(on: app.db)
+
+            try await post("/testsetups/gh_setup/github/repository", cookie: cookie) { res in
+                #expect(res.headers.first(name: .location)?.hasSuffix("error=githubFailed") == true)
+            }
+            #expect(seen("remove:") == ["remove:\(Self.made.fullName):classmate"])
+            #expect(seen("invite:") == ["invite:\(Self.made.fullName):octo-student"])
+            let after = try #require(try await APIGitHubCourseRepository.query(on: app.db).first())
+            #expect(!after.invited)
+            #expect(after.invitedGitHubUserID == nil)
+        }
+    }
+
+    /// A course repository that linking must not touch.
+    enum UntouchedRepository: CaseIterable, Sendable {
+        case archived, notInvited, onTheLinkedAccount
+    }
+
+    /// Linking moves only a live repository that was invited under another
+    /// account. Any other repository costs no GitHub call.
+    @Test(arguments: UntouchedRepository.allCases)
+    func linkingLeavesOtherRepositoriesAlone(_ kind: UntouchedRepository) async throws {
+        let classmateID: Int64 = 9_999
+        try await withApp(app) { app in
+            try await registerApp()
+            try await bindOrganization()
+            _ = try await studentWithTemplate()
+            useRemovals(classmateID: classmateID)
+            let student = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+            let row = APIGitHubCourseRepository(
+                testSetupID: "gh_setup", userID: try student.requireID(), repoID: Self.made.id,
+                repoFullName: Self.made.fullName, invited: kind != .notInvited)
+            switch kind {
+            case .archived:
+                row.invitedGitHubUserID = classmateID
+                row.archivedAt = Date()
+            case .notInvited:
+                row.invitedGitHubUserID = nil
+            case .onTheLinkedAccount:
+                row.invitedGitHubUserID = Self.studentGitHubID
+            }
+            try await row.save(on: app.db)
+            let link = try #require(try await APIGitHubAccountLink.query(on: app.db).first())
+
+            await GitHubCourseAccess.moveCollaborators(to: link, req: makeTestRequest(on: app))
+            #expect(calls.withLockedValue { $0 }.isEmpty, "GitHub was not called")
+        }
+    }
+
+    /// The template list is sorted by full name, without regard to case.
+    @Test func templatesAreSortedByNameWithoutRegardToCase() async throws {
+        app.githubRepoClient.templates = { _ in
+            ["cs101-org/zeta", "cs101-org/alpha", "cs101-org/Beta"].enumerated().map { index, name in
+                GitHubRepository(id: Int64(500 + index), fullName: name, ownerID: Self.orgID, defaultBranch: "main")
+            }
+        }
+        try await withApp(app) { app in
+            try await registerApp()
+            try await bindOrganization()
+            let organization = try #require(try await APIGitHubCourseOrganization.query(on: app.db).first())
+            let req = makeTestRequest(on: app)
+            let access = try await GitHubCourseAccess.resolve(courseID: organization.courseID, req: req)
+            let names = try await access.templates(req: req).map(\.fullName)
+            #expect(names == ["cs101-org/alpha", "cs101-org/Beta", "cs101-org/zeta"])
         }
     }
 

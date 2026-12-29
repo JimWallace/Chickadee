@@ -117,6 +117,37 @@ import Vapor
         #expect(assertion.aud.value == ["https://api.brightspace.com/auth/token"])
     }
 
+    /// The assertion is issued at the time it is given and is valid for
+    /// five minutes from that time, not from the clock.
+    @Test func theAssertionIsValidForFiveMinutesFromItsIssueTime() {
+        let issuedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let assertion = LTIClientAssertion(
+            clientID: "chickadee-client", audience: LTITestGradeService.tokenURL, issuedAt: issuedAt)
+        #expect(assertion.iat.value == issuedAt)
+        #expect(assertion.exp.value == issuedAt.addingTimeInterval(300))
+    }
+
+    /// Each assertion carries its own `jti`, so the platform can refuse a
+    /// replayed one.
+    @Test func eachAssertionHasItsOwnID() {
+        let first = LTIClientAssertion(clientID: "chickadee-client", audience: "aud", issuedAt: Date())
+        let second = LTIClientAssertion(clientID: "chickadee-client", audience: "aud", issuedAt: Date())
+        #expect(first.jti.value != second.jti.value)
+        #expect(UUID(uuidString: first.jti.value) != nil)
+    }
+
+    @Test func anExpiredAssertionDoesNotVerify() async throws {
+        let (keys, directory) = try await Self.toolKey()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let expired = try await keys.sign(
+            LTIClientAssertion(
+                clientID: "chickadee-client", audience: LTITestGradeService.tokenURL,
+                issuedAt: Date().addingTimeInterval(-600)))
+        await #expect(throws: JWTError.self) {
+            try await LTITestPlatform.verifyAsPlatform(expired, signedBy: keys, as: LTIClientAssertion.self)
+        }
+    }
+
     @Test func theServicePlatformCarriesTheStoredTokenAudience() throws {
         let stored = APILTIPlatform(
             issuer: "https://lms.example.edu", clientID: "chickadee-client", deploymentIDs: ["d"],
@@ -260,6 +291,24 @@ import Vapor
         #expect(fields["scoreMaximum"] == nil)
         #expect(fields["gradingProgress"] == .string("NotReady"))
         #expect(fields["activityProgress"] == .string("Initialized"))
+    }
+
+    /// 2023-11-14 22:13:20.250 UTC. The quarter second shows whether the
+    /// fractional seconds are kept. The checks read only the date and the
+    /// time, because the stamp has no time zone designator.
+    static let scoreDate = Date(timeIntervalSince1970: 1_700_000_000.25)
+
+    @Test func aGradedScoreIsCompleteAndCarriesItsOwnTime() {
+        let score = LTIScore.graded(userID: "subject-1", points: 7, maximum: 10, at: Self.scoreDate)
+        #expect(score.activityProgress == "Completed")
+        #expect(score.gradingProgress == "FullyGraded")
+        #expect(score.timestamp.hasPrefix("2023-11-14T22:13:20.250"))
+    }
+
+    @Test func aClearingScoreNamesTheStudentAndCarriesItsOwnTime() {
+        let score = LTIScore.cleared(userID: "subject-1", at: Self.scoreDate)
+        #expect(score.userId == "subject-1")
+        #expect(score.timestamp.hasPrefix("2023-11-14T22:13:20.250"))
     }
 
     @Test func theLineItemsURLNeedsBothScopes() {

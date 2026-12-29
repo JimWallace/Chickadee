@@ -95,14 +95,20 @@ struct MCPDispatcher: Sendable {
     /// `invalidParams` with its reason. Anything else is a server fault: it
     /// stays opaque to the agent and reaches the log, as on the tools path, so a
     /// database grant error on the `.mcp` role leaves a trace.
+    ///
+    /// `refusedURI` is the URI a `resources/read` asked for. A refusal names
+    /// it in `error.data.uri` (SEP-2164, a SHOULD), so a client that sent
+    /// several reads can tell which one failed.
     private func resourceFailure(
-        _ error: any Error, id: JSONRPCID, context: ToolContext, fallback: String
+        _ error: any Error, id: JSONRPCID, context: ToolContext, fallback: String,
+        refusedURI: String? = nil
     ) -> JSONRPCResponse {
+        let refusalData = refusedURI.map { JSONValue.object(["uri": .string($0)]) }
         switch error as? MCPToolError {
         case .invalidArguments(let message), .notAuthorized(let message):
-            return .failure(id: id, error: .invalidParams(message))
+            return .failure(id: id, error: .invalidParams(message, data: refusalData))
         case .unknownTool:
-            return .failure(id: id, error: .invalidParams("Unknown resource."))
+            return .failure(id: id, error: .invalidParams("Unknown resource.", data: refusalData))
         case .executionFailed(let detail):
             context.logger.error("MCP \(fallback) \(detail)")
             return .failure(id: id, error: .internalError(detail))
@@ -134,7 +140,8 @@ struct MCPDispatcher: Sendable {
         do {
             return .success(id: id, result: try await resources.read(uri: read.uri, context: context))
         } catch {
-            return resourceFailure(error, id: id, context: context, fallback: "Failed to read resource.")
+            return resourceFailure(
+                error, id: id, context: context, fallback: "Failed to read resource.", refusedURI: read.uri)
         }
     }
 

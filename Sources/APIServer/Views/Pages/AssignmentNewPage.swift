@@ -229,6 +229,7 @@ private struct NewAssignmentTitlebar: HTML {
                         " "
                     }
                 }
+                TimeZoneNote()
                 p(.class("card-meta fine-print")) {
                     "Generated tests use this language, and an assignment in "
                         + "\(LanguageProse.uploadOnlyDisplayNames) is upload-only. "
@@ -248,7 +249,7 @@ private struct NewAssignmentTitlebar: HTML {
                 }
             }
             div(.class("editor-actions")) {
-                button(.class("btn btn-primary"), .type(.submit)) { "Create & Validate" }
+                button(.class("btn btn-primary"), .type(.submit)) { "Create & validate" }
                 " "
                 a(.class("btn"), .href("/instructor")) { "Cancel" }
             }
@@ -331,7 +332,7 @@ private struct NewAssignmentFilesBlock: HTML {
                     tr {
                         th { "Name" }
                         th { "File" }
-                        th(.class("time")) { "Action" }
+                        th(.class("time")) { "Actions" }
                     }
                 }
                 tbody {

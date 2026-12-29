@@ -420,8 +420,13 @@ struct NotebookContext: Encodable {
     /// The viewer's own bird for the loading panel, with the curious face, or
     /// nil when they have no bird.
     let bootBird: AvatarPresentation?
-    /// The due date for the toolbar, formatted for display, or nil.
+    /// The due date for the toolbar, formatted for display, or nil. For a
+    /// student it is the deadline in force for them, extension included.
     var dueLabel: String?
+    /// The same due date as ISO 8601, for the relative reading.
+    var dueISO: String?
+    /// A qualifier after the date, "(extension)" while one is active.
+    var dueNote: String?
     /// True when the notebook is a lecture notebook (docs/lecture-notebooks.md):
     /// ungraded, so the page has no Submit and no upload, and the reset goes
     /// back to the instructor's version.

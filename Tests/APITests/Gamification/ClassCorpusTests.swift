@@ -173,6 +173,27 @@ import VaporTesting
         }
     }
 
+    /// Contributors, and their cells, come in ascending user ID order, so the
+    /// order does not depend on who submitted first.
+    @Test func theContributorsComeInAscendingIDOrder() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "order")
+            try await submit(app, fx: fx, user: fx.a, id: "order_a1", slots: ["test_a1"])
+            try await submit(app, fx: fx, user: fx.b, id: "order_b1", slots: ["test_b1"])
+            let aID = try fx.a.requireID()
+            let ids = [aID, try fx.b.requireID()].sorted { $0.uuidString < $1.uuidString }
+            let firstCell = ids[0] == aID ? "test_a1" : "test_b1"
+            let secondCell = firstCell == "test_a1" ? "test_b1" : "test_a1"
+
+            let corpus = try #require(
+                try await assembleClassCorpus(setup: fx.setup, app: app, on: app.db))
+            #expect(corpus.contributors == ids)
+            let sources = try #require(NotebookCellSources.cells(from: corpus.notebook)).map(
+                NotebookCellSources.cellSource)
+            #expect(Array(sources.prefix(2)) == [firstCell, secondCell])
+        }
+    }
+
     /// A submission with nothing in any slot contributes no cell and no
     /// contributor, so it cannot inflate the breadth half of a goal.
     @Test func anEmptySubmissionIsNotAContribution() async throws {
@@ -240,6 +261,26 @@ import VaporTesting
             #expect(runs.count == 1)
             #expect(runs.first?.coverage == nil)
             #expect(runs.first?.contributors == [try fx.a.requireID()])
+        }
+    }
+
+    /// The enqueue writes one info line with the submission, the setup and the
+    /// contributor count. It is the only sign in the log that a corpus run was
+    /// queued.
+    @Test func anEnqueuedRunIsLoggedWithItsContributorCount() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "logged")
+            try await submit(app, fx: fx, user: fx.a, id: "logged_a1", slots: ["test_a1"])
+            try await submit(app, fx: fx, user: fx.b, id: "logged_b1", slots: ["test_b1"])
+            let capture = CapturedLog(minimumLevel: .info)
+            await scheduleClassCorpusRun(
+                setupID: fx.setupID, app: app, on: app.db, logger: capture.logger)
+
+            let run = try #require(try await APIClassCoverageRun.query(on: app.db).first())
+            let lines = capture.messages(containing: "Class corpus run \(run.submissionID) enqueued")
+            #expect(
+                lines == ["Class corpus run \(run.submissionID) enqueued for setup \(fx.setupID) with 2 contributor(s)"]
+            )
         }
     }
 

@@ -377,6 +377,20 @@ import VaporTesting
         }
     }
 
+    /// A spend ID that is not a UUID gets the same flash as an unknown one.
+    @Test(arguments: ["not-a-uuid", ""])
+    func refundOfAMalformedSpendIDIsRefusedWithAFlash(spendID: String) async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await enableSlipDays(on: app)
+
+            let result = try await panelPOSTRedirect(
+                app: app, path: "/instructor/slip-days/refund", fields: ["spendID": spendID], cookie: cookie)
+            #expect(result.status == .seeOther)
+            #expect(result.location == "/instructor/slip-days?error=notfound")
+        }
+    }
+
     // MARK: - Flash messages
 
     /// Each redirect target that a panel action uses shows its own message.
