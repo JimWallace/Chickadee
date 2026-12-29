@@ -23,8 +23,11 @@ import VaporTesting
             dealOrder: order)
     }
 
-    private func compositeManifest(_ spec: CompositeSpec, language: AssignmentLanguage? = .python) throws -> String {
+    private func compositeManifest(
+        _ spec: CompositeSpec, language: AssignmentLanguage? = .python, gradingMode: GradingMode = .worker
+    ) throws -> String {
         let props = TestProperties(
+            gradingMode: gradingMode,
             testSuites: [TestSuiteEntry(tier: .pub, script: "tile.py")],
             language: language,
             activity: ClassActivity(kind: .classComposite, composite: spec))
@@ -63,19 +66,19 @@ import VaporTesting
     // MARK: - Dealing
 
     @Test func slotsAreDealtInOrderAndDoNotChange() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let spec = spec()
             let f = try await fixture(spec, on: app)
             let ids = try await students(3, on: app)
             var dealt: [Int] = []
             for id in ids {
                 dealt.append(
-                    try await CompositeSlots.slot(assignmentID: f.assignmentID, userID: id, spec: spec, on: app.db))
+                    try await CompositeSlots.slot(
+                        in: .course(assignmentID: f.assignmentID), userID: id, spec: spec, on: app.db))
             }
             #expect(dealt == [0, 1, 2])
             let again = try await CompositeSlots.slot(
-                assignmentID: f.assignmentID, userID: ids[0], spec: spec, on: app.db)
+                in: .course(assignmentID: f.assignmentID), userID: ids[0], spec: spec, on: app.db)
             #expect(again == 0, "a dealt slot does not change")
         }
     }
@@ -83,14 +86,14 @@ import VaporTesting
     /// More students than slots: the second round starts only when the first
     /// is full, and repeats the order.
     @Test func aSecondRoundStartsWhenEverySlotIsTaken() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let spec = spec(columns: 2, rows: 1)
             let f = try await fixture(spec, on: app)
             var dealt: [Int] = []
             for id in try await students(3, on: app) {
                 dealt.append(
-                    try await CompositeSlots.slot(assignmentID: f.assignmentID, userID: id, spec: spec, on: app.db))
+                    try await CompositeSlots.slot(
+                        in: .course(assignmentID: f.assignmentID), userID: id, spec: spec, on: app.db))
             }
             #expect(dealt == [0, 1, 0])
             let rounds = try await APICompositeSlot.query(on: app.db).all().map(\.round).sorted()
@@ -99,32 +102,32 @@ import VaporTesting
     }
 
     @Test func aFreedSlotIsDealtAgain() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let spec = spec()
             let f = try await fixture(spec, on: app)
             let ids = try await students(3, on: app)
             for id in ids.prefix(2) {
-                _ = try await CompositeSlots.slot(assignmentID: f.assignmentID, userID: id, spec: spec, on: app.db)
+                _ = try await CompositeSlots.slot(
+                    in: .course(assignmentID: f.assignmentID), userID: id, spec: spec, on: app.db)
             }
             try await APICompositeSlot.query(on: app.db).filter(\.$userID == ids[0]).delete()
             let next = try await CompositeSlots.slot(
-                assignmentID: f.assignmentID, userID: ids[2], spec: spec, on: app.db)
+                in: .course(assignmentID: f.assignmentID), userID: ids[2], spec: spec, on: app.db)
             #expect(next == 0)
         }
     }
 
     /// Students who open the page at the same moment each get their own slot.
     @Test func concurrentDealsGiveEveryStudentADifferentSlot() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let spec = spec()
             let f = try await fixture(spec, on: app)
             let ids = try await students(6, on: app)
             let dealt = try await withThrowingTaskGroup(of: Int.self) { group in
                 for id in ids {
                     group.addTask {
-                        try await CompositeSlots.slot(assignmentID: f.assignmentID, userID: id, spec: spec, on: app.db)
+                        try await CompositeSlots.slot(
+                            in: .course(assignmentID: f.assignmentID), userID: id, spec: spec, on: app.db)
                     }
                 }
                 return try await group.reduce(into: [Int]()) { $0.append($1) }
@@ -133,17 +136,36 @@ import VaporTesting
         }
     }
 
+    /// A constraint failure that a retry cannot clear ends the deal after the
+    /// retries, with the error. Here the user does not exist, so every insert
+    /// fails on the foreign key. A batch 11 mutation run left the catch
+    /// clause's `isInsertConflict(error) && attempt < 8` flipped to `||`
+    /// alive: the deal then retries a constraint failure forever, and the
+    /// page or the grading job that asked for the slot never ends.
+    @Test(.timeLimit(.minutes(1)))
+    func aConstraintFailureThatDoesNotClearEndsTheDeal() async throws {
+        try await withTestApp { app in
+            let spec = spec()
+            let f = try await fixture(spec, on: app)
+            await #expect(throws: (any Error).self) {
+                _ = try await CompositeSlots.slot(
+                    in: .course(assignmentID: f.assignmentID), userID: UUID(), spec: spec, on: app.db)
+            }
+            #expect(try await APICompositeSlot.query(on: app.db).count() == 0)
+        }
+    }
+
     // MARK: - The lock
 
     /// A dealt slot locks the structure before any student has submitted.
     @Test func aDealtSlotLocksTheStructure() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let spec = spec()
             let f = try await fixture(spec, on: app)
             #expect(try await !ActivityAuthoring.compositeStructureLocked(setup: f.setup, on: app.db))
             let id = try await students(1, on: app)[0]
-            _ = try await CompositeSlots.slot(assignmentID: f.assignmentID, userID: id, spec: spec, on: app.db)
+            _ = try await CompositeSlots.slot(
+                in: .course(assignmentID: f.assignmentID), userID: id, spec: spec, on: app.db)
             #expect(try await ActivityAuthoring.compositeStructureLocked(setup: f.setup, on: app.db))
 
             let current = try #require(f.setup.decodedManifest()?.activity)
@@ -159,8 +181,7 @@ import VaporTesting
     }
 
     @Test func aCompositeIsRefusedOnAnAssignmentWithNoLanguage() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await makeTestCourse(on: app, code: "CS135", name: "Designing Programs")
             let manifest = #"{"schemaVersion":1,"languageDeclared":true,"testSuites":[],"timeLimitSeconds":10}"#
             let setup = try await makeTestSetup(
@@ -179,13 +200,13 @@ import VaporTesting
     // MARK: - Delivery to the grader
 
     @Test func aStudentRunCarriesTheDealtSlotAsPythonLiterals() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let spec = spec(columns: 3, rows: 2)
             let f = try await fixture(spec, on: app)
             let ids = try await students(5, on: app)
             for id in ids {
-                _ = try await CompositeSlots.slot(assignmentID: f.assignmentID, userID: id, spec: spec, on: app.db)
+                _ = try await CompositeSlots.slot(
+                    in: .course(assignmentID: f.assignmentID), userID: id, spec: spec, on: app.db)
             }
             let manifest = try #require(f.setup.decodedManifest())
             let inputs = await CompositeSlots.gradingInputs(
@@ -196,8 +217,7 @@ import VaporTesting
     }
 
     @Test func aValidationRunGetsSlotZeroAndDealsNothing() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(spec(), on: app)
             let manifest = try #require(f.setup.decodedManifest())
             let inputs = await CompositeSlots.gradingInputs(
@@ -208,11 +228,48 @@ import VaporTesting
         }
     }
 
+    /// A grading job's kind picks its inputs: a student's own run gets their
+    /// dealt slot, and a validation or starter-validation run gets slot 0 and
+    /// deals nothing, whoever is stored as its user. A batch 11 mutation run
+    /// left four mutants in `jobInputs` alive, because no test called it:
+    /// the swapped student ternary, `== validation` to `!=`, and the
+    /// starter-validation `||` to `&&` and `==` to `!=`.
+    @Test func aJobsKindPicksItsCompositeInputs() async throws {
+        try await withTestApp { app in
+            let spec = spec(columns: 3, rows: 2)
+            let f = try await fixture(spec, on: app)
+            let ids = try await students(3, on: app)
+            _ = try await CompositeSlots.slot(
+                in: .course(assignmentID: f.assignmentID), userID: ids[0], spec: spec, on: app.db)
+            let manifest = try #require(f.setup.decodedManifest())
+            func inputs(_ submission: APISubmission) async -> [String: String]? {
+                await CompositeSlots.jobInputs(
+                    manifest: manifest, courseID: f.courseID, assignmentID: f.assignmentID,
+                    submission: submission, on: app.db)
+            }
+
+            let own = try await makeTestSubmission(
+                on: app, id: "job_student", setupID: f.setup.id ?? "", userID: ids[1])
+            #expect(await inputs(own)?["composite_slot"] == "1")
+
+            let validation = try await makeTestSubmission(
+                on: app, id: "job_validation", setupID: f.setup.id ?? "", userID: ids[2],
+                kind: APISubmission.Kind.validation)
+            #expect(await inputs(validation)?["composite_slot"] == "0")
+            let starter = try await makeTestSubmission(
+                on: app, id: "job_starter", setupID: f.setup.id ?? "", userID: ids[2],
+                kind: APISubmission.Kind.starterValidation)
+            #expect(await inputs(starter)?["composite_slot"] == "0")
+
+            let dealt = try await APICompositeSlot.query(on: app.db).all().map(\.userID)
+            #expect(Set(dealt) == [ids[0], ids[1]])
+        }
+    }
+
     /// Never fail while grading: with no language there is no inputs file,
     /// so the composite inputs are left out rather than refused.
     @Test func noLanguageOrAnotherKindCarriesNoCompositeInputs() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(spec(), on: app)
             let manifest = try #require(f.setup.decodedManifest())
             let id = try await students(1, on: app)[0]
@@ -234,8 +291,7 @@ import VaporTesting
     /// A staff member's own submission is stored as a student one; grading
     /// gives it the reference slot and deals nothing.
     @Test func aStaffSubmissionGetsSlotZeroAndIsNotDealt() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(spec(), on: app)
             // A global "instructor" is seeded as course staff on enrolment.
             let ta = try await makeTestUser(on: app, username: "slot_staff", role: "instructor")
@@ -260,8 +316,7 @@ import VaporTesting
     // MARK: - Dealing on open
 
     @Test func dealOnOpenDealsOnlyInsideTheWindow() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let spec = spec()
             let f = try await fixture(spec, on: app)
             let id = try await students(1, on: app)[0]
@@ -286,7 +341,7 @@ import VaporTesting
 
     /// Opening the notebook page deals a student a slot; staff are not dealt.
     @Test func openingTheNotebookPageDealsAStudentButNotStaff() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let studentCookie = try await wrLoginAsStudent(on: app)
             let student = try await wrStudentUser(on: app)
             try await wrEnrollUser(student, on: app)
@@ -311,11 +366,13 @@ import VaporTesting
     /// The browser grader receives the slot from the seed endpoint, in the
     /// same inputs the worker writes to `_ck_inputs.py`.
     @Test func theBrowserSeedEndpointCarriesTheStudentsSlot() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let studentCookie = try await wrLoginAsStudent(on: app)
             let student = try await wrStudentUser(on: app)
             try await wrEnrollUser(student, on: app)
-            try await wrInsertSetup(id: "setup_seed", manifest: try compositeManifest(spec()), on: app)
+            // Browser-graded: a student reads the seed only on such a setup (#2763).
+            try await wrInsertSetup(
+                id: "setup_seed", manifest: try compositeManifest(spec(), gradingMode: .browser), on: app)
             try await wrInsertAssignment(testSetupID: "setup_seed", title: "Class GPU", isOpen: true, on: app)
 
             try await app.asyncTest(
@@ -335,7 +392,7 @@ import VaporTesting
     /// Staff grading in the browser get the reference slot and take no
     /// student's slot.
     @Test func staffOnTheSeedEndpointGetSlotZeroAndAreNotDealt() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let staffCookie = try await wrLoginAsInstructor(on: app)
             let instructor = try #require(
                 try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first())

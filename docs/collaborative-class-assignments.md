@@ -115,8 +115,8 @@ Two platform constraints apply:
   MCP `author_script`. The streaming filter and the browser manifest endpoint,
   which serves only the runner contract (`browserRunnerManifestJSON`), are
   backstops for setups that predate the rule. The refusal is covered by
-  `uploadRejectsGraderOnlyFilesWithBrowserGrading`,
-  `BrowserManifestGraderOnlyStripTests`, and the two MCP tool suites. So an
+  `uploadRejectsGraderOnlyFilesWithBrowserGrading` (in
+  `ArchivedCourseLifecycleRouteTests`) and the two MCP tool suites. So an
   instructor marks the variant implementations `graderOnly`, and browser grading
   becomes unavailable by construction. This is an authoring instruction, not a
   code change. Worker grading is safe on the other side too:
@@ -321,7 +321,7 @@ The server does not *prevent* a student adding cells. It *ignores* the cells
 they added. This needs no UI enforcement and an offline edit of the file cannot
 bypass it.
 
-`mergeNotebook` (`Helpers/NotebookContentHelpers.swift`, called from
+`mergeNotebook` (`Services/NotebookContent.swift`, called from
 `SubmissionRoutes` and all three `BrowserResultRoutes` paths) reassembles the
 submitted notebook server-side on every submission path. It keeps the student's
 non-test cells, re-imposes **all** of the instructor's `# TEST:` cells, and

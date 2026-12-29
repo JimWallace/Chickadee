@@ -60,7 +60,13 @@ private struct StudentRow: HTML {
                     if !rosterReadOnly, let groupSelect = student.groupSelect {
                         GroupSelect(cell: groupSelect, csrfToken: csrfToken)
                     } else if let groupName = student.groupName {
-                        groupName
+                        // A pending row's LEARN lab: the row's Pending badge
+                        // already says they join it at first sign-in.
+                        if student.isPending {
+                            span(.class("text-muted")) { groupName }
+                        } else {
+                            groupName
+                        }
                     }
                 }
             }
@@ -95,7 +101,13 @@ private struct StudentRow: HTML {
     @HTMLBuilder private var nameCell: some HTML {
         if student.isPending {
             div(.class("item-title text-muted")) { em { student.displayName } }
-            div(.class("item-details")) { student.pendingNote }
+            div(.class("item-details")) {
+                student.pendingNote
+                if showsGroups, let groupName = student.groupName {
+                    " "
+                    span(.class("row-phone-meta text-muted")) { groupName }
+                }
+            }
         } else {
             div(.class("item-title")) {
                 a(.href(student.submissionsURL)) { student.displayName }
@@ -174,7 +186,7 @@ private struct StudentRow: HTML {
                 ) {
                     CSRFField(token: csrfToken)
                     button(.class("row-menu-item"), .type(.submit), .role("menuitem")) {
-                        Icon("i-refresh")
+                        Icon("i-shuffle")
                         "Give new handle"
                     }
                 }
@@ -185,7 +197,7 @@ private struct StudentRow: HTML {
             ) {
                 CSRFField(token: csrfToken)
                 button(.class("row-menu-item row-menu-item--danger"), .type(.submit), .role("menuitem")) {
-                    Icon("i-trash")
+                    Icon("i-user-minus")
                     "Remove from course"
                 }
             }

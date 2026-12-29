@@ -84,8 +84,9 @@ jobs:
       options: --privileged
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           # Need the base commit to diff against; a shallow clone cannot.
           fetch-depth: 0
 
@@ -102,11 +103,11 @@ jobs:
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
       - name: Cache the patched Muter build
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/muter-src
           # The script holds the Muter pin (MUTER_REF), so a pin bump rebuilds.
-          key: muter-${{ runner.os }}-${{ hashFiles('scripts/mutation-run.sh', 'Tools/mutation/0001-restore-parse-tree-cache.patch') }}
+          key: muter-${{ runner.os }}-${{ hashFiles('scripts/mutation-run.sh', 'Tools/mutation/*.patch') }}
 
       - name: Work out which mutable files this PR touches
         id: files
@@ -184,7 +185,7 @@ jobs:
         run: |
           args=()
           while read -r f; do [ -n "$f" ] && args+=(--file "$f"); done < /tmp/mutate-files.txt
-          if ! scripts/mutation-run.sh --muter-src /tmp/muter-src --out mutation-report "${args[@]}"; then
+          if ! bash scripts/mutation-run.sh --muter-src /tmp/muter-src --out mutation-report "${args[@]}"; then
             echo "::warning::Mutation produced no measurable outcome for this diff — either it contains nothing mutable, or the tooling failed. Read the step summary; do not read a score from this run. This is a report, not a gate."
           fi
 
@@ -223,7 +224,7 @@ jobs:
 
       - name: Upload the report
         if: always() && steps.files.outputs.count != '0'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-report-pr
           path: mutation-report/

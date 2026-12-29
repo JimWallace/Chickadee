@@ -26,16 +26,27 @@ func isAssignmentEffectivelyOpen(
         assignment, for: user, isStaff: isStaff, on: req.db, now: now)
 }
 
+/// `setup` is the row for `testSetupID` when the caller already holds it, so
+/// the activity-window gate reads its manifest without finding it again. A
+/// row for any other ID is ignored.
 func requireOpenStudentAssignment(
     for testSetupID: String,
     user: APIUser,
     gate: StudentAssignmentGate,
     on req: Request,
-    now: Date = Date()
+    now: Date = Date(),
+    setup: APITestSetup? = nil
 ) async throws -> APIAssignment? {
     guard
         let assignment = try await assignmentByTestSetupID(testSetupID, on: req.db)
     else {
+        // A setup with no assignment row is a draft or a lecture notebook. A
+        // lecture is never graded, so every door that hands work in stops
+        // here (docs/lecture-notebooks.md). Only this branch reads the item,
+        // so an assignment's submission pays nothing for it.
+        if gate == .submission, try await LectureNotebookService.item(forSetupID: testSetupID, on: req.db) != nil {
+            throw AssignmentSubmissionGateError.lectureNotebook
+        }
         return nil
     }
 
@@ -64,7 +75,7 @@ func requireOpenStudentAssignment(
     }
     if gate == .submission {
         try await requireOpenActivityWindow(
-            testSetupID: testSetupID, assignment: assignment, user: user, on: req, now: now)
+            testSetupID: testSetupID, heldSetup: setup, assignment: assignment, user: user, on: req, now: now)
     }
     return assignment
 }
@@ -80,23 +91,29 @@ func requireOpenStudentAssignment(
 ///
 /// Course staff are not gated. They run the session — starting it, testing the
 /// bot, submitting a demonstration entry while the room watches — and an
-/// instructor locked out of their own contest has no way in.
+/// instructor locked out of their own contest has no way in. The staff check
+/// reads the request's role memo, which the enrollment gate has filled.
 private func requireOpenActivityWindow(
     testSetupID: String,
+    heldSetup: APITestSetup?,
     assignment: APIAssignment,
     user: APIUser,
     on req: Request,
     now: Date
 ) async throws {
-    guard let setup = try await APITestSetup.find(testSetupID, on: req.db),
-        let activity = setup.decodedManifest()?.activity
-    else { return }
+    let setup =
+        if let heldSetup, heldSetup.id == testSetupID {
+            heldSetup
+        } else {
+            try await APITestSetup.find(testSetupID, on: req.db)
+        }
+    guard let activity = setup?.decodedManifest()?.activity else { return }
     if activity.isPerGroup {
-        try await requireOpenGroupSession(assignment: assignment, user: user, on: req, now: now)
+        try await requireOpenGroupSession(assignment: assignment, user: user, on: req)
         return
     }
     guard !activity.acceptsSubmissions(at: now), let window = activity.window else { return }
-    if try await isCourseStaff(user, inCourse: assignment.courseID, db: req.db) { return }
+    if try await req.cachedIsCourseStaff(user, inCourse: assignment.courseID) { return }
 
     let formatter = waterlooDateTimeFormatter()
     switch window.state(at: now) {
@@ -119,9 +136,9 @@ private func requireOpenActivityWindow(
 /// 1, `recordLeaderboardEntry`). Course staff are not gated, for the window's
 /// reason.
 private func requireOpenGroupSession(
-    assignment: APIAssignment, user: APIUser, on req: Request, now: Date
+    assignment: APIAssignment, user: APIUser, on req: Request
 ) async throws {
-    if try await isCourseStaff(user, inCourse: assignment.courseID, db: req.db) { return }
+    if try await req.cachedIsCourseStaff(user, inCourse: assignment.courseID) { return }
     let joined = try await ActivitySessionStore.hasJoined(
         assignmentID: assignment.requireID(), userID: user.requireID(), on: req.db)
     guard !joined else { return }
@@ -153,4 +170,27 @@ extension Request {
         case .redirectToDashboard: return redirect(to: "/")
         }
     }
+}
+
+/// Whether a non-staff `user` may read the content of the assignment on
+/// `testSetupID`: its starter notebook, its support files, its vanity link
+/// (#2897).
+///
+/// The rule is the notebook page's own (`notebookSource`): the assignment is
+/// effectively open, or the student opened it while it was. A setup with no
+/// published assignment is a staff draft, so it is refused. Course staff are
+/// not gated. Enrollment is the caller's own check, made before this one.
+func studentMayReadAssignmentContent(
+    testSetupID: String, courseID: UUID, user: APIUser, on req: Request
+) async throws -> Bool {
+    if try await req.cachedIsCourseStaff(user, inCourse: courseID) { return true }
+    guard let assignment = try await assignmentByTestSetupID(testSetupID, on: req.db) else {
+        // A published lecture notebook is readable by its course's students.
+        guard let lecture = try await LectureNotebookService.item(forSetupID: testSetupID, on: req.db) else {
+            return false
+        }
+        return LectureNotebookService.isVisibleToStudents(lecture)
+    }
+    if try await isAssignmentEffectivelyOpen(assignment, for: user, req: req) { return true }
+    return try await studentHasOpenedAssignment(assignment: assignment, userID: try user.requireID(), on: req.db)
 }

@@ -12,6 +12,11 @@
 # Server-boot logic mirrors run-visual.sh.
 
 set -euo pipefail
+
+# The fixture's runner secret, shared by the server and the seed: the seed
+# grades the lab as a runner would, with a signed result report (seed.mjs,
+# postWorkerResult). An existing variable, fixed for a throwaway server.
+export RUNNER_SHARED_SECRET="visual-fixture-runner-secret"
 cd "$(dirname "$0")"
 
 REPO_ROOT="$(cd ../.. && pwd)"
@@ -31,21 +36,26 @@ if [ ! -x "$BIN" ]; then
   fi
 fi
 
+# shellcheck source=../../scripts/lib/scratch-database.sh
+. "$REPO_ROOT/scripts/lib/scratch-database.sh"
+
 cleanup() {
   if [ -n "${SRV_PID:-}" ] && kill -0 "$SRV_PID" 2>/dev/null; then
     kill "$SRV_PID" 2>/dev/null || true
     wait "$SRV_PID" 2>/dev/null || true
   fi
+  chickadee_scratch_db_drop
   rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
+
+# A fresh Postgres database for this boot, dropped by cleanup.
+chickadee_scratch_db_create probe || exit 2
 
 (
   cd "$REPO_ROOT"
   ENABLE_NON_SSO_AUTH_MODES=true \
   AUTH_MODE=local \
-  DATABASE_BACKEND=sqlite \
-  SQLITE_PATH="$WORKDIR/probe.sqlite" \
   MCP_MODE=off \
   LOG_LEVEL=error \
     exec "$BIN" serve --hostname 127.0.0.1 --port "$PORT"

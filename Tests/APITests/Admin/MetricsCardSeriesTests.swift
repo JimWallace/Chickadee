@@ -56,6 +56,25 @@ import VaporTesting
         #expect(MetricsCardAccumulators.maxQueueDepth(timeline: timeline) == 3)
     }
 
+    /// A spike that rises and falls before the window opens folds into the
+    /// carried depth, so it does not show as a peak in the first bucket. A
+    /// mutation run (batch 14) changed the `<` of the fold loop and no test
+    /// saw it: in the test above, the folded events and the in-window event
+    /// give the same peak either way.
+    @Test func perBucketMaxQueueDepthDoesNotChartAPreWindowSpike() {
+        let window = BucketWindow(
+            windowStart: Date(timeIntervalSince1970: 100), bucketSeconds: 50, bucketCount: 2)
+        let timeline = QueueDepthTimeline(
+            initialDepth: 0,
+            events: [
+                QueueDepthEvent(date: Date(timeIntervalSince1970: 10), delta: 1),
+                QueueDepthEvent(date: Date(timeIntervalSince1970: 20), delta: -1),
+            ]
+        )
+        let series = MetricsCardAccumulators.perBucketMaxQueueDepth(timeline: timeline, window: window)
+        #expect(series == [0, 0])
+    }
+
     @Test func perBucketMaxQueueDepthClampsTrailingEventsIntoLastBucket() {
         let windowStart = Date(timeIntervalSince1970: 0)
         let window = BucketWindow(windowStart: windowStart, bucketSeconds: 60, bucketCount: 2)
@@ -93,9 +112,7 @@ import VaporTesting
     }
 
     /// The load series sums concurrent runners' busy slots and capacity within
-    /// a bucket, and reports the window's peak pair.  Exercises the Swift
-    /// aggregation on SQLite locally; `api-tests-postgres` runs the same
-    /// assertions through the Postgres SQL path.
+    /// a bucket, and reports the window's peak pair, through the SQL path.
     @Test func runnerLoadPointsSumConcurrentRunners() async throws {
         try await withApp(app) { _ in
             let now = Date()
@@ -129,9 +146,7 @@ import VaporTesting
     }
 
     /// Per-display-bucket runner summaries: per-snapshot utilization is
-    /// averaged and peaked within each bucket.  Exercises the Swift aggregation
-    /// on SQLite locally; `api-tests-postgres` runs the same assertions through
-    /// the Postgres SQL path, pinning the two paths to identical output.
+    /// averaged and peaked within each bucket, through the SQL path.
     @Test func runnerTimeseriesSummariesAggregatePerBucket() async throws {
         try await withApp(app) { _ in
             let now = Date()
@@ -158,16 +173,15 @@ import VaporTesting
     }
 
     /// The instructor card series buckets student submissions per window and
-    /// reports distinct active students / assignments.  Runs on SQLite locally
-    /// and the Postgres path in CI.
+    /// reports distinct active students / assignments.
     @Test func instructorCardSeriesBucketsSubmissions() async throws {
         try await withApp(app) { _ in
             let now = Date()
             let s1 = try await makeSetup(id: "ics_s1").requireID()
             let s2 = try await makeSetup(id: "ics_s2").requireID()
-            let studentA = try await makeStudent(username: "ics_a")
-            let studentB = try await makeStudent(username: "ics_b")
-            let studentC = try await makeStudent(username: "ics_c")
+            let studentA = try await makeTestUser(on: app, username: "ics_a", passwordHash: "x").requireID()
+            let studentB = try await makeTestUser(on: app, username: "ics_b", passwordHash: "x").requireID()
+            let studentC = try await makeTestUser(on: app, username: "ics_c", passwordHash: "x").requireID()
 
             try await saveStudentSubmission(
                 id: "ics_1", setupID: s1, userID: studentA, at: now.addingTimeInterval(-2 * 3600))
@@ -221,18 +235,110 @@ import VaporTesting
         }
     }
 
+    /// Each bucket counts its distinct students and assignments, and the
+    /// fetch reaches back over the longest window, not the shortest. A
+    /// mutation run (batch 14) found three gaps here that no test saw: the
+    /// per-bucket student and assignment sets could stay empty, and the
+    /// fetch could start one day back, because every submission in the test
+    /// above is a few hours old and only headlines were checked.
+    @Test func instructorCardSeriesCountsEachBucketAndReachesBackThirtyDays() async throws {
+        try await withApp(app) { _ in
+            let now = Date()
+            let s1 = try await makeSetup(id: "icb_s1").requireID()
+            let s2 = try await makeSetup(id: "icb_s2").requireID()
+            let studentA = try await makeTestUser(on: app, username: "icb_a", passwordHash: "x").requireID()
+            let studentB = try await makeTestUser(on: app, username: "icb_b", passwordHash: "x").requireID()
+
+            // Student A works on both assignments in one hour of the day.
+            try await saveStudentSubmission(
+                id: "icb_1", setupID: s1, userID: studentA, at: now.addingTimeInterval(-2 * 3600 + 60))
+            try await saveStudentSubmission(
+                id: "icb_2", setupID: s2, userID: studentA, at: now.addingTimeInterval(-2 * 3600 + 120))
+            // Student B submitted five days ago: only the 30-day window sees it.
+            try await saveStudentSubmission(
+                id: "icb_3", setupID: s1, userID: studentB, at: now.addingTimeInterval(-5 * 86_400))
+
+            let response = try await app.diagnostics.instructorCardSeries(
+                setupIDs: [s1, s2], studentIDs: [studentA, studentB], on: app.db, now: now)
+
+            let day = try #require(response.windows.first { $0.window == "24h" })
+            var students = [Int?](repeating: 0, count: 24)
+            students[22] = 1
+            var assignments = [Int?](repeating: 0, count: 24)
+            assignments[22] = 2
+            #expect(day.activeStudents.series == students)
+            #expect(day.activeAssignments.series == assignments)
+
+            let month = try #require(response.windows.first { $0.window == "1m" })
+            #expect(month.submissions.headline == 3)
+            #expect(month.activeStudents.headline == 2)
+        }
+    }
+
+    /// `GET /instructor/metrics/cards` counts only the active course: its
+    /// own setups and its own enrolled students.
+    @Test func instructorCardsEndpointCountsOnlyTheActiveCourse() async throws {
+        try await withApp(app) { _ in
+            let now = Date()
+            let course = try await makeTestCourse(on: app, code: "ICARDS", mode: .closed)
+            let courseID = try course.requireID()
+            let other = try await makeTestCourse(on: app, code: "ICARDS2", mode: .closed)
+            try await makeTestSetup(on: app, id: "icards_mine", courseID: courseID, withNotebook: false)
+            try await makeTestSetup(
+                on: app, id: "icards_other", courseID: try other.requireID(), withNotebook: false)
+
+            let cookie = try await loginUser(username: "icards_prof", password: "pw", role: "user", on: app)
+            let prof = try #require(try await APIUser.query(on: app.db).filter(\.$username == "icards_prof").first())
+            try await makeTestEnrollment(on: app, userID: prof.requireID(), courseID: courseID, role: .instructor)
+            let student = try await makeTestUser(on: app, username: "icards_stu", passwordHash: "x").requireID()
+            try await makeTestEnrollment(on: app, userID: student, courseID: courseID, role: .student)
+            let outsider = try await makeTestUser(on: app, username: "icards_out", passwordHash: "x").requireID()
+
+            try await saveStudentSubmission(
+                id: "icards_1", setupID: "icards_mine", userID: student, at: now.addingTimeInterval(-3600))
+            // Another course's setup, and a student who is not enrolled: neither counts.
+            try await saveStudentSubmission(
+                id: "icards_2", setupID: "icards_other", userID: student, at: now.addingTimeInterval(-3600))
+            try await saveStudentSubmission(
+                id: "icards_3", setupID: "icards_mine", userID: outsider, at: now.addingTimeInterval(-3600))
+
+            try await app.asyncTest(
+                .GET, "/instructor/metrics/cards",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { response in
+                    #expect(response.status == .ok)
+                    let payload = try response.content.decode(InstructorCardSeriesResponse.self)
+                    #expect(payload.windows.map(\.window) == ["24h", "1w", "1m"])
+                    let day = try #require(payload.windows.first)
+                    #expect(day.submissions.headline == 1)
+                    #expect(day.activeStudents.headline == 1)
+                    #expect(day.activeAssignments.headline == 1)
+                })
+        }
+    }
+
+    /// An admin with no course has no active course, so the endpoint answers
+    /// with no windows rather than with a deployment-wide count.
+    @Test func instructorCardsEndpointWithoutAnActiveCourseHasNoWindows() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginUser(username: "icards_admin", password: "pw", role: "admin", on: app)
+            try await app.asyncTest(
+                .GET, "/instructor/metrics/cards",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { response in
+                    #expect(response.status == .ok)
+                    let payload = try response.content.decode(InstructorCardSeriesResponse.self)
+                    #expect(payload.windows.isEmpty)
+                })
+        }
+    }
+
     private func saveDiagnostic(userID: UUID, setupID: String?, kind: String, at: Date) async throws {
         let diagnostic = APIClientDiagnostic(
             userID: userID, testSetupID: setupID, kind: kind, failedChecks: nil, userAgent: "TestUA")
         try await diagnostic.save(on: app.db)
         diagnostic.createdAt = at
         try await diagnostic.update(on: app.db)
-    }
-
-    private func makeStudent(username: String) async throws -> UUID {
-        let user = APIUser(username: username, passwordHash: "x", role: "student")
-        try await user.save(on: app.db)
-        return try user.requireID()
     }
 
     private func saveStudentSubmission(id: String, setupID: String, userID: UUID, at: Date) async throws {

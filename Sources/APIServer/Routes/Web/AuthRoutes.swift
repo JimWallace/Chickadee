@@ -164,7 +164,10 @@ struct AuthRoutes: RouteCollection {
         // bulk-enroll path may have queued course enrollments before
         // this user existed).  Errors are swallowed inside the
         // resolver — they cannot block this login.
-        await resolvePendingPreEnrollments(for: user, db: req.db, logger: req.logger)
+        let claimedCourseIDs = await resolvePendingPreEnrollments(for: user, db: req.db, logger: req.logger)
+        // A newly enrolled student gets their LEARN lab group now, in the
+        // background, rather than at the next 10-minute sweep.
+        await startLearnGroupSyncAfterClaim(courseIDs: claimedCourseIDs, application: req.application)
         return try await postLoginRedirect(for: user, req: req)
     }
 
@@ -414,11 +417,12 @@ private func revokeToken(
 /// - Otherwise redirect to /.
 func postLoginRedirect(for user: APIUser, req: Request) async throws -> Response {
     // Honor a pending OAuth authorize request the user was bounced to /login
-    // from (MCP browser flow).  Only same-origin paths are accepted, so this
-    // can't be abused as an open redirect.
+    // from (MCP browser flow).  Only same-origin paths are accepted
+    // (`isSafeLocalPath`: no `//host`, no backslash), so this can't be abused
+    // as an open redirect.
     if let returnTo = req.session.data[MCPOAuthRoutes.returnToSessionKey] {
         req.session.data[MCPOAuthRoutes.returnToSessionKey] = nil
-        if returnTo.hasPrefix("/"), !returnTo.hasPrefix("//") {
+        if isSafeLocalPath(returnTo) {
             return req.redirect(to: returnTo)
         }
     }
@@ -428,16 +432,26 @@ func postLoginRedirect(for user: APIUser, req: Request) async throws -> Response
         .filter(\.$isArchived == false)
         .all()
 
-    // Auto-enroll in every .auto course the user is not already in.
-    let autoCourses = allCourses.filter { $0.enrollmentMode == .auto }
-    for course in autoCourses {
-        guard let courseID = course.id else { continue }
-        try await ensureSeededEnrollment(userID: userID, courseID: courseID, on: req.db)
+    // Auto-enroll in every .auto course the user is not already in. One read
+    // of the user's enrolled courses serves every auto course and the count
+    // below, rather than one check per auto course on every login.
+    let enrolledCourseIDs = Set(
+        try await APICourseEnrollment.query(on: req.db)
+            .filter(\.$userID == userID)
+            .all(\.$course.$id))
+    var createdCount = 0
+    for course in allCourses where course.enrollmentMode == .auto {
+        guard let courseID = course.id, !enrolledCourseIDs.contains(courseID) else { continue }
+        do {
+            try await saveSeededEnrollment(for: user, courseID: courseID, on: req.db)
+        } catch  where isInsertConflict(error) {
+            // A concurrent login (a second tab, an SSO retry) enrolled the
+            // user after the read above. The row exists, which is the goal.
+        }
+        createdCount += 1
     }
 
-    let enrollmentCount = try await APICourseEnrollment.query(on: req.db)
-        .filter(\.$userID == userID)
-        .count()
+    let enrollmentCount = enrolledCourseIDs.count + createdCount
 
     if enrollmentCount == 0 {
         let hasOpenCourses = allCourses.contains { $0.enrollmentMode == .open }

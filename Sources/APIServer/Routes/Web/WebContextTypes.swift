@@ -97,6 +97,16 @@ struct TestSetupRow: Encodable {
     /// The class activity's leaderboard when this viewer may open it
     /// (`ClassActivity.leaderboardPath`); nil hides the action.
     let leaderboardURL: String?
+    /// The declared type, which picks the row tile (docs/assignment-types.md).
+    var assignmentType: AssignmentType = .assignment
+    /// The buttons of the content items attached to this assignment (a lab's
+    /// slides), drawn after the assignment's own actions. Filled by
+    /// `buildIndexDisplayGroups`, and only with the items this viewer may see
+    /// (`ContentItemVisibility`).
+    var materialActions: [ContentActionView] = []
+    /// The titles of those same items, for the row's details line, so a
+    /// button is not the only place the material is named.
+    var materialTitles: [String] = []
 }
 
 struct LatestSubmissionItem: Encodable {
@@ -127,7 +137,7 @@ struct ContentAttachmentView: Encodable {
 /// dashboard lines up.
 struct ContentActionView: Encodable {
     let href: String
-    let iconHref: String  // "#i-eye" | "#i-download" | "#i-book" | "#i-external"
+    let iconHref: String  // "#i-file-text" | "#i-download" | "#i-notebook" | "#i-external"
     let label: String  // title + aria-label
     let opensNewTab: Bool  // true → target="_blank" rel="noopener noreferrer"
 }
@@ -151,21 +161,28 @@ struct ContentItemRow: Encodable {
     /// " · "-joined details line: updated label, attachments, description.  The
     /// kind label is rendered separately, so it is not part of this string.
     let detailsText: String
-    /// Icon buttons for the Actions cell: attachments first, then links.
+    /// Icon buttons for the Actions cell: a lecture notebook's editor first,
+    /// then attachments, then links.
     let actions: [ContentActionView]
+    /// The public ID of the assignment this item is attached to, for the
+    /// instructor edit form; nil for a standalone item. Set by the instructor
+    /// dashboard builder, which holds the id map; the student page leaves it.
+    var attachedAssignmentPublicID: String?
+    /// A lecture notebook's editing view, for the instructor row's ⋯ menu; nil
+    /// on the student page and for every other item.
+    var lectureEditURL: String?
 
     init(from item: APICourseContentItem) {
         let itemID = item.id?.uuidString ?? ""
         self.id = itemID
         self.title = item.title
         self.kind = item.kind.rawValue
-        self.kindLabel = ContentItemRow.label(for: item.kind)
+        self.kindLabel = item.isLectureNotebook ? "Lecture notebook" : ContentItemRow.label(for: item.kind)
         self.itemDescription = item.itemDescription
         self.links = item.links
         let attachmentViews = item.attachments.map { attachment in
             let downloadURL = "/content-files/\(itemID)/\(attachment.id.uuidString)"
-            let isPDF =
-                (FilePath(attachment.originalName).extension ?? "").lowercased() == "pdf"
+            let isPDF = ContentItemRow.hasPDFExtension(attachment.originalName)
             return ContentAttachmentView(
                 id: attachment.id.uuidString,
                 displayName: attachment.displayName,
@@ -182,16 +199,34 @@ struct ContentItemRow: Encodable {
         self.detailsText = ContentItemRow.detailsText(
             updatedLabel: item.updatedLabel, attachments: attachmentViews,
             description: item.itemDescription)
+        // A lecture notebook opens in the editor (docs/lecture-notebooks.md),
+        // in this tab: it is the course's own page, not another site.
+        let lectureActions = item.lectureTestSetupID.map { setupID in
+            [
+                ContentActionView(
+                    href: "/testsetups/\(setupID)/notebook", iconHref: "#i-notebook",
+                    label: "Open \(item.title) in the notebook editor", opensNewTab: false)
+            ]
+        }
         self.actions =
-            attachmentViews.map(ContentItemRow.action(for:))
+            (lectureActions ?? [])
+            + attachmentViews.map(ContentItemRow.action(for:))
             + item.links.map { ContentItemRow.action(for: $0, kind: item.kind) }
+    }
+
+    /// The row on the instructor's item list: a lecture notebook's ⋯ menu also
+    /// opens the editing view, where a Save stores the notebook students open.
+    static func forStaff(from item: APICourseContentItem) -> ContentItemRow {
+        var row = ContentItemRow(from: item)
+        row.lectureEditURL = item.lectureTestSetupID.map { "/testsetups/\($0)/notebook?edit=1" }
+        return row
     }
 
     static func iconHref(for kind: ContentItemKind) -> String {
         switch kind {
         case .slides: return "#i-slides"
-        case .notebook: return "#i-book"
-        case .document: return "#i-file-text"
+        case .notebook: return "#i-notebook"
+        case .document: return documentIconHref
         case .link: return "#i-link"
         case .outline: return "#i-list"
         case .heading: return ""
@@ -208,10 +243,24 @@ struct ContentItemRow: Encodable {
         return parts.joined(separator: " · ")
     }
 
+    /// The document page: the document kind tile, and the button that opens a
+    /// PDF. Both mean "a document", so they share one constant.
+    static let documentIconHref = "#i-file-text"
+
+    /// The glyph for a PDF, hosted or linked. Where the file is stored does
+    /// not change what it is, so a hosted PDF and a linked PDF look the same,
+    /// and a PDF never borrows `#i-external`, which means "another website".
+    static let pdfIconHref = documentIconHref
+
+    /// True when a file name or URL path ends in `.pdf`, in any case.
+    static func hasPDFExtension(_ path: String) -> Bool {
+        (FilePath(path).extension ?? "").lowercased() == "pdf"
+    }
+
     private static func action(for attachment: ContentAttachmentView) -> ContentActionView {
         if let viewURL = attachment.viewURL {
             return ContentActionView(
-                href: viewURL, iconHref: "#i-eye",
+                href: viewURL, iconHref: pdfIconHref,
                 label: "Open \(attachment.displayName) in a new tab (\(attachment.sizeLabel))",
                 opensNewTab: true)
         }
@@ -225,13 +274,28 @@ struct ContentItemRow: Encodable {
         // Do not double the verb: "Open in JupyterHub" stays as written.
         let label =
             link.label.lowercased().hasPrefix("open") ? link.label : "Open \(link.label)"
-        // A notebook link gets the book whatever the item's kind: a slides
-        // item often carries "PDF" and "Jupyter Notebook" side by side, and
-        // two identical arrows leave the reader guessing which is which.
-        let isNotebook = kind == .notebook || link.label.lowercased().contains("notebook")
-        return ContentActionView(
-            href: link.url, iconHref: isNotebook ? "#i-book" : "#i-external",
-            label: label, opensNewTab: true)
+        // A slides item often carries "PDF" and "Jupyter Notebook" side by
+        // side, so each link says what it opens. A PDF is checked first: a
+        // notebook item's "PDF" link is still a PDF.
+        let iconHref: String
+        if isPDFLink(link) {
+            iconHref = pdfIconHref
+        } else if kind == .notebook || link.label.lowercased().contains("notebook") {
+            iconHref = "#i-notebook"
+        } else {
+            iconHref = "#i-external"
+        }
+        return ContentActionView(href: link.url, iconHref: iconHref, label: label, opensNewTab: true)
+    }
+
+    /// A link is a PDF when its URL path ends in `.pdf` or its label has the
+    /// word "PDF" ("Slides (PDF)", not "Why PDFs are hard"). A link only gives
+    /// these two signals: a PDF behind a download URL with another label keeps
+    /// `#i-external`.
+    static func isPDFLink(_ link: ContentLink) -> Bool {
+        if link.label.contains(/\bpdf\b/.ignoresCase()) { return true }
+        guard let path = URLComponents(string: link.url)?.path else { return false }
+        return hasPDFExtension(path)
     }
 
     static func label(for kind: ContentItemKind) -> String {
@@ -356,14 +420,40 @@ struct NotebookContext: Encodable {
     /// The viewer's own bird for the loading panel, with the curious face, or
     /// nil when they have no bird.
     let bootBird: AvatarPresentation?
-    /// The due date for the toolbar, formatted for display, or nil.
+    /// The due date for the toolbar, formatted for display, or nil. For a
+    /// student it is the deadline in force for them, extension included.
     var dueLabel: String?
+    /// The same due date as ISO 8601, for the relative reading.
+    var dueISO: String?
+    /// A qualifier after the date, "(extension)" while one is active.
+    var dueNote: String?
+    /// True when the notebook is a lecture notebook (docs/lecture-notebooks.md):
+    /// ungraded, so the page has no Submit and no upload, and the reset goes
+    /// back to the instructor's version.
+    var isLecture = false
     /// The patterns the editor extension reads defined names with.
     var definitionPatterns: [String] = []
     /// The guide of the student whose notebook a workbench preview shows
     /// (notebook views NB6b), or nil. A student's own notebook reads its
     /// guide from `/testsetups/:id/notebook-guide.json` instead.
     var previewGuideURL: String?
+    /// True when the editor may use the server-backed drive (#469): the copy
+    /// holds the viewer's own work and nothing on the server rewrites it under
+    /// the open editor. False for a staff authoring copy, which the page
+    /// rebuilds from the stored notebook on every load (`workingCopySeed`), and
+    /// for a submission record or a preview. Rendered as
+    /// `data-server-drive`; `serverDrive.ts` and `notebook.js` read it.
+    var serverDrive = false
+    /// The file that kept a staff member's unpublished draft edits when the
+    /// stored notebook had changed elsewhere since (#2925), or nil. The page
+    /// names it, so the author can find and compare it.
+    var draftBackupFileName: String?
+    /// Where the author downloads that file: its URL under `/jupyterlite/files/`.
+    var draftBackupURL: String?
+    /// The declared language's kernel boot files as JSON (`KernelAssetList`),
+    /// for the cold-load measurement in `kernel-asset-telemetry.js`. Empty
+    /// when the language has no vendored kernel.
+    var kernelAssetsJSON = ""
 }
 
 // MARK: - Submission history page
@@ -473,14 +563,14 @@ struct SubmissionContext: Encodable {
     /// header — behaviour identical to the pre-sections page.
     let sectionedOutcomes: [SectionedOutcomes]
     let passCount: Int
-    /// The other three states, for the count tiles in the score band.  These
-    /// are the four states `TestOutcomeStatus` has; "skipped" is derived from a
-    /// short-result pattern rather than being a status, so it is not a tile.
+    /// The other count tiles in the score band (`ResultCountTiles`): with
+    /// `passCount` and `skippedCount` they partition the tests, so a test
+    /// skipped behind a failed prerequisite is counted once, as skipped.
     let failCount: Int
     let errorCount: Int
     let timeoutCount: Int
-    /// Rows skipped because a prerequisite failed.  Derived per row rather than
-    /// being a `TestOutcomeStatus`, so it is counted from the rendered rows.
+    /// Tests skipped because a prerequisite failed, over every tier. Derived
+    /// per outcome rather than being a `TestStatus`.
     let skippedCount: Int
     let totalTests: Int
     let gradePercent: Int
@@ -537,6 +627,17 @@ struct SubmissionContext: Encodable {
     /// result when the viewer is that student, as stored when staff read it
     /// (docs/result-celebration.md). Nil for any other submission kind.
     var bird: SubmissionBird?
+    /// The assignment's title, for the page's `<h1>` and tab title; nil when
+    /// the submission has no published assignment.
+    var assignmentTitle: String?
+    /// When the submission arrived: an ISO 8601 stamp for the relative
+    /// rendering, and its absolute form as the no-JS fallback.
+    var submittedAtISO: String?
+    var submittedAtText: String?
+    /// The way back: the student's history of this assignment, or the
+    /// assignment's submissions page for staff. Nil when there is none.
+    var backURL: String?
+    var backLabel: String?
 }
 
 /// The submitting student's bird on a result page, and how it reacts to the
@@ -556,53 +657,6 @@ struct SubmissionBird: Encodable {
     /// The item that this page load granted, for the Earned toast; nil
     /// shows no toast.
     var earned: SubmissionEarnedItem?
-}
-
-/// The Earned toast on the student's own result page
-/// (docs/result-celebration.md, J2): one new wardrobe item, the student's bird
-/// wearing it, and what `POST /account/avatar` takes to wear it.
-struct SubmissionEarnedItem: Encodable {
-    /// The student's stored bird, wearing the new item.
-    let bird: AvatarPresentation
-    /// "New face" or "New ring".
-    let chip: String
-    /// "Chirp".
-    let name: String
-    /// "Earned by a first graded submission."
-    let howEarned: String
-    /// "New face earned: Chirp.", for the live region.
-    let announcement: String
-    /// The form field and value that wear the item: "expression", "chirp".
-    let field: String
-    let value: String
-    /// A new ring draws in on the toast's bird; a new face crossfades.
-    let isRing: Bool
-    /// Where the ring starts to draw in, clockwise from the top.
-    let ringStartDegrees: Int
-
-    init(_ item: WardrobeItem, wearing spec: AvatarSpec, isStaff: Bool) {
-        var wearing = spec
-        switch item.slot {
-        case .expression: wearing.expression = AvatarExpression(rawValue: item.value) ?? spec.expression
-        case .border: wearing.border = AvatarBorder(rawValue: item.value) ?? spec.border
-        case .backdrop: wearing.backdrop = AvatarBackdrop(rawValue: item.value) ?? spec.backdrop
-        }
-        bird = AvatarPresentation(for: wearing, size: .standard, accessibility: .decorative, isStaff: isStaff)
-        let kind =
-            switch item.slot {
-            case .expression: "face"
-            case .border: "ring"
-            case .backdrop: "backdrop"
-            }
-        chip = "New \(kind)"
-        name = item.displayName
-        howEarned = "Earned \(item.howEarned)."
-        announcement = "New \(kind) earned: \(item.displayName)."
-        field = item.slot.rawValue
-        value = item.value
-        isRing = item.slot == .border
-        ringStartDegrees = isRing ? wearing.border.ring.drawStartDegrees : 0
-    }
 }
 
 /// The repository and commit a GitHub submission came from

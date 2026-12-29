@@ -62,6 +62,41 @@ import Testing
         #expect(fields.gradeTotalPoints == nil)
     }
 
+    /// `gradeTotalPoints` is read only for a weighted run (`totalPoints` above
+    /// zero). A mutation run (2026-11-16) found that no case read it for a
+    /// weighted run, so `totalPoints > 0` turned into `totalPoints < 0` went
+    /// unseen.
+    @Test func aWeightedRunReportsItsTotal() {
+        let fields = CollectionGradeFields(earnedPoints: 6, totalPoints: 8, passCount: 3, totalTests: 4)
+        #expect(fields.gradeTotalPoints == 8)
+        #expect(fields.gradePoints == 6)
+        #expect(fields.gradePercent == 75)
+    }
+
+    /// The weighted branch needs both point fields. With a total but no
+    /// earned points, the grade and the export points fall back to the
+    /// counts. Mutants that read a missing `earnedPoints` as 0 in
+    /// `gradePercent` or in `gradePoints` survived (batch 62): they gave 0%
+    /// and 0 points where the counts give 75% and 3.
+    @Test func aTotalWithoutEarnedPointsFallsBackToTheCounts() throws {
+        let fields = try #require(CollectionGradeFields(json: #"{"totalPoints":8,"passCount":3,"totalTests":4}"#))
+        #expect(fields.earnedPoints == nil)
+        #expect(fields.gradePercent == 75)
+        #expect(fields.gradePoints == 3)
+    }
+
+    @Test func aNegativeTotalIsNotATotal() {
+        let fields = CollectionGradeFields(earnedPoints: 1, totalPoints: -4, passCount: 1, totalTests: 2)
+        #expect(fields.gradeTotalPoints == nil)
+        #expect(fields.gradePoints == 1)
+        #expect(fields.gradePercent == 50)
+    }
+
+    @Test func aMissingTotalIsNotATotal() {
+        let fields = CollectionGradeFields(earnedPoints: 3, totalPoints: nil, passCount: 3, totalTests: 4)
+        #expect(fields.gradeTotalPoints == nil)
+    }
+
     /// The column accessors on APIResult and the blob readers now share one
     /// set of formulas. A result stamped from a blob reports what the blob
     /// reports.
@@ -74,7 +109,7 @@ import Testing
     func aStampedResultAgreesWithItsBlob(json: String) {
         let result = APIResult(id: "r", submissionID: "s")
         result.stampGradeFields(from: json)
-        #expect(result.gradePercentValue == gradePercentFromCollectionJSON(json))
+        #expect(result.gradePercentValue == CollectionGradeFields(json: json)?.gradePercent)
         #expect(result.gradePointsValue == CollectionGradeFields(json: json)?.gradePoints)
         #expect(result.gradeTotalPointsValue == CollectionGradeFields(json: json)?.gradeTotalPoints)
     }

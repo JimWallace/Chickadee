@@ -24,7 +24,7 @@ import Vapor
         -> APICourseSection
     {
         let section = APICourseSection(
-            name: name, defaultGradingMode: "browser", sortOrder: order, courseID: courseID)
+            name: name, sortOrder: order, courseID: courseID)
         try await section.save(on: app.db)
         return section
     }
@@ -32,8 +32,7 @@ import Vapor
     // MARK: - create + list
 
     @Test func createsAndListsAContentItem() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let section = try await makeSection(
                 on: app, name: "Lectures", order: 1, courseID: course.requireID())
@@ -62,8 +61,7 @@ import Vapor
     }
 
     @Test func createRejectsEmptyTitle() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await CreateContentItemTool().execute(
@@ -76,8 +74,7 @@ import Vapor
     }
 
     @Test func createRejectsUnsafeLinkURL() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await CreateContentItemTool().execute(
@@ -90,11 +87,37 @@ import Vapor
         }
     }
 
+    /// A create whose attachments include a refused one keeps no item: every
+    /// attachment is checked before the item is saved. Each refused URL fails
+    /// a check that runs before any fetch (the https rule, or the file type
+    /// from the URL's file name), and that check runs on every attachment
+    /// before the first fetch, so the test makes no network call.
+    @Test(arguments: ["http://example.com/notes.pdf", "https://example.com/setup.exe"])
+    func aCreateWithARefusedAttachmentKeepsNoItem(refusedURL: String) async throws {
+        try await withTestApp { app in
+            let course = try await fixture(on: app)
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await CreateContentItemTool().execute(
+                    .init(
+                        courseCode: "CS246", title: "Week 2 notes", kind: "document",
+                        attachments: [
+                            .init(label: "Notes", sourceUrl: "https://example.com/notes.pdf"),
+                            .init(label: "Bad", sourceUrl: refusedURL),
+                        ]),
+                    mcpContext(app))
+            }
+            let isInvalidArguments = if case .invalidArguments = error { true } else { false }
+            #expect(isInvalidArguments)
+            let items = try await APICourseContentItem.query(on: app.db)
+                .filter(\.$courseID == course.requireID()).all()
+            #expect(items.isEmpty)
+        }
+    }
+
     // MARK: - update
 
     @Test func updatesFieldsAndMovesSection() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let courseID = try course.requireID()
             let a = try await makeSection(on: app, name: "A", order: 1, courseID: courseID)
@@ -125,8 +148,7 @@ import Vapor
     }
 
     @Test func updateRequiresAtLeastOneField() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             let created = try await CreateContentItemTool().execute(
                 .init(
@@ -143,11 +165,32 @@ import Vapor
         }
     }
 
+    /// An update keeps its edit when an attachment is refused: only create
+    /// is all or nothing. The refused URL fails the https rule, before any
+    /// fetch.
+    @Test func anUpdateWithARefusedAttachmentKeepsItsEdit() async throws {
+        try await withTestApp { app in
+            _ = try await fixture(on: app)
+            let created = try await CreateContentItemTool().execute(
+                .init(courseCode: "CS246", title: "Item"), mcpContext(app))
+            await #expect(throws: MCPToolError.self) {
+                _ = try await UpdateContentItemTool().execute(
+                    .init(
+                        contentItemID: created.contentItemID, title: "Renamed",
+                        attachments: [.init(label: nil, sourceUrl: "http://example.com/notes.pdf")]),
+                    mcpContext(app))
+            }
+            let itemID = try #require(UUID(uuidString: created.contentItemID))
+            let reloaded = try #require(try await APICourseContentItem.find(itemID, on: app.db))
+            #expect(reloaded.title == "Renamed")
+            #expect(reloaded.attachments.isEmpty)
+        }
+    }
+
     // MARK: - delete
 
     @Test func deletesAContentItem() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             let created = try await CreateContentItemTool().execute(
                 .init(
@@ -163,8 +206,7 @@ import Vapor
     }
 
     @Test func deleteUnknownIsIdempotent() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             let out = try await DeleteContentItemTool().execute(
                 .init(contentItemID: UUID().uuidString), mcpContext(app))
@@ -175,8 +217,7 @@ import Vapor
     // MARK: - reorder
 
     @Test func reordersContentItems() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let section = try await makeSection(
                 on: app, name: "Lectures", order: 1, courseID: course.requireID())
@@ -205,8 +246,7 @@ import Vapor
     // MARK: - authorization
 
     @Test func createDeniedForStudent() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let student = try await makeTestUser(on: app, username: "pupil", role: "student")
             try await makeTestEnrollment(
@@ -222,8 +262,7 @@ import Vapor
     }
 
     @Test func createAllowedForTA() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let ta = try await makeTestUser(on: app, username: "ta_user", role: "student")
             // Manually enroll at the TA rung (content authoring is TA+).
@@ -241,8 +280,7 @@ import Vapor
     }
 
     @Test func deniesForeignCourse() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)  // tester enrolled only in CS246
             _ = try await makeTestCourse(on: app, code: "CS999", name: "Other")
             await #expect(throws: MCPToolError.self) {
@@ -258,8 +296,7 @@ import Vapor
     // MARK: - model behaviour
 
     @Test func deletingSectionUngroupsContentItems() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let section = try await makeSection(
                 on: app, name: "Lectures", order: 1, courseID: course.requireID())

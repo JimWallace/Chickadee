@@ -26,16 +26,17 @@ struct SubmitPage: HTML {
     var datasets: [SubmitDatasetLink] = []
     /// The course Data page, when a dataset here is in the course library.
     var dataPageHref: String?
+    /// True when the assignment no longer accepts a submission from this
+    /// viewer: the page shows a banner in place of the form.
+    var isClosed = false
 
     var body: some HTML {
-        BaseLayout(title: "Submit Code", page: page) {
+        BaseLayout(title: "Submit to \(assignmentTitle)", page: page) {
             h1 { "Submit to \(assignmentTitle)" }
             div(.class("chip-row")) {
                 span(.class("chip")) { "Attempt \(chips.attemptNumber)" }
                 if let deadlineText = chips.deadlineText {
-                    span(.class("chip js-relative-time"), .data("iso", value: chips.deadlineISO ?? "")) {
-                        deadlineText
-                    }
+                    span(.class("chip")) { DueDate(iso: chips.deadlineISO ?? "", text: deadlineText) }
                 }
             }
             if aiFeedbackNotice {
@@ -58,8 +59,12 @@ struct SubmitPage: HTML {
             if !datasets.isEmpty {
                 datasetLine
             }
-            uploadForm
-            if let githubSubmitURL {
+            if isClosed {
+                FlashBanner(.warning) { "This assignment is closed and no longer accepts submissions." }
+            } else {
+                uploadForm
+            }
+            if !isClosed, let githubSubmitURL {
                 p(.class("section-note")) {
                     "You can also "
                     a(.href(githubSubmitURL)) { "submit a commit from GitHub" }

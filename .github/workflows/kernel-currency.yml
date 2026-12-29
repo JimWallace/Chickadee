@@ -18,8 +18,15 @@ name: Kernel currency
 # It does NOT rebuild anything. It runs the same solver `jupyter lite build`
 # uses, in dry-run, and compares the answer to the tarballs actually vendored.
 # That takes minutes rather than the re-vendor's quarter of an hour, and it
-# produces no bytes to review. When it goes red, dispatch
-# .github/workflows/revendor-kernels.yml and commit what that produces.
+# produces no bytes to review.
+#
+# When the scheduled run finds the kernels behind, it dispatches
+# revendor-kernels.yml in publish mode, which rebuilds from main and opens a
+# pull request whose CI tests the new kernels. That pull request carries the
+# `minor-release` label and does not auto-merge (docs/release-gate.md). It dispatches only
+# on the script's "behind their channels" verdict. The script exits 1 for a
+# failed solve too, and a broken check must never start a publish. A manual
+# run reports and does not publish.
 #
 # Red here is a notification, not a broken build: this job is off the pull
 # request path entirely, so an upstream release can never block a merge.
@@ -35,11 +42,16 @@ concurrency:
   group: kernel-currency
   cancel-in-progress: true
 
-permissions:
-  contents: read
+# Write scopes are granted per job, not here, so a job added later starts
+# with none (OpenSSF Scorecard TokenPermissions).
+permissions: {}
 
 jobs:
   currency:
+    permissions:
+      contents: read
+      # To dispatch revendor-kernels.yml. A dispatch is allowed under GITHUB_TOKEN.
+      actions: write
     runs-on: ubuntu-latest
     # Four environment solves against a remote channel, measured at a few
     # minutes in total. The ceiling sits above 4 x the script's own 600s
@@ -47,9 +59,11 @@ jobs:
     # script's explanation rather than being killed opaquely by the job.
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
@@ -70,8 +84,28 @@ jobs:
           set -o pipefail
           scripts/check-kernel-currency.py 2>&1 | tee /tmp/currency.txt
 
+      - name: Publish the update
+        id: publish
+        if: >-
+          failure()
+          && steps.currency.outcome == 'failure'
+          && github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if ! grep -q "the vendored kernels are behind their channels" /tmp/currency.txt; then
+            echo "The check failed without a behind verdict, so nothing is published." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh workflow run revendor-kernels.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            -f publish=true -f commit=false
+          echo "dispatched=true" >> "$GITHUB_OUTPUT"
+
       - name: Summarise
         if: always()
+        env:
+          DISPATCHED: ${{ steps.publish.outputs.dispatched }}
         run: |
           {
             echo "### Kernel currency"
@@ -79,9 +113,13 @@ jobs:
             echo '```'
             cat /tmp/currency.txt 2>/dev/null || echo "the check produced no output"
             echo '```'
-            if [ "${{ steps.currency.outcome }}" != "success" ]; then
+            if [ "$DISPATCHED" = "true" ]; then
               echo ""
-              echo "Run the **Re-vendor xeus kernels** workflow on \`main\` and"
-              echo "commit what it produces."
+              echo "Dispatched **Re-vendor xeus kernels** in publish mode. It opens"
+              echo "a minor-release pull request unless one is already open."
+            elif [ "${{ steps.currency.outcome }}" != "success" ]; then
+              echo ""
+              echo "Run **Re-vendor xeus kernels** with \`publish\` checked to open"
+              echo "the update as a pull request."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

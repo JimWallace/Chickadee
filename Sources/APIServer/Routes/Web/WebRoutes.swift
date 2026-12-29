@@ -141,7 +141,7 @@ struct WebRoutes: RouteCollection {
         async let extensionsFetch = Self.loadExtensionDueDates(
             user: user, allAssignments: allAssignments, db: req.db)
         async let previouslyOpenedFetch = Self.loadPreviouslyOpenedSetupIDs(
-            user: user, allAssignments: allAssignments, db: req.db)
+            user: user, isActiveCourseStaff: isActiveCourseStaff, allAssignments: allAssignments, db: req.db)
         async let sectionsFetch = Self.loadCourseSections(
             activeCourseUUID: courseState.activeCourseUUID, db: req.db)
         // Ungraded content items grouped alongside assignments. Staff see
@@ -212,6 +212,8 @@ struct WebRoutes: RouteCollection {
             slipDay: slipDayData
         )
         let rows = sortedSetups.map { Self.buildTestSetupRow(setup: $0, context: rowContext) }
+        let kernelPrewarm = Self.kernelPrewarmLists(
+            rows: rows, setups: sortedSetups, lists: req.application.kernelAssetLists)
 
         // Sections + content items for the active course (fetches started up
         // top) drive the grouped display. Bucketing both lanes by section and
@@ -220,10 +222,10 @@ struct WebRoutes: RouteCollection {
         let contentItems = try await contentItemsFetch
         let displayGroups = Self.buildIndexDisplayGroups(
             rows: rows, setupKeyByID: setupKeyByID, contentItems: contentItems,
-            allAssignments: allAssignments, allSections: allSections)
+            allAssignments: allAssignments, allSections: allSections,
+            isActiveCourseStaff: isActiveCourseStaff)
 
         let page = try await PageRequestContext.courseAware(req)
-        let dataPageHref = try await Self.courseDataPageHref(courseState: courseState, on: req.db)
         return try await HTMLResponse {
             IndexPage(
                 page: page,
@@ -231,17 +233,8 @@ struct WebRoutes: RouteCollection {
                 displayGroups: displayGroups,
                 hasAny: !displayGroups.isEmpty,
                 slipDaySummary: slipDayData.summaryLine,
-                dataPageHref: dataPageHref)
+                kernelPrewarm: kernelPrewarm)
         }.encodeResponse(for: req)
-    }
-
-    /// The Data page of the active course, when it has a published dataset.
-    private static func courseDataPageHref(
-        courseState: ResolvedCourseState, on db: any Database
-    ) async throws -> String? {
-        guard let courseID = courseState.activeCourseUUID, let urlKey = courseState.active?.urlKey else { return nil }
-        let published = try await CourseDatasetService.hasPublished(courseID: courseID, on: db)
-        return published ? "/data/\(urlEncode(urlKey))" : nil
     }
 
     /// The "not enrolled in any courses" dashboard — the home page is

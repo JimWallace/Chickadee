@@ -36,7 +36,7 @@ func applySuiteEdit(
         switch item.kind {
         case "script":
             guard let s = item.script else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "items",
                     reason: "Suite item kind=script is missing `script` payload.")
             }
@@ -56,7 +56,7 @@ func applySuiteEdit(
                     )))
         case "family":
             guard var f = item.family else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "items",
                     reason: "Suite item kind=family is missing `family` payload.")
             }
@@ -82,14 +82,14 @@ func applySuiteEdit(
             // so a reorder save round-trips check specs unchanged.  The
             // dedicated `PUT /checks` endpoint stays for the check modal.
             guard let c = item.check else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "items",
                     reason: "Suite item kind=check is missing `check` payload.")
             }
             authored.append(.check(id: c.id, sectionID: item.sectionID))
             nextChecks.append(c)
         default:
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "items",
                 reason: "Unknown suite item kind '\(item.kind)'.")
         }
@@ -119,23 +119,19 @@ func applySuiteEdit(
     )
 }
 
-/// Encodes an `Encodable` payload as a sorted-keys JSON response with
-/// `Content-Type: application/json` and the given status.  Used by the
-/// PUT endpoints to echo their applied state back to the client.
-func jsonResponse<T: Encodable>(_ value: T, status: HTTPResponseStatus = .ok) throws -> Response {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    let data = try encoder.encode(value)
-    return Response(
-        status: status,
-        headers: ["Content-Type": "application/json"],
-        body: .init(data: data))
-}
-
 /// Reads a persisted manifest and builds the author-facing view of the
 /// suite list, collapsing fully-expanded family filename sets back into
 /// `family:<id>` tokens so the editor sees intent, not plumbing.
 func buildSuitePayload(fromManifest manifest: String, zipPath: String? = nil) async -> SuitePayload {
+    await buildSuitePayload(fromManifest: manifest, zipPath: zipPath, scriptTexts: nil)
+}
+
+/// The same, reading the raw scripts' bodies through `scriptTexts` when it is
+/// given: a read of an unchanged zip then spawns no `unzip`. Without it each
+/// body is read by its own `unzip -p`, a few at a time.
+func buildSuitePayload(
+    fromManifest manifest: String, zipPath: String?, scriptTexts: ZipScriptTextCache?
+) async -> SuitePayload {
     guard let props = decodeManifest(fromJSON: manifest)
 
     else {
@@ -246,10 +242,11 @@ func buildSuitePayload(fromManifest manifest: String, zipPath: String? = nil) as
     // metadata-only script rows). Generated family/check files are derived
     // from their specs, so only `kind == "script"` rows need a body.
     if let zipPath {
+        let bodies = await rawScriptBodies(
+            items.compactMap { $0.kind == "script" ? $0.script?.script : nil },
+            zipPath: zipPath, scriptTexts: scriptTexts)
         for i in items.indices where items[i].kind == "script" {
-            if let name = items[i].script?.script,
-                let body = await readScriptFromZip(zipPath: zipPath, filename: name)
-            {
+            if let name = items[i].script?.script, let body = bodies[name] {
                 items[i].script?.content = body
             }
         }
@@ -261,6 +258,18 @@ func buildSuitePayload(fromManifest manifest: String, zipPath: String? = nil) as
     return SuitePayload(items: items, sections: sections)
 }
 
+/// The text of each named raw script in the zip, absent where
+/// `readScriptFromZip` gives nil: through `scriptTexts` when it is given, else
+/// one `unzip -p` per script, a few at a time.
+private func rawScriptBodies(
+    _ names: [String], zipPath: String, scriptTexts: ZipScriptTextCache?
+) async -> [String: String] {
+    if let scriptTexts {
+        return await scriptTexts.texts(zipPath: zipPath, filenames: names)
+    }
+    return await readScriptsFromZip(zipPath: zipPath, filenames: names)
+}
+
 /// Maps a `ScriptDTO.failureDetail` string to the enum: absent or empty means
 /// "full" (stored as nil), an unknown token is refused rather than silently
 /// dropped, since a dropped setting would show a student the answer the
@@ -268,7 +277,7 @@ func buildSuitePayload(fromManifest manifest: String, zipPath: String? = nil) as
 func parseFailureDetail(_ raw: String?, script: String) throws -> FailureDetail? {
     guard let raw, !raw.isEmpty else { return nil }
     guard let detail = FailureDetail(rawValue: raw) else {
-        throw WebAssignmentError.invalidParameter(
+        throw AppError.invalidParameter(
             name: "failureDetail",
             reason:
                 "Script \(script): failureDetail must be one of "

@@ -7,11 +7,35 @@
 import Core
 import Fluent
 import Foundation
+import SQLKit
 import Vapor
+
+/// One row of the grouped pending count in `pendingQueueDepth`.
+private struct PendingKindSetupCountRow: Decodable {
+    let kind: String
+    let testSetupID: String
+    let total: Int
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case testSetupID = "test_setup_id"
+        case total
+    }
+}
+
+/// What `pendingQueueDepth` counts, and how many pending rows it read to
+/// count it.
+private struct PendingQueueDepthCount {
+    let depth: Int
+    let countedRows: Int
+}
 
 extension OperationalDiagnosticsService {
 
-    func findOrCreateSubmissionDiagnostics(
+    /// The submission's diagnostics row, or a new one NOT yet saved. Every
+    /// caller fills in fields and saves, so a new row costs one INSERT rather
+    /// than an INSERT and then an UPDATE.
+    func findOrMakeSubmissionDiagnostics(
         submission: APISubmission,
         context: SubmissionDiagnosticsContext,
         on db: any Database
@@ -23,7 +47,7 @@ extension OperationalDiagnosticsService {
             return existing
         }
 
-        let created = APISubmissionDiagnostics(
+        return APISubmissionDiagnostics(
             submissionID: submission.id ?? "",
             testSetupID: submission.testSetupID,
             courseID: context.courseID,
@@ -31,11 +55,11 @@ extension OperationalDiagnosticsService {
             kind: submission.kind,
             submittedAt: submission.submittedAt
         )
-        try await created.save(on: db)
-        return created
     }
 
-    func findOrCreateJobExecutionMetric(
+    /// The submission's metric row, or a new one NOT yet saved, like
+    /// `findOrMakeSubmissionDiagnostics`.
+    func findOrMakeJobExecutionMetric(
         submission: APISubmission,
         context: SubmissionDiagnosticsContext,
         on db: any Database
@@ -47,7 +71,7 @@ extension OperationalDiagnosticsService {
             return existing
         }
 
-        let created = JobExecutionMetric(
+        return JobExecutionMetric(
             submissionID: submission.id ?? "",
             jobID: submission.id ?? "",
             testSetupID: submission.testSetupID,
@@ -59,8 +83,6 @@ extension OperationalDiagnosticsService {
             attemptNumber: submission.attemptNumber,
             enqueuedAt: submission.retestedAt ?? submission.submittedAt
         )
-        try await created.save(on: db)
-        return created
     }
 
     func loadSubmissionContext(
@@ -86,46 +108,88 @@ extension OperationalDiagnosticsService {
     /// validation, plus pending student work whose assignment is not
     /// browser-graded.
     ///
-    /// Cost scales with the number of *distinct assignments* holding pending
-    /// work, never with queue depth. This used to load every pending student
-    /// row into memory to produce one log field, which made each claim and each
-    /// submission-accept slower exactly as the backlog grew — the wrong
-    /// direction under pressure, and unbounded after a retest fan-out flips
-    /// tens of thousands of rows back to pending (#1361).
+    /// Its round trips and memory scale with the number of *distinct
+    /// assignments* holding pending work, never with queue depth. This used to
+    /// load every pending student row into memory to produce one log field,
+    /// which made each claim and each submission-accept slower exactly as the
+    /// backlog grew — the wrong direction under pressure, and unbounded after a
+    /// retest fan-out flips tens of thousands of rows back to pending (#1361).
+    ///
+    /// The database still reads every pending row to count them (7 to 10 ms
+    /// at a 25,000-row backlog), so the per-event `queue_depth` log field goes
+    /// through `queueDepthForLog(on:)` instead. This one is always exact.
     func pendingQueueDepth(on db: any Database) async throws -> Int {
-        // A starter run (NB8) is a runner job like a solution run.
-        let pendingValidation = try await APISubmission.query(on: db)
-            .filter(\.$status == SubmissionStatus.pending.rawValue)
-            .filter(\.$kind ~~ [APISubmission.Kind.validation, APISubmission.Kind.starterValidation])
-            .count()
+        try await countPendingQueueDepth(on: db).depth
+    }
 
-        let distinctSetupIDs = Set(
-            try await APISubmission.query(on: db)
-                .filter(\.$status == SubmissionStatus.pending.rawValue)
-                .filter(\.$kind == APISubmission.Kind.student)
-                .unique()
-                .all(\.$testSetupID)
-        )
-        guard !distinctSetupIDs.isEmpty else { return pendingValidation }
+    /// The `queue_depth` field of the `job_enqueued` and `job_assigned` log
+    /// lines: `pendingQueueDepth(on:)`, except that while the backlog is
+    /// large a count from the last few seconds is reused
+    /// (`QueueDepthLogSampleStore`). Nothing else may read it.
+    func queueDepthForLog(on db: any Database) async throws -> Int {
+        let now = ContinuousClock.now
+        if let depth = await queueDepthLogSampler.reusableDepth(at: now) {
+            return depth
+        }
+        let count = try await countPendingQueueDepth(on: db)
+        await queueDepthLogSampler.record(depth: count.depth, countedRows: count.countedRows, takenAt: now)
+        return count.depth
+    }
+
+    /// `queueDepthForLog(on:)` for a line that `logger` writes at info, or nil
+    /// when `logger` drops info lines. Only info lines carry the depth, so a
+    /// server run at `notice` (Vapor's production default when `LOG_LEVEL`
+    /// is unset) needs no count at all.
+    func queueDepthForLog(on db: any Database, logger: Logger) async throws -> Int? {
+        guard logger.logLevel <= .info else { return nil }
+        return try await queueDepthForLog(on: db)
+    }
+
+    /// `pendingQueueDepth(on:)`, with the number of pending rows the count
+    /// read: the cost that `queueDepthForLog(on:)` decides on.
+    private func countPendingQueueDepth(on db: any Database) async throws -> PendingQueueDepthCount {
+        // A starter run (NB8) is a runner job like a solution run.
+        let validationKinds = [APISubmission.Kind.validation, APISubmission.Kind.starterValidation]
+
+        // One grouped count answers both halves: the pending validation total
+        // and the pending student count per setup, which the browser-graded
+        // filter below needs. It replaces a validation count, a DISTINCT
+        // setup read and a second student count.
+        var pendingValidation = 0
+        var pendingStudentsBySetupID: [String: Int] = [:]
+        guard let sql = db as? (any SQLDatabase) else {
+            throw AppError.internalFailure(reason: "The pending queue depth needs a SQL database.")
+        }
+        let rows = try await sql.select()
+            .column("kind")
+            .column("test_setup_id")
+            .column(SQLFunction("COUNT", args: SQLLiteral.all), as: "total")
+            .from(APISubmission.schema)
+            .where("status", .equal, SubmissionStatus.pending.rawValue)
+            .where("kind", .in, [APISubmission.Kind.student] + validationKinds)
+            .groupBy("kind")
+            .groupBy("test_setup_id")
+            .all(decoding: PendingKindSetupCountRow.self)
+        for row in rows {
+            if row.kind == APISubmission.Kind.student {
+                pendingStudentsBySetupID[row.testSetupID, default: 0] += row.total
+            } else {
+                pendingValidation += row.total
+            }
+        }
+        let countedRows = pendingStudentsBySetupID.values.reduce(pendingValidation, +)
+        guard !pendingStudentsBySetupID.isEmpty else {
+            return PendingQueueDepthCount(depth: pendingValidation, countedRows: countedRows)
+        }
 
         let workerModeSetupIDs = try await workerModeTestSetupIDs(
-            for: Array(distinctSetupIDs),
+            for: Array(pendingStudentsBySetupID.keys),
             on: db
         )
-        guard !workerModeSetupIDs.isEmpty else { return pendingValidation }
-
-        var studentQuery = APISubmission.query(on: db)
-            .filter(\.$status == SubmissionStatus.pending.rawValue)
-            .filter(\.$kind == APISubmission.Kind.student)
-        // When every pending assignment is worker-graded — the common case —
-        // the `IN` list would select exactly the rows already matched, so skip
-        // binding it.
-        if workerModeSetupIDs.count < distinctSetupIDs.count {
-            studentQuery = studentQuery.filter(\.$testSetupID ~~ Array(workerModeSetupIDs))
+        let pendingWorkerStudents = pendingStudentsBySetupID.reduce(0) { total, entry in
+            workerModeSetupIDs.contains(entry.key) ? total + entry.value : total
         }
-        let pendingWorkerStudents = try await studentQuery.count()
-
-        return pendingValidation + pendingWorkerStudents
+        return PendingQueueDepthCount(depth: pendingValidation + pendingWorkerStudents, countedRows: countedRows)
     }
 
     func maxQueueDepthSince(windowStart: Date, now: Date, on db: any Database) async throws -> Int {
@@ -142,28 +206,24 @@ extension OperationalDiagnosticsService {
         now: Date,
         on db: any Database
     ) async throws -> QueueDepthTimeline {
+        // One read of the five columns the timeline uses, for every row that
+        // can move the depth inside the window: submitted in it, assigned in
+        // it, or still pending. A row in two of those groups comes once.
         var relevantSubmissions: [String: APISubmission] = [:]
-
         for submission in try await APISubmission.query(on: db)
-            .filter(\.$submittedAt >= windowStart)
-            .all()
-        {
-            if let id = submission.id {
-                relevantSubmissions[id] = submission
-            }
-        }
-
-        for submission in try await APISubmission.query(on: db)
-            .filter(\.$assignedAt >= windowStart)
-            .all()
-        {
-            if let id = submission.id {
-                relevantSubmissions[id] = submission
-            }
-        }
-
-        for submission in try await APISubmission.query(on: db)
-            .filter(\.$status == SubmissionStatus.pending.rawValue)
+            .group(
+                .or,
+                { group in
+                    group.filter(\.$submittedAt >= windowStart)
+                    group.filter(\.$assignedAt >= windowStart)
+                    group.filter(\.$status == SubmissionStatus.pending.rawValue)
+                }
+            )
+            .field(\.$id)
+            .field(\.$kind)
+            .field(\.$testSetupID)
+            .field(\.$submittedAt)
+            .field(\.$assignedAt)
             .all()
         {
             if let id = submission.id {

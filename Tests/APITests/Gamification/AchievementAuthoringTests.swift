@@ -17,7 +17,7 @@ import VaporTesting
 
     private func classGoalRow(
         name: String, thresholdPercent: Double, classPercent: Double, points: Int
-    ) -> PublishedAssignmentRoutes.AchievementInput {
+    ) -> AchievementRow {
         .init(
             id: nil, name: name, detail: nil, scope: "classWide", match: "all",
             conditions: [
@@ -27,7 +27,7 @@ import VaporTesting
     }
 
     @Test func putAndGetClassGoalsRoundTrip() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "cga_setup", on: app)
@@ -128,7 +128,7 @@ import VaporTesting
     /// 0% forever with no error anywhere.
     @Test func saveRefusesASectionRefThatMatchesNoSuiteSection() throws {
         let achievement = try AchievementsEditing.achievement(from: unionRow(sectionRef: "typo"))
-        #expect(throws: WebAssignmentError.self) {
+        #expect(throws: AppError.self) {
             try AchievementsEditing.validate([achievement], againstManifest: try bugHuntManifest())
         }
         // The same goal against a real section saves.
@@ -169,7 +169,7 @@ import VaporTesting
                     ConditionRow(signal: "itemsCovered", comparator: "atLeast", value: 3)
                 ],
                 recordDimension: "firstToSolve")
-            #expect(throws: WebAssignmentError.self) {
+            #expect(throws: AppError.self) {
                 try AchievementsEditing.achievement(from: row)
             }
         }
@@ -194,13 +194,13 @@ import VaporTesting
     @Test func saveStillRefusesAClassGoalTheSweepCannotEvaluate() {
         var row = unionRow(sectionRef: "bugs")
         row.conditions?.append(ConditionRow(signal: "grade", comparator: "atLeast", value: 50))
-        #expect(throws: WebAssignmentError.self) {
+        #expect(throws: AppError.self) {
             try AchievementsEditing.achievement(from: row)
         }
     }
 
     @Test func putRejectsOutOfRangeThreshold() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "cga_bad_setup", on: app)

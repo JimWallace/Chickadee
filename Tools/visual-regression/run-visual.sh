@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# run-visual.sh — boot a chickadee-server on an ephemeral SQLite DB, capture
+# run-visual.sh — boot a chickadee-server on a throwaway Postgres DB, capture
 # screenshots of the key pages in light + dark, and compare them against the
 # committed baselines (#1136).  Server-boot logic mirrors
 # Tools/editor-smoke-test/run-smoke.sh.
@@ -17,6 +17,11 @@
 #   VISUAL_OUT             where captures/diffs go (default: mktemp -d)
 
 set -euo pipefail
+
+# The fixture's runner secret, shared by the server and the seed: the seed
+# grades the lab as a runner would, with a signed result report (seed.mjs,
+# postWorkerResult). An existing variable, fixed for a throwaway server.
+export RUNNER_SHARED_SECRET="visual-fixture-runner-secret"
 cd "$(dirname "$0")"
 
 REPO_ROOT="$(cd ../.. && pwd)"
@@ -35,22 +40,35 @@ if [ ! -x "$BIN" ]; then
   fi
 fi
 
+# shellcheck source=../../scripts/lib/scratch-database.sh
+. "$REPO_ROOT/scripts/lib/scratch-database.sh"
+
 cleanup() {
   if [ -n "${SRV_PID:-}" ] && kill -0 "$SRV_PID" 2>/dev/null; then
     kill "$SRV_PID" 2>/dev/null || true
     wait "$SRV_PID" 2>/dev/null || true
   fi
+  chickadee_scratch_db_drop
   rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
 
+# A fresh Postgres database for this boot, dropped by cleanup.
+chickadee_scratch_db_create visual || exit 2
+
+# The deploy daemon's state folder for the admin Deployment page: a fixed
+# status and a history with long unbroken values (README.md, "The Deployment page").
+# Copied, with an empty requests folder, so the page shows its forms and
+# nothing the browser sends lands in the repository.
+cp -R deploy-state "$WORKDIR/deploy-state"
+mkdir -p "$WORKDIR/deploy-state/requests"
+
 echo "run-visual: booting $BIN on 127.0.0.1:$PORT"
 (
   cd "$REPO_ROOT"
+  CHICKADEE_DEPLOY_STATE_DIR="$WORKDIR/deploy-state" \
   ENABLE_NON_SSO_AUTH_MODES=true \
   AUTH_MODE=local \
-  DATABASE_BACKEND=sqlite \
-  SQLITE_PATH="$WORKDIR/visual.sqlite" \
   MCP_MODE=off \
   LOG_LEVEL=info \
     exec "$BIN" serve --hostname 127.0.0.1 --port "$PORT"

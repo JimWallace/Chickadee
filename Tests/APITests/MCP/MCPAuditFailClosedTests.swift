@@ -18,10 +18,7 @@ import Vapor
     }
 
     private func context(_ app: Application) -> ToolContext {
-        ToolContext(
-            request: makeTestRequest(on: app),
-            subject: "jsmith", grantedScopes: [.read, .write],
-            actingClientID: "agent-1", actingClientName: "Claude Bot")
+        mcpContext(app, subject: "jsmith", actingClientID: "agent-1", actingClientName: "Claude Bot")
     }
 
     private func fixture(on app: Application) async throws -> APIAssignment {
@@ -52,8 +49,7 @@ import Vapor
     }
 
     @Test func writeToolFailsClosedWhenAuditCannotPersist() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             // Force the pre-write audit to fail by removing its table.
             try await app.db.schema("audit_log").delete()
@@ -69,8 +65,7 @@ import Vapor
     }
 
     @Test func readToolStillSucceedsWhenAuditCannotPersist() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             try await app.db.schema("audit_log").delete()
 
@@ -88,8 +83,7 @@ import Vapor
     }
 
     @Test func writeToolRecordsSingleRowWithOutcomeWhenAuditHealthy() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
 
             _ = try #require(

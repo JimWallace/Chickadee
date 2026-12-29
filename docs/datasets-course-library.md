@@ -42,7 +42,7 @@ is **a support file in one assignment's zip, with a per-student sample**.
 - `DatasetMaterializer` makes the student's bytes from `(source, spec, seed)`.
   The seed is the per-(student, assignment) seed
   (`APIAssignmentPersonalizationSeed`).
-- `DatasetResolver.resolve(manifest:seedHex:sourceDirectory:)` is the one
+- `DatasetResolver.resolve` is the one
   call that every delivery path makes: the worker job payload, the browser
   seed endpoint, the editor working copy, the personalization overlay and
   validation.
@@ -378,10 +378,12 @@ touches the table.
 `SubmissionMaterialization` gains `courseSeedHex`, decoded as nil from rows
 written before it.
 
-**The older signatures stay, and nothing in the server uses them.**
-`DatasetResolver.resolve`, `PersonalizationSubstitution.resolve` and
-`gradingInputs` keep a form without the course seed, because existing tests
-call it. `DatasetCourseSeedCallSiteTests` scans `Sources/APIServer` and fails
+**The older signatures are gone.** `DatasetResolver.resolve`,
+`PersonalizationSubstitution.resolve` and `gradingInputs` first kept a form
+without the course seed, because tests called it. Production never did. The
+last of those forms went in the 2026-11 dead-code pass (#3234), so each call
+names the course seed and the deal number.
+`DatasetCourseSeedCallSiteTests` still scans `Sources/APIServer` and fails
 when any call omits the `courseSeedHex:` label, since such a call would give
 a course-scoped dataset per-assignment rows without an error.
 
@@ -456,11 +458,20 @@ Tests: `InstructorDatasetsTabTests`, `InstructorDatasetsAuditTests`, and the two
 
 **The Files panel (5b, built).** The edit page's Files panel reaches the
 library through five JSON routes, each answering with the panel state as the
-datasets PUT does (`PublishedAssignmentRoutes+DatasetLibrary.swift`):
+datasets PUT does (`PublishedAssignmentRoutes+DatasetLibrary.swift`).
+
+An attached file is listed apart from the support files, in the panel's own
+Datasets table (`EditDatasetsBlock` in `AssignmentEditBody.swift`, also the
+workbench's Files sheet). Each row names the dataset with the library's icon,
+links it to its library page in a new tab (the workbench shows the table over a
+live kernel) and shows the pinned version as a chip. Its
+actions are the library's (Update, Detach, Remove), never the support-file
+delete. Nothing about how the file is linked or graded depends on the table it
+sits in: the split is by `SupportFileLibraryState.attachment` only.
 
 | Control | Route | Does |
 |---|---|---|
-| A select and Attach, beside the upload (only when the course has datasets) | `POST …/datasets/library/attach` `{slug}` | Attaches the newest version under its own filename, with course scope and no sample (decision 1). The instructor then sets the sample as for any dataset. |
+| A select and Attach, in the Datasets head (only when the course has datasets) | `POST …/datasets/library/attach` `{slug}` | Attaches the newest version under its own filename, with course scope and no sample (decision 1). The instructor then sets the sample as for any dataset. |
 | "Update to v3", on an attached row that pins an older version | `…/update` `{file}` | Moves to the newest version. |
 | "Course-wide rows" | `…/scope` `{file, courseScoped}` | Sets the scope (`setAttachmentScope`). |
 | Detach | `…/detach` `{file}` | Ends the attachment and keeps the file and its sample. No confirm, because it is easy to undo. |
@@ -528,12 +539,11 @@ course.
   unpublished datasets, marked, and every assignment. The download needs no
   published dataset, because the student already receives those rows. It is
   sent with `Cache-Control: private, no-store`.
-- **Links.** The dashboard links to the Data page when the active course has a
-  published dataset. The upload page (`SubmitPage`) lists each dataset file of
-  the assignment with its row count and a download, and links to the Data
-  page when a file comes from a published library dataset. A notebook
-  assignment's student has the file in the editor already; the Data page
-  serves them too.
+- **Links.** The upload page (`SubmitPage`) lists each dataset file of the
+  assignment with its row count and a download, and links to the Data page
+  when a file comes from a published library dataset. That is the only link
+  to the Data page. The dashboard does not link to it, because a notebook
+  assignment's student has the file in the editor already.
 
 Tests: `StudentDataRoutesTests`, and the `CourseDataPage` and upload-page
 fixtures in `ElementaryPageFixtures+Datasets.swift`.
@@ -550,7 +560,7 @@ is not archived.
 | `get_dataset` | `content:read` | the same for one dataset, plus the header and first rows of one version |
 | `create_dataset` | `content:write` | version 1 from a `sourceUrl` under the SSRF guard, or by promoting an assignment's support file |
 | `update_dataset` | `content:write` | name, description, provenance, licence, column prose, published |
-| `add_dataset_version` | `content:write` | a new version from a `sourceUrl` with a note |
+| `add_dataset_version` | `content:write` | a new version from a `sourceUrl` or a `begin_upload` `uploadID`, with a note |
 | `attach_dataset` | `content:write` | attach to an assignment, with filename, version, scope and the sample fields; on an attached file, move it to another version or scope |
 | `detach_dataset` | `content:write` | end an attachment, keeping the file and its sample unless `removeFile` |
 
@@ -592,11 +602,16 @@ and `docs/mcp-authoring-roadmap.md` (`MCPRoadmapDocSyncTests`).
   sources in the new course (D10). A dataset keeps its published flag;
   the new course has no students until enrollment opens. The version rows
   are new, so their dates are the clone's.
-- **Bundle export and import** (`CourseBundleRoutes`). A bundle that carries
+- **Bundle export and import** (`CourseBundleService`). A bundle that carries
   the library is `schemaVersion` 2. Its manifest has a `datasets` list
   (`BundledDataset`), and each version's bytes are at `datasets/<sha256>`, one
   file per hash. A course with no dataset still exports version 1, so a
-  server that knows only version 1 reads it. An import accepts 1 and 2. It
+  server that knows only version 1 reads it. A bundle with a FHIR NDJSON
+  dataset is version 3, which adds each dataset's `format`
+  ([fhir-datasets-plan.md](fhir-datasets-plan.md) §6), and an import checks
+  such a version's bytes as FHIR and computes its summary from them, keeping
+  the bundled dictionary prose and example pick. An
+  import accepts 1 to 3. It
   creates the library before the test setups, for the same reason as the
   clone, and it refuses a dataset file that is missing or whose bytes do not
   hash to the name, a repeated slug or version number, and an oversized
@@ -737,7 +752,7 @@ As built (11a):
   `sampleSize == nil && transforms.isEmpty`.
 - **One rule in `ManifestCoherence`.** The rule gives one message per personal
   file (`ActivityAuthoring.personalDataMessage(file:)`). A door calls
-  `violation(introducedBy:in:)`, so it refuses only a personal file that the
+  `violation(for:introducedBy:in:)`, so it refuses only a personal file that the
   edit adds. A legacy manifest that already has the pair can still change its
   leaderboard visibility, or remove the file's dataset settings. It can also
   change the sample of a file that is already personal, because the rule

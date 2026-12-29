@@ -30,7 +30,10 @@
 
 \set mcp_role 'chickadee_mcp'
 
--- 1. The role (login, no inherited superuser/createdb).
+-- 1. The role (login, no inherited superuser/createdb). The password is
+--    hashed with SCRAM-SHA-256 whatever the server default is: PostgreSQL 18
+--    deprecates MD5 passwords, and the image authenticates with SCRAM.
+SET password_encryption = 'scram-sha-256';
 DO $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'chickadee_mcp') THEN
@@ -47,7 +50,8 @@ GRANT USAGE ON SCHEMA public TO chickadee_mcp;
 --    (attachments_json; the attachment bytes are files on disk, not rows). It
 --    holds no student data. The content-item tools (list_content_items,
 --    create_content_item, update_content_item, delete_content_item,
---    reorder_content_items, reorder_section_items) read and write it, and
+--    attach_content_item, reorder_content_items, reorder_section_items) read
+--    and write it, and
 --    create_assignment, clone_assignment and set_assignment_course_section read
 --    it to place the new item after the section's last one
 --    (nextSectionItemSortOrder). Deployments that applied this file before the
@@ -182,12 +186,13 @@ CREATE POLICY mcp_ai_feedback_rows ON reflection_feedback
 --      job_execution_metrics, assignment_extensions, assignment_participations,
 --      assignment_personalization_seeds, course_personalization_seeds,
 --      class_achievements, achievement_results, group_achievement_results,
+--      achievement_awards, wardrobe_unlocks,
 --      group_class_item_coverage,
 --      user_activity_events, brightspace_sync_log, pre_enrollments, audit_log,
 --      request_metrics, runner_profiles, runner_snapshots, composite_slots,
 --      group_composite_slots, composite_contributions, composite_references,
 --      composite_spares, group_composite_spares,
---      dataset_deals, oauth_* ...
+--      dataset_deals, mcp_uploads, oauth_* ...
 --
 --    composite_slots and group_composite_slots map each student to their
 --    class-composite slot (the second per lab group). The one MCP use of
@@ -199,6 +204,10 @@ CREATE POLICY mcp_ai_feedback_rows ON reflection_feedback
 --    composite_spares and group_composite_spares hold the tiles students
 --    render for empty slots (the second per lab group). No MCP tool reads
 --    them.
+--    mcp_uploads holds the files that begin_upload stages
+--    (docs/mcp-file-uploads.md). It is grant bookkeeping, like oauth_*, and
+--    the MCP tools read and write it on the MAIN (owner) pool via
+--    ToolContext.mainDB, so it needs no grant here.
 --    dataset_deals maps each student to the part of a partition dataset they
 --    receive (docs/datasets-course-library.md). No MCP tool reads it.
 --    Do NOT add blanket "GRANT ... ON ALL TABLES" — that would defeat the wall.

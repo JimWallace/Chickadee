@@ -1,9 +1,11 @@
 // APIServer/Views/Pages/AdminPage.swift
 //
 // GET /admin: the admin Overview. Diagnostic cards, the runners table (polled
-// through `WorkerRows`) and the active courses. Public/admin-dashboard.js
-// wires the cards, the Active Users card and the import-course picker.
+// through `WorkerRows`), the active courses and the database configuration.
+// Public/admin-dashboard.js wires the cards, the Active Users card and the
+// import-course picker.
 
+import Core
 import Elementary
 
 struct AdminPage: HTML {
@@ -12,6 +14,8 @@ struct AdminPage: HTML {
     let courses: [AdminCourseRow]
     /// The default (24h) activity series, drawn before the first poll.
     let activityChart: ActivityChartData
+    /// The live database configuration (`DatabaseProfileService`).
+    let database: DatabaseProfileSnapshot
 
     /// Whether the course list is long enough to earn a filter box.
     private var showCourseFilter: Bool {
@@ -24,6 +28,7 @@ struct AdminPage: HTML {
             diagnosticsSection
             runnersSection
             coursesSection
+            AdminDatabaseSection(database: database)
             script(.src(page.asset("/sortable-table.js"))) {}
             script(.src(page.asset("/list-filter.js"))) {}
             script(.src(page.asset("/table-poll.js"))) {}
@@ -38,14 +43,15 @@ struct AdminPage: HTML {
             div(.class("diagnostics-cards"), .id("diagnostics-cards")) {
                 div(
                     .class("diagnostic-card diagnostic-card-cyclable"), .dataFlag("activity-card"),
-                    .role("button"), .tabindex(0),
-                    .ariaLabel("Active users, last 24 hours. Press to change the time window.")
+                    .role("button"), .tabindex(0)
                 ) {
                     div(.class("diagnostic-label")) {
-                        span(.class("diagnostic-window-chip"), .id("activity-card-window")) { "24h" }
+                        span(.class("diagnostic-window-chip"), .ariaHidden) { "24h" }
+                        DiagnosticWindowSpoken(chip: "24h")
                         " Active Users"
                     }
                     div(.class("diagnostic-value"), .id("activity-card-value")) { "—" }
+                    DiagnosticCardPressHint()
                     div(.class("diagnostic-spark"), .id("activity-card-spark"), .ariaHidden) {
                         for bucket in activityChart.buckets {
                             div(
@@ -58,12 +64,12 @@ struct AdminPage: HTML {
                     }
                 }
                 MetricsDiagnosticCard(
-                    hook: .admin, key: "jobsProcessed", label: "Jobs Processed", spoken: "Jobs processed",
+                    hook: .admin, key: "jobsProcessed", label: "Jobs Processed",
                     valueID: "diag-jobs-processed")
                 MetricsDiagnosticCard(
-                    hook: .admin, key: "load", label: "Max Load", spoken: "Max load", valueID: "diag-max-load")
+                    hook: .admin, key: "load", label: "Max Load", valueID: "diag-max-load")
                 MetricsDiagnosticCard(
-                    hook: .admin, key: "queueWaitP95Ms", label: "P95 Wait Time", spoken: "P95 wait time",
+                    hook: .admin, key: "queueWaitP95Ms", label: "P95 Wait Time",
                     valueID: "diag-queue-p95")
             }
         }
@@ -204,7 +210,7 @@ private struct AdminCourseTableRow: HTML {
     let csrfToken: String
 
     private var detailsText: String {
-        let submissions = "\(course.submissionCount) submissions"
+        let submissions = "\(course.submissionCount) \(course.submissionCount == 1 ? "submission" : "submissions")"
         guard let term = course.termLabel, !term.isEmpty else { return submissions }
         return "\(term) · \(submissions)"
     }
@@ -230,7 +236,7 @@ private struct AdminCourseTableRow: HTML {
                         .class("btn action-btn action-btn-icon"), .href("/admin/courses/\(course.id)#clone-course"),
                         .title("Clone course"), .ariaLabel("Clone course")
                     ) {
-                        Icon("i-copy")
+                        Icon("i-copy-plus")
                     }
                     rowMenu
                 }
@@ -249,13 +255,113 @@ private struct AdminCourseTableRow: HTML {
                 .data(
                     "confirm",
                     value:
-                        "Archive \(course.code)? \(course.enrollmentCount) students lose access immediately. Submissions, grades and audit records are kept, and Unarchive on the course page puts it back."
+                        "Archive \(course.code)? \(course.enrollmentCount) \(course.enrollmentCount == 1 ? "student loses" : "students lose") access immediately. Submissions, grades and audit records are kept, and Unarchive on the course page puts it back."
                 )
             ) {
                 CSRFField(token: csrfToken)
                 button(.class("row-menu-item row-menu-item--danger"), .type(.submit), .role("menuitem")) {
                     Icon("i-archive")
                     "Archive course"
+                }
+            }
+        }
+    }
+}
+
+/// The word budget of the Database card's "Previously" note: a note under a
+/// card reads at a glance.
+let adminDatabasePreviousNoteWordCap = 20
+
+/// The database configuration (`DatabaseProfileSnapshot`): what the server is
+/// connected to now, and since when. A read that failed shows "unavailable".
+struct AdminDatabaseSection: HTML {
+    let database: DatabaseProfileSnapshot
+
+    var body: some HTML {
+        section(.class("page-section")) {
+            h2 { "Database" }
+            div(.class("card section-gap")) {
+                dl(.class("detail-grid detail-grid--cells")) {
+                    DatabaseFact(label: "PostgreSQL", value: database.serverVersion, varies: true)
+                    DatabaseFact(label: "Data checksums", value: database.dataChecksums.map { $0 ? "on" : "off" })
+                    DatabaseFact(label: "Size", value: database.sizeBytes.map(humanReadableBytes), varies: true)
+                    DatabaseFact(label: "Max connections", value: database.maxConnections.map(String.init))
+                    DatabaseFact(
+                        label: "pg_stat_statements",
+                        value: database.statStatementsLoaded.map { $0 ? "loaded" : "not loaded" })
+                    DatabaseFact(label: "Encoding", value: database.serverEncoding)
+                    DatabaseFact(label: "Collation", value: collationText)
+                    DatabaseFact(label: "MCP pool", value: mcpPoolText)
+                    div {
+                        dt { "Since" }
+                        dd {
+                            if let since = database.since {
+                                let iso = iso8601String(since)
+                                span(.class("js-relative-time"), .data("iso", value: iso)) {
+                                    waterlooDateTimeText(since)
+                                }
+                            } else {
+                                span(.class("text-muted")) { "unavailable" }
+                            }
+                        }
+                    }
+                }
+                if !database.previousChanges.isEmpty {
+                    p(.class("section-note")) { Self.previousText(database.previousChanges) }
+                }
+            }
+        }
+    }
+
+    private var mcpPoolText: String? {
+        switch database.mcpPool {
+        case .shared: return "Shared"
+        case .separateRole: return "Separate role"
+        case .sameRole: return "Same role"
+        case .unavailable: return nil
+        }
+    }
+
+    /// The effective locale and its provider: "en (icu)".
+    private var collationText: String? {
+        guard let collation = database.collation else { return nil }
+        return database.localeProvider.map { "\(collation) (\($0))" } ?? collation
+    }
+
+    /// How many changes the "Previously" note names before "+N more".
+    static let previousNoteChangeCap = 3
+
+    /// "Previously PostgreSQL 16.4, max connections 100, data checksums off,
+    /// +2 more." Within `adminDatabasePreviousNoteWordCap` words for
+    /// configuration values of ordinary length.
+    static func previousText(_ changes: [DatabaseFingerprint.Change]) -> String {
+        var parts = changes.prefix(previousNoteChangeCap).map { "\($0.labelInSentence) \($0.old)" }
+        if changes.count > previousNoteChangeCap {
+            parts.append("+\(changes.count - previousNoteChangeCap) more")
+        }
+        return "Previously " + parts.joined(separator: ", ") + "."
+    }
+}
+
+/// One cell of the database facts grid; nil reads "unavailable".
+private struct DatabaseFact: HTML {
+    let label: String
+    let value: String?
+    /// A value that differs between two runs of the same fixture (the size,
+    /// the image's version): `data-database-varies` lets the visual
+    /// regression capture freeze its text.
+    var varies = false
+
+    var body: some HTML {
+        div {
+            dt { label }
+            dd {
+                if let value, varies {
+                    span(.data("database-varies", value: "")) { value }
+                } else if let value {
+                    value
+                } else {
+                    span(.class("text-muted")) { "unavailable" }
                 }
             }
         }

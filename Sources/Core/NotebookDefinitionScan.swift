@@ -91,6 +91,14 @@ public func scanNotebookDefinitions(
     guard let cells = NotebookCellView.cells(from: notebookData) else {
         return NotebookDefinitionScan(definitions: [], sections: [], codeCellIndices: [])
     }
+    return scanNotebookDefinitions(cells: cells, language: language)
+}
+
+/// `scanNotebookDefinitions(_:language:)` over cells already decoded, for a
+/// caller that reads the same cells for something else.
+package func scanNotebookDefinitions(
+    cells: [NotebookCellView], language: AssignmentLanguage?
+) -> NotebookDefinitionScan {
     var sections: [NotebookSectionHeading] = []
     var codeCells: [(index: Int, source: String)] = []
     for (index, cell) in cells.enumerated() {
@@ -108,7 +116,8 @@ public func scanNotebookDefinitions(
     }
     let codeCellIndices = codeCells.map(\.index)
 
-    let functionScan = scanNotebookForSectionsAndFunctions(notebookData, language: language)
+    // The cells decoded above, not the bytes again.
+    let functionScan = scanNotebookForSectionsAndFunctions(cells: cells, language: language)
     guard let language, functionScan.unsupportedReason == nil,
         case .assignmentPattern(let pattern) = language.descriptor.variableScan,
         let assignment = try? Regex(pattern)
@@ -125,7 +134,7 @@ public func scanNotebookDefinitions(
     }
     let functionNames = Set(definitions.map(\.name))
     for cell in codeCells {
-        for line in cell.source.components(separatedBy: "\n") {
+        for line in textLines(cell.source) {
             guard let match = line.firstMatch(of: assignment), match.output.count > 1,
                 let captured = match.output[1].substring
             else { continue }

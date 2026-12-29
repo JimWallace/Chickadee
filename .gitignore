@@ -13,8 +13,8 @@
 # a PR reads skills/steward/SKILL.md from the repository's head branch, so it
 # only has an effect once committed.
 !.claude/skills/
-# Same rule for agents: .claude/agents/ui-review.md is the brief CI runs on
-# every UI pull request, so it is repository content, not local state.
+# Same rule for agents: .claude/agents/ holds the review and audit briefs that
+# every session runs, so it is repository content, not local state.
 !.claude/agents/
 .venv-jlite/
 .jupyterlite.doit.db
@@ -23,6 +23,8 @@ Tools/jupyterlite/.jupyterlite.doit.db
 # Local runtime state / secrets
 .local-runner-autostart
 .worker-secret
+# chickadee-loadtest lecture: the simulated students' session cookies
+.loadtest-lecture-sessions
 .mcp-signing-key
 .lti-tool-key
 .github-app-secrets
@@ -67,6 +69,11 @@ Tools/vendor/node_modules/
 # probe means the code changed rather than Playwright did.
 Tools/browser-grading-smoke/node_modules/
 
+# MCP conformance suite (Tools/mcp-conformance): package.json and the lockfile
+# are checked in, so every run tests against the same scenarios and the
+# expected-failures baselines stay true.
+Tools/mcp-conformance/node_modules/
+
 # Visual-regression working dirs (Tools/visual-regression; committed baselines
 # live in Tools/visual-regression/baselines/).
 Tools/visual-regression/node_modules/
@@ -99,3 +106,8 @@ __pycache__/
 # LLVM coverage output. A test run built with coverage writes default.profraw
 # into the working directory; a 9 MB copy reached main by accident in #1558.
 *.profraw
+
+# Written on the host by scripts/db-major-upgrade.sh: the db image and volume
+# pin, and the lock that exists while an upgrade has the app down.
+docker-compose.db.yml
+.db-upgrade.lock

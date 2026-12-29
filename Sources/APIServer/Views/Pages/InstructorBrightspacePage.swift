@@ -328,7 +328,7 @@ private struct InstructorBrightspaceMappingRow: HTML {
     var body: some HTML {
         tr {
             td(.class("item-tile-cell")) {
-                span(.class("item-tile"), .data("kind", value: "graded")) { Icon("i-calendar-check") }
+                AssignmentTypeTile(type: row.assignmentType)
             }
             td(.class("item-main")) {
                 div(.class("item-title")) { row.title }
@@ -407,12 +407,26 @@ private struct InstructorBrightspaceRoster: HTML {
             div(.class("page-titlebar")) {
                 h2 { "Class Roster" }
                 if model.canReconcile {
-                    form(.method(.post), .action("/instructor/brightspace/reconcile-now"), .class("inline-form")) {
-                        CSRFField(token: page.csrfToken)
-                        button(
-                            .class("btn action-btn"), .type(.submit),
-                            .title("Re-check the roster against the LEARN classlist now")
-                        ) { "Reconcile now" }
+                    div(.class("toolbar")) {
+                        form(
+                            .method(.post), .action("/instructor/brightspace/import-students"),
+                            .class("inline-form")
+                        ) {
+                            CSRFField(token: page.csrfToken)
+                            button(
+                                .class("btn action-btn"), .type(.submit),
+                                .title("Enroll the LEARN classlist's students; nobody is removed")
+                            ) { "Import students" }
+                        }
+                        form(
+                            .method(.post), .action("/instructor/brightspace/reconcile-now"), .class("inline-form")
+                        ) {
+                            CSRFField(token: page.csrfToken)
+                            button(
+                                .class("btn action-btn"), .type(.submit),
+                                .title("Re-check the roster against the LEARN classlist now")
+                            ) { "Reconcile now" }
+                        }
                     }
                 }
             }
@@ -479,7 +493,7 @@ private struct InstructorBrightspaceRosterRow: HTML {
                         .href("/instructor/students?highlight=\(student.userID)"),
                         .title("Match this student's LEARN ID"), .ariaLabel("Match \(student.displayName)'s LEARN ID")
                     ) {
-                        Icon("i-link")
+                        Icon("i-id-card")
                     }
                     RowMenu(for: student.displayName) {
                         form(
@@ -490,7 +504,7 @@ private struct InstructorBrightspaceRosterRow: HTML {
                             button(
                                 .class("row-menu-item row-menu-item--danger"), .type(.submit), .role("menuitem")
                             ) {
-                                Icon("i-trash")
+                                Icon("i-user-minus")
                                 "Remove from course"
                             }
                         }

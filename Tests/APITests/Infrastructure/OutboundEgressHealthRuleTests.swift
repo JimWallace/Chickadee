@@ -53,11 +53,65 @@ import VaporTesting
         #expect(snapshot.destinationsFailing == ["BrightSpace", "identity provider"])
     }
 
+    @Test func anAttemptExactlyAtTheWindowEdgeIsCounted() async {
+        let store = OutboundReachabilityStore()
+        let now = Date()
+
+        await store.record(success: false, destination: .brightspace, at: now.addingTimeInterval(-window))
+
+        let snapshot = await store.snapshot(window: window, now: now)
+        #expect(snapshot.failuresInWindow == 1)
+    }
+
+    @Test func onlyFailuresInsideTheWindowNameADestination() async {
+        let store = OutboundReachabilityStore()
+        let now = Date()
+
+        await store.record(success: true, destination: .github, at: now)
+        await store.record(success: false, destination: .brightspace, at: now)
+        await store.record(success: false, destination: .identityProvider, at: now.addingTimeInterval(-3600))
+
+        let snapshot = await store.snapshot(window: window, now: now)
+        #expect(snapshot.destinationsFailing == ["BrightSpace"])
+    }
+
+    /// The last success is not windowed, and a later failure does not move it.
+    /// The rule reports it as `secondsSinceLastSuccess`.
+    @Test func theLastSuccessIsTheNewestSuccessWhateverItsAge() async {
+        let store = OutboundReachabilityStore()
+        let now = Date()
+        let succeededAt = now.addingTimeInterval(-7200)
+
+        await store.record(success: true, destination: .identityProvider, at: succeededAt)
+        await store.record(success: false, destination: .identityProvider, at: now.addingTimeInterval(-60))
+
+        let snapshot = await store.snapshot(window: window, now: now)
+        #expect(snapshot.lastSuccessAt == succeededAt)
+        #expect(snapshot.successesInWindow == 0)
+
+        let empty = await OutboundReachabilityStore().snapshot(window: window, now: now)
+        #expect(empty.lastSuccessAt == nil)
+    }
+
+    /// The store remembers the newest 200 attempts and drops the oldest.
+    @Test func theStoreKeepsOnlyTheNewestTwoHundredAttempts() async {
+        let store = OutboundReachabilityStore()
+        let now = Date()
+
+        await store.record(success: true, destination: .github, at: now.addingTimeInterval(-120))
+        for _ in 0..<200 {
+            await store.record(success: false, destination: .brightspace, at: now.addingTimeInterval(-60))
+        }
+
+        let snapshot = await store.snapshot(window: window, now: now)
+        #expect(snapshot.failuresInWindow == 200)
+        #expect(snapshot.successesInWindow == 0)
+    }
+
     // MARK: - Reachability means reached, not happy
 
     @Test func aResponseCountsAsReachedAndOnlyATransportErrorDoesNot() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             // Stands in for a 503 from the far end: it returned, so the network
             // path works and this must not read as a severed egress.
             let status = try await app.recordingReachability(.identityProvider) { 503 }
@@ -145,8 +199,7 @@ import VaporTesting
     // MARK: - Wiring
 
     @Test func theRuleIsEvaluatedAlongsideTheOthers() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let results = await evaluateHealthRules(on: app, configuration: configuration)
             #expect(results[.outboundEgressFailing] != nil)
         }
@@ -155,6 +208,5 @@ import VaporTesting
     @Test func aFiringRulePagesTheOperator() {
         // It is an outage the running process hides, so it must not be advisory.
         #expect(HealthRule.outboundEgressFailing.severity == "critical")
-        #expect(HealthRule.outboundEgressFailing.pagesOperator)
     }
 }

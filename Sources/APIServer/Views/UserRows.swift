@@ -53,18 +53,26 @@ struct UserRow: HTML {
                         " · "
                     }
                     " joined "
-                    span(.class("js-relative-time"), .data("iso", value: user.createdAt)) { user.createdAt }
+                    span(.class("js-relative-time"), .data("iso", value: user.createdAt)) {
+                        waterlooDateTimeText(iso: user.createdAt)
+                    }
                 }
             }
             td(.class("item-status"), .data("sort-value", value: user.role)) {
                 if user.role == "mcp" {
                     span(.class("tier tier-preview")) { "MCP service" }
+                } else if user.isCurrentUser {
+                    // No control on your own row: you cannot change your own
+                    // role (`AdminRoutes` refuses it), and a disabled select
+                    // explained only by a `title` tells touch, keyboard and
+                    // Safari users nothing (UI audit #3007, review decision 2).
+                    span(.class("tier")) { user.role == "admin" ? "Admin" : "User" }
                 } else {
                     roleForm
                 }
             }
             td(.class("col-hide-phone js-relative-time"), .data("iso", value: user.lastSeenAt ?? "")) {
-                lastSeenAt ?? "—"
+                lastSeenAt.map { waterlooDateTimeText(iso: $0) } ?? "—"
             }
             td(.class("item-actions-td")) {
                 div(.class("assignment-actions-cell")) {
@@ -91,7 +99,6 @@ struct UserRow: HTML {
                     option(.value("admin")) { "Admin" }
                         .attributes(.selected, when: user.role == "admin")
                 }
-                .attributes(.disabled, when: user.isCurrentUser)
             }
         }
     }

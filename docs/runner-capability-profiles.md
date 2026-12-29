@@ -32,8 +32,7 @@ Each runner profile records:
 - `is_active`
 
 `language_versions` and `capabilities` are stored as JSON-backed structured
-fields so SQLite stays simple now and a future PostgreSQL migration remains
-straightforward.
+fields.
 
 Example profile shape:
 
@@ -146,7 +145,7 @@ present in a newer `chickadee-runner` build.
   applies there (it can still bite a browser submission that fails over to the
   worker backstop).
 - **Stripped from the runner-facing manifest.** The gate is a server-side
-  dispatch concern; `runnerSanitized()` drops it, so the runner never receives it
+  dispatch concern; `runnerManifest()` drops it, so the runner never receives it
   and old runners can't choke on it.
 
 Authoring: set or clear it over MCP with `set_minimum_runner_version` (a
@@ -372,7 +371,7 @@ languages, capabilities), stored as one row in `assignment_requirements` for
 the assignment. A clone and a course bundle copy the row with the assignment
 (#2167). The row can also be written by hand.
 
-Example SQLite session for a Python assignment:
+Example `psql` session for a Python assignment:
 
 ```sql
 INSERT INTO assignment_requirements (

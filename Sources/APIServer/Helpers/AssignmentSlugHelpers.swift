@@ -11,10 +11,8 @@ import Foundation
 import Vapor
 
 /// The URL slug for an assignment title: lowercase ASCII letters and digits,
-/// every other run of characters collapsed to one hyphen. `VanityURLRoutes`
-/// keeps `slugify` as its name for this rule, because the vanity routes own
-/// the URL shape; the body lives here so the slug allocator below the routes
-/// needs no upward call (#2143).
+/// every other run of characters collapsed to one hyphen. The body lives here,
+/// below the routes, so the slug allocator needs no upward call (#2143).
 func assignmentSlug(fromTitle title: String) -> String {
     let parts = title.lowercased().split { !$0.isASCII || (!$0.isLetter && !$0.isNumber) }
     return parts.joined(separator: "-")
@@ -38,7 +36,6 @@ func assignmentByTestSetupID(_ testSetupID: String, on db: any Database) async t
 func uniqueAssignmentSlug(
     title: String,
     courseID: UUID,
-    excludingAssignmentID: UUID? = nil,
     db: any Database,
     reserved: Set<String> = []
 ) async throws -> String {
@@ -48,16 +45,14 @@ func uniqueAssignmentSlug(
         let candidate = suffix == 0 ? base : "\(base)-\(suffix + 1)"
         if reserved.contains(candidate) { continue }
 
-        var query = APIAssignment.query(on: db)
+        let exists =
+            try await APIAssignment.query(on: db)
             .filter(\.$courseID == courseID)
             .filter(\.$slug == candidate)
-        if let excludingAssignmentID {
-            query = query.filter(\.$id != excludingAssignmentID)
-        }
-        let exists = try await query.count() > 0
+            .count() > 0
         if !exists { return candidate }
     }
-    throw WebAssignmentError.internalFailure(reason: "Unable to allocate assignment URL slug")
+    throw AppError.internalFailure(reason: "Unable to allocate assignment URL slug")
 }
 
 func isValidAssignmentPublicID(_ value: String) -> Bool {
@@ -67,7 +62,7 @@ func isValidAssignmentPublicID(_ value: String) -> Bool {
 
 func assignmentPublicIDParameter(from req: Request) throws -> String {
     guard let raw = req.parameters.get("assignmentID"), isValidAssignmentPublicID(raw) else {
-        throw WebAssignmentError.notFound(resource: "Assignment")
+        throw AppError.notFound(resource: "Assignment")
     }
     return raw
 }
@@ -78,6 +73,9 @@ struct NewAssignmentFields {
     var testSetupID: String
     var title: String
     var courseID: UUID
+    /// The declared type (docs/assignment-types.md). No default: each caller
+    /// declares one, from its own source or `AssignmentType.derivedDeclaration`.
+    var assignmentType: AssignmentType
     var visibility: AssignmentVisibility = .closed
     var dueAt: Date?
     var startsAt: Date?
@@ -113,6 +111,7 @@ func createAssignmentWithUniquePublicID(
             sectionID: fields.sectionID,
             courseID: fields.courseID
         )
+        assignment.assignmentType = fields.assignmentType
         do {
             try await assignment.save(on: db)
         } catch {
@@ -126,5 +125,5 @@ func createAssignmentWithUniquePublicID(
         return assignment
     }
 
-    throw WebAssignmentError.internalFailure(reason: "Unable to allocate assignment URL id")
+    throw AppError.internalFailure(reason: "Unable to allocate assignment URL id")
 }

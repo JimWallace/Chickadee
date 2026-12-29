@@ -33,6 +33,9 @@ struct SaveNewAssignmentForm {
     let requiredArchitecture: String
     let requiredLanguagesCSV: String
     let requiredCapabilitiesCSV: String
+    /// The Type select's value; empty or nil means Assignment
+    /// (`newAssignmentDeclaredType`).
+    let assignmentTypeRaw: String?
 }
 
 /// Outcome of validating a `SaveNewAssignmentForm` — either a fully
@@ -67,6 +70,8 @@ struct ValidatedSaveNewAssignment {
     let suiteFiles: [File]
     let suiteConfigRaw: String?
     let requirementSpec: AssignmentRequirementSpec?
+    /// The Type select's value, resolved by the save handler.
+    let assignmentTypeRaw: String?
 }
 
 extension DraftAssignmentRoutes {
@@ -76,7 +81,7 @@ extension DraftAssignmentRoutes {
     /// Parses the save-new-assignment body — `suiteFiles` decodes both the
     /// array-typed (`suiteFiles[]`) and single-bare-`File` (Safari) shapes
     /// through `multipartFiles` — and returns the fields a typed handler
-    /// would expect.  Throws `WebAssignmentError.invalidParameter` when the
+    /// would expect.  Throws `AppError.invalidParameter` when the
     /// body isn't recognised.
     func parseSaveNewAssignmentForm(req: Request) async throws -> SaveNewAssignmentForm {
         struct SaveBody: Content {
@@ -92,10 +97,11 @@ extension DraftAssignmentRoutes {
             var requiredArchitecture: String?
             var requiredLanguagesCSV: String?
             var requiredCapabilitiesCSV: String?
+            var assignmentType: String?
         }
 
         guard let body = try? await req.decodeContent(SaveBody.self) else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "request body",
                 reason: "Invalid assignment upload payload"
             )
@@ -126,7 +132,9 @@ extension DraftAssignmentRoutes {
             requiredLanguagesCSV: try multipartTextField(named: ["requiredLanguagesCSV"], from: req)
                 ?? body.requiredLanguagesCSV ?? "",
             requiredCapabilitiesCSV: try multipartTextField(named: ["requiredCapabilitiesCSV"], from: req)
-                ?? body.requiredCapabilitiesCSV ?? ""
+                ?? body.requiredCapabilitiesCSV ?? "",
+            assignmentTypeRaw: try multipartTextField(named: ["assignmentType"], from: req)
+                ?? body.assignmentType
         )
     }
 
@@ -153,7 +161,7 @@ extension DraftAssignmentRoutes {
         if let draftSetup {
             let caller = try req.auth.require(APIUser.self)
             try await requireCourseWriteAccess(
-                caller: caller, courseID: draftSetup.courseID, atLeast: .instructor, db: req.db)
+                caller: caller, courseID: draftSetup.courseID, atLeast: CourseRoleFloor.createAssignment, db: req.db)
         }
         let draftState =
             draftSetup == nil
@@ -172,7 +180,8 @@ extension DraftAssignmentRoutes {
             dueAt: dueAtRaw,
             startsAt: startsAtRaw,
             sectionID: sectionIDRaw,
-            draftID: draftID
+            draftID: draftID,
+            assignmentType: form.assignmentTypeRaw ?? ""
         )
 
         guard !title.isEmpty else {
@@ -232,7 +241,8 @@ extension DraftAssignmentRoutes {
                 uploadedSolutionNotebookFilename: uploadedSolutionNotebookFilename,
                 suiteFiles: suiteFiles,
                 suiteConfigRaw: form.suiteConfigRaw,
-                requirementSpec: requirementSpec
+                requirementSpec: requirementSpec,
+                assignmentTypeRaw: form.assignmentTypeRaw
             ))
     }
 

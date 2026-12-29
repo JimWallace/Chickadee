@@ -86,7 +86,7 @@ import VaporTesting
     // MARK: - The snapshot
 
     @Test func theSnapshotCarriesEverySlotStateAndThePixels() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture(spec(), on: app)
             let a = try await holder("view_a", slot: 0, f, on: app)
             let b = try await holder("view_b", slot: 1, f, on: app)
@@ -118,7 +118,7 @@ import VaporTesting
     /// Two students on one slot: the latest passing contribution wins over a
     /// newer failure.
     @Test func aSecondRoundSlotShowsTheLatestPass() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture(spec(), on: app)
             let first = try await holder("view_first", slot: 0, f, on: app)
             let second = try await holder("view_second", slot: 0, round: 1, f, on: app)
@@ -130,8 +130,37 @@ import VaporTesting
         }
     }
 
+    /// Two passing contributions on one slot: the newer one shows, so the
+    /// slot names its student. The newer one is the earlier round's, so only
+    /// the contribution time points to the expected owner.
+    @Test func aSlotWithTwoPassesShowsTheNewer() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(spec(), on: app)
+            let earlierRound = try await holder("view_pass_r0", slot: 0, f, on: app)
+            let laterRound = try await holder("view_pass_r1", slot: 0, round: 1, f, on: app)
+            try await contribute(laterRound, slot: 0, passed: true, at: Date().addingTimeInterval(-60), f, on: app)
+            try await contribute(earlierRound, slot: 0, passed: true, f, on: app)
+            let snap = try await snapshot(f, spec: spec(), on: app)
+            #expect(snap.slots.first?.owner == "Handle view_pass_r0")
+        }
+    }
+
+    /// A slot with no contribution names the holder of its newest round. Two
+    /// holders cannot share a round on one slot (a unique index), so the
+    /// user ID tie-break has no case to test here.
+    @Test func aSlotWithNoContributionNamesTheHolderOfTheNewestRound() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(spec(), on: app)
+            _ = try await holder("view_round_old", slot: 0, f, on: app)
+            _ = try await holder("view_round_new", slot: 0, round: 1, f, on: app)
+
+            let snap = try await snapshot(f, spec: spec(), on: app)
+            #expect(snap.slots.map(\.owner) == ["Handle view_round_new"])
+        }
+    }
+
     @Test func pixelsArriveOnlyForSlotsThatChangedAfterTheCursor() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture(spec(), on: app)
             let a = try await holder("view_cur", slot: 0, f, on: app)
             try await contribute(a, slot: 0, passed: true, f, on: app)
@@ -146,7 +175,7 @@ import VaporTesting
     // MARK: - The endpoint
 
     @Test func staffReadEverySlotAndAnUnchangedPollIsA304() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsInstructor(on: app)
             try await wrEnrollUser(
                 try #require(try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first()), on: app)
@@ -184,7 +213,7 @@ import VaporTesting
     }
 
     @Test func aStudentReadsOnlyTheirOwnSlot() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             let student = try await wrStudentUser(on: app)
             try await wrEnrollUser(student, on: app)
@@ -209,7 +238,7 @@ import VaporTesting
     }
 
     @Test func anotherKindHasNoComposite() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsInstructor(on: app)
             let props = TestProperties(
                 testSuites: [TestSuiteEntry(tier: .pub, script: "m.sh")], language: nil,
@@ -227,7 +256,7 @@ import VaporTesting
     // MARK: - The pages
 
     @Test func theLeaderboardAndPresentModeDrawTheStage() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsInstructor(on: app)
             try await wrEnrollUser(
                 try #require(try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first()), on: app)
@@ -265,8 +294,47 @@ import VaporTesting
         }
     }
 
+    /// The staff board gives each holder the state of their slot: a pass,
+    /// a failure (with "grading" while a submission runs) and no
+    /// contribution, each with its chip.
+    @Test func theStaffBoardShowsEachHoldersState() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(spec(), on: app)
+            let passed = try await holder("board_pass", slot: 0, f, on: app)
+            let failed = try await holder("board_fail", slot: 1, f, on: app)
+            _ = try await holder("board_none", slot: 2, f, on: app)
+            try await contribute(passed, slot: 0, passed: true, f, on: app)
+            try await contribute(failed, slot: 1, passed: false, f, on: app)
+            try await wrInsertSubmission(
+                id: "sub_board_grading", testSetupID: f.setupID, userID: failed, status: "pending", on: app)
+
+            let setup = try #require(try await APITestSetup.find(f.setupID, on: app.db))
+            let assignment = try #require(try await APIAssignment.find(f.assignmentID, on: app.db))
+            let activity = try #require(setup.decodedManifest()?.activity)
+            let board = try #require(
+                try await CompositeBoardPresentation.build(
+                    setup: setup, activity: activity, assignment: assignment, on: app.db))
+
+            #expect(board.holders.map(\.place) == ["Column 1, row 1", "Column 2, row 1", "Column 1, row 2"])
+            #expect(board.holders.map(\.stateText) == ["Passed", "Did not pass, grading", "No contribution"])
+            #expect(board.holders.map(\.tierClass) == ["tier-open", "tier-danger", ""])
+            #expect(board.holders[0].who.hasPrefix("Handle board_pass · "))
+            #expect(board.progressText == "1 of 4 tiles complete")
+        }
+    }
+
+    /// A count layout has no columns or rows: a slot reads as its one-based
+    /// number.
+    @Test func aCountLayoutSlotReadsAsItsNumber() {
+        let counted = CompositeSpec(
+            compositor: .sequence, layout: .count(12), contribution: shape, dealOrder: .rowMajor)
+        #expect(CompositeBoardPresentation.place(of: 0, in: counted) == "Slot 1")
+        #expect(CompositeBoardPresentation.place(of: 11, in: counted) == "Slot 12")
+        #expect(CompositeBoardPresentation.place(of: 3, in: spec()) == "Column 2, row 2")
+    }
+
     @Test func theResultPageShowsTheStudentsOwnTile() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             let student = try await wrStudentUser(on: app)
             try await wrEnrollUser(student, on: app)

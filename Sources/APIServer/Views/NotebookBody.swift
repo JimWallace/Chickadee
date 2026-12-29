@@ -46,6 +46,11 @@ struct NotebookBody: HTML {
     /// when this body is the page.
     var assignmentTitle: String?
     var dueLabel: String?
+    var dueISO: String?
+    var dueNote: String?
+    /// A lecture notebook: no Submit, no upload, and a reset to the
+    /// instructor's version (`NotebookContext.isLecture`).
+    var isLecture = false
     /// The CSRF token for the ⋯ menu's "Reset to starter" form. Nil leaves
     /// the item out.
     var csrfToken: String?
@@ -56,6 +61,16 @@ struct NotebookBody: HTML {
     /// The previewed student's guide (NB6b). It gives the editor the task
     /// headers, with no outline beside the editor.
     var previewGuideURL: String?
+    /// Whether the editor may use the server-backed drive (#469,
+    /// `NotebookContext.serverDrive`).
+    var serverDrive = false
+    /// A staff draft's unpublished edits, kept beside it when the stored
+    /// notebook changed elsewhere (#2925): the file's name and its download URL.
+    var draftBackup: (name: String, url: String)?
+    /// The kernel's boot files as JSON (`KernelAssetList`), read by
+    /// `kernel-asset-telemetry.js` to measure how much of the boot came over
+    /// the network. Empty renders no measurement.
+    var kernelAssetsJSON = ""
 
     var body: some HTML {
         // The `.main` override only when this body is the page.
@@ -151,8 +166,11 @@ struct NotebookBody: HTML {
                     span(.class("js-nb-slow-text")) {}
                 }
                 " "
-                uploadInput(id: "nb-slow-upload-file")
-                " "
+                // A lecture notebook takes no submission, so it has no upload.
+                if !isLecture {
+                    uploadInput(id: "nb-slow-upload-file")
+                    " "
+                }
                 helpLink(
                     "https://github.com/JimWallace/Chickadee/blob/main/docs/notebook-editor-help.md#the-editor-is-slow-to-load",
                     "More help ")
@@ -161,6 +179,24 @@ struct NotebookBody: HTML {
             }
         }
         .attributes(.id("nb-slow-notice"), .hidden)
+        // A staff draft whose stored notebook changed elsewhere (#2925). The
+        // editor opened the stored version; the earlier edits are in a file
+        // beside it, which this links to.
+        if let draftBackup {
+            FlashBanner(.warning) {
+                div(.class("toolbar")) {
+                    span {
+                        strong { "Saved version opened." }
+                        " Your earlier edits are in "
+                        a(.href(draftBackup.url), .custom(name: "download", value: draftBackup.name)) {
+                            draftBackup.name
+                        }
+                        "."
+                    }
+                }
+            }
+            .attributes(.id("nb-draft-backup-notice"))
+        }
         div(.class("nb-smallscreen-notice standin-panel"), .role("note")) {
             h2(.class("standin-panel-title")) { "Open on a larger screen" }
             p(.class("standin-panel-text")) {
@@ -230,9 +266,11 @@ struct NotebookBody: HTML {
             .data("notebook-url", value: notebookURL),
             .data("editor-url", value: jupyterLiteEditorURL),
             .data("working-copy-mtime", value: String(workingCopyMtime)),
+            .data("server-drive", value: String(serverDrive)),
             .data("read-only", value: String(isReadOnly)),
             .data("definition-patterns", value: definitionPatternsJSON),
             .data("guide-url", value: guideURL),
+            .data("kernel-assets", value: kernelAssetsJSON),
             .src("about:blank"),
             .custom(name: "loading", value: "eager")
         ) {}
@@ -250,6 +288,7 @@ struct NotebookBody: HTML {
         "/octave-grading-shared.js",
         "/runner-support-sources.js",
         "/grading-executors.js",
+        "/kernel-asset-telemetry.js",
         "/notebook-core.js",
         "/notebook.js",
         "/notebook-toolbar.js",
@@ -274,13 +313,19 @@ struct NotebookBody: HTML {
     private var fallbackPanel: some HTML {
         section(.id("js-nb-fallback"), .class("standin-panel"), .role("alert"), .hidden) {
             h2(.class("standin-panel-title js-nb-fallback-title")) { "Editor did not load" }
-            p(.class("standin-panel-text js-nb-fallback-text")) {
-                "To submit your work, upload your "
-                code { ".ipynb" }
-                " file."
-            }
-            p(.class("standin-panel-text")) {
-                uploadInput(id: "nb-upload-file")
+            if isLecture {
+                p(.class("standin-panel-text js-nb-fallback-text")) {
+                    "This lecture notebook could not open in the editor."
+                }
+            } else {
+                p(.class("standin-panel-text js-nb-fallback-text")) {
+                    "To submit your work, upload your "
+                    code { ".ipynb" }
+                    " file."
+                }
+                p(.class("standin-panel-text")) {
+                    uploadInput(id: "nb-upload-file")
+                }
             }
             p(.class("standin-panel-text")) {
                 "If the problem continues, "
@@ -347,9 +392,17 @@ extension NotebookBody {
             bootBird: context.bootBird,
             assignmentTitle: context.assignmentTitle,
             dueLabel: context.dueLabel,
+            dueISO: context.dueISO,
+            dueNote: context.dueNote,
+            isLecture: context.isLecture,
             csrfToken: csrfToken,
             definitionPatterns: context.definitionPatterns,
-            previewGuideURL: context.previewGuideURL
+            previewGuideURL: context.previewGuideURL,
+            serverDrive: context.serverDrive,
+            draftBackup: context.draftBackupFileName.flatMap { name in
+                context.draftBackupURL.map { (name, $0) }
+            },
+            kernelAssetsJSON: context.kernelAssetsJSON
         )
     }
 }

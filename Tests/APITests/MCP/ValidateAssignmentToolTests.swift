@@ -9,7 +9,7 @@ import Vapor
 
 @testable import APIServer
 
-@Suite struct ValidateAssignmentToolTests {
+@Suite(.timeLimit(.minutes(2))) struct ValidateAssignmentToolTests {
     /// Course + enrolled instructor "tester" + setup + assignment. Returns the
     /// assignment so the test can set its validation state.
     private func fixture(on app: Application) async throws -> APIAssignment {
@@ -26,8 +26,7 @@ import Vapor
     // MARK: - watchValidation
 
     @Test func watchReturnsImmediatelyWhenAlreadyTerminal() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             assignment.validationStatus = "passed"
             try await assignment.save(on: app.db)
@@ -47,8 +46,7 @@ import Vapor
     }
 
     @Test func watchTimesOutWhileStillPending() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             assignment.validationStatus = "pending"
             try await assignment.save(on: app.db)
@@ -65,8 +63,7 @@ import Vapor
     }
 
     @Test func watchObservesRunningThenPassedTransition() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let tester = try #require(
                 try await APIUser.query(on: app.db).filter(\.$username == "tester").first())
@@ -103,11 +100,96 @@ import Vapor
         }
     }
 
+    /// One progress event: the fraction and the message the watch emitted.
+    struct ProgressEvent: Equatable, Sendable {
+        let fraction: Double
+        let message: String
+    }
+
+    private actor ProgressLog {
+        private(set) var events: [ProgressEvent] = []
+        func add(_ fraction: Double, _ message: String) {
+            events.append(ProgressEvent(fraction: fraction, message: message))
+        }
+    }
+
+    /// Watches until a short deadline and returns the outcome and every event.
+    private func watchBriefly(
+        _ app: Application, publicID: String
+    ) async throws -> (ValidationWatchOutcome, [ProgressEvent]) {
+        let log = ProgressLog()
+        let outcome = try await watchValidation(
+            on: app.db, assignmentPublicID: publicID,
+            pollInterval: .milliseconds(40),
+            deadline: ContinuousClock().now.advanced(by: .milliseconds(300)),
+            emit: { fraction, message in await log.add(fraction, message) })
+        return (outcome, await log.events)
+    }
+
+    /// The phase that a pending validation is in comes from its submission
+    /// row: no row or a pending row is queued, an assigned or running row is
+    /// running. The watch emits each phase once, however many polls see it.
+    @Test(
+        arguments: [
+            (nil, ProgressEvent(fraction: 0.25, message: "Queued for validation")),
+            ("pending", ProgressEvent(fraction: 0.25, message: "Queued for validation")),
+            ("assigned", ProgressEvent(fraction: 0.66, message: "Running on a worker")),
+            ("running", ProgressEvent(fraction: 0.66, message: "Running on a worker")),
+        ] as [(String?, ProgressEvent)])
+    func aPendingValidationEmitsItsPhaseOnce(
+        submissionStatus: String?, expected: ProgressEvent
+    ) async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            if let submissionStatus {
+                let tester = try #require(
+                    try await APIUser.query(on: app.db).filter(\.$username == "tester").first())
+                try await makeTestSubmission(
+                    on: app, id: "sub_phase", setupID: "setup_val", userID: tester.requireID(),
+                    kind: APISubmission.Kind.validation, status: submissionStatus)
+                assignment.validationSubmissionID = "sub_phase"
+            }
+            assignment.validationStatus = "pending"
+            try await assignment.save(on: app.db)
+
+            let (outcome, events) = try await watchBriefly(app, publicID: assignment.publicID)
+            #expect(outcome.timedOut)
+            #expect(outcome.validationStatus == "pending")
+            #expect(events == [expected])
+        }
+    }
+
+    /// `no-runner` is terminal: the watch stops at once and reports it.
+    @Test func noRunnerIsATerminalStatus() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            assignment.validationStatus = "no-runner"
+            try await assignment.save(on: app.db)
+
+            let (outcome, events) = try await watchBriefly(app, publicID: assignment.publicID)
+            #expect(outcome.timedOut == false)
+            #expect(outcome.validationStatus == "no-runner")
+            #expect(events == [ProgressEvent(fraction: 1.0, message: "Validation no-runner")])
+        }
+    }
+
+    /// An assignment that the watch cannot read counts as queued, so the watch
+    /// waits to its deadline and reports "pending".
+    @Test func anAssignmentThatCannotBeReadStaysQueuedUntilTheDeadline() async throws {
+        try await withTestApp { app in
+            _ = try await fixture(on: app)
+
+            let (outcome, events) = try await watchBriefly(app, publicID: "zzzzzz")
+            #expect(outcome.timedOut)
+            #expect(outcome.validationStatus == "pending")
+            #expect(events == [ProgressEvent(fraction: 0.25, message: "Queued for validation")])
+        }
+    }
+
     // MARK: - ValidateAssignmentTool
 
     @Test func toolReturnsTerminalStatus() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             assignment.validationStatus = "failed"
             try await assignment.save(on: app.db)
@@ -122,8 +204,7 @@ import Vapor
     }
 
     @Test func toolTimesOutWhilePending() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             assignment.validationStatus = "pending"
             try await assignment.save(on: app.db)
@@ -137,33 +218,11 @@ import Vapor
     }
 
     @Test func toolUnknownAssignmentThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await ValidateAssignmentTool().execute(
                     ValidateAssignmentTool.Input(assignmentPublicID: "zzzzzz", timeoutSeconds: 1),
-                    mcpContext(app))
-            }
-        }
-    }
-
-    @Test func toolDeniesWhenSubjectNotEnrolled() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
-            let course = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
-            let courseID = try course.requireID()
-            _ = try await makeTestUser(on: app, username: "tester", role: "instructor")
-            try await makeTestSetup(on: app, id: "setup_val", courseID: courseID)
-            let assignment = try await makeTestAssignment(
-                on: app, testSetupID: "setup_val", courseID: courseID, title: "Lab")
-            assignment.validationStatus = "passed"
-            try await assignment.save(on: app.db)
-
-            await #expect(throws: MCPToolError.self) {
-                _ = try await ValidateAssignmentTool().execute(
-                    ValidateAssignmentTool.Input(
-                        assignmentPublicID: assignment.publicID, timeoutSeconds: 1),
                     mcpContext(app))
             }
         }

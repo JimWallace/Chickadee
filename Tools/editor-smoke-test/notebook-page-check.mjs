@@ -27,6 +27,7 @@
 
 import { chromium, webkit, firefox } from "playwright";
 import { request as pwRequest } from "playwright";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 import JSZip from "jszip";
 
 const BROWSERS = { chromium, webkit, firefox };
@@ -205,6 +206,15 @@ async function main() {
   }
   const browser = await browserType.launch(launchOptions);
   const context = await browser.newContext({ storageState: seeded.storageState });
+  // The server-backed editor drive (#469) is the default. SMOKE_SERVER_DRIVE=0
+  // runs the same flow on the IndexedDB drive (the ck_server_drive=0 opt-out);
+  // otherwise a check below confirms the server drive really was active.
+  const serverDrive = process.env.SMOKE_SERVER_DRIVE !== "0";
+  const serverDriveLog = [];
+  context.on("console", (msg) => serverDriveLog.push(msg.text()));
+  if (!serverDrive) {
+    await context.addCookies([{ name: "ck_server_drive", value: "0", domain: new URL(baseURL).hostname, path: "/" }]);
+  }
   // Capture the in-iframe kernel-boot collector's breadcrumbs on the PARENT
   // window (the collector posts to window.parent, which IS the notebook page
   // here). Installed in every frame before any page script. Lets us assert the
@@ -222,6 +232,7 @@ async function main() {
       });
     } catch (_) { /* ignore */ }
   });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
 
   // Stray-tab guard. Notebook 7 opens each document in its own browser tab via
@@ -350,6 +361,7 @@ async function main() {
       await page.waitForTimeout(1000);
     }
     if (!sawIdle) {
+      await kernelBoot.report(page);
       const diag = await page.evaluate(() => window.__ckKernelDiag || []).catch(() => []);
       let smProbe = "(probe failed)";
       try {
@@ -425,7 +437,11 @@ async function main() {
       );
     }
 
-    console.log(`E2E PASS — real notebook page isolated, workers spawned, kernel booted, submit graded 1/1 (engine=${browserName})`);
+    if (serverDrive && !serverDriveLog.some((l) => l.includes("[chickadee] server drive active"))) {
+      return fail("SMOKE_SERVER_DRIVE=1 but the server drive did not activate");
+    }
+
+    console.log(`E2E PASS — real notebook page isolated, workers spawned, kernel booted, submit graded 1/1 (engine=${browserName}${serverDrive ? ", server drive" : ""})`);
     console.log(phaseTrail());
     await finish(0);
   } catch (err) {

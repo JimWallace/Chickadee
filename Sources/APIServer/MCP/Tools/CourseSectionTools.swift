@@ -3,15 +3,17 @@
 // Tools for *course* sections — the named groups that organize an assignment
 // list (e.g. "Labs", "Assignments", "Exams"), distinct from the test-suite
 // sections inside a single assignment (create_suite_section / move_suite_item).  A
-// course section (`APICourseSection`) has a name, a sort order, and a default
-// grading mode; an assignment belongs to at most one via its nullable
-// `sectionID`.  content:read for the listing, content:write for the rest.
+// course section (`APICourseSection`) has a name and a sort order, and names no
+// type or grading mode; an assignment belongs to at most one via its
+// nullable `sectionID`.  content:read for the listing, content:write for the
+// rest.
 //
-// These mirror the web instructor dashboard handlers
-// (`CourseAdminRoutes+Sections.swift`): create_course_section ~ createSection,
-// set_assignment_course_section ~ moveToSection (including the grading-mode sync when
-// moving into a named section).  This is assignment-organization metadata, not
-// student/enrollment data.
+// These share their field rules and writes with the web instructor dashboard
+// handlers (`CourseAdminRoutes+Sections.swift`) through `CourseSectionService`
+// (#2769): create_course_section ~ createSection, set_assignment_course_section
+// ~ moveToSection.  A move changes neither the assignment's type nor its
+// grading mode (docs/assignment-types.md).  This is assignment-organization
+// metadata, not student/enrollment data.
 
 import Core
 import Fluent
@@ -28,7 +30,6 @@ struct ListCourseSectionsTool: ContentTool {
         struct Section: Encodable, Sendable {
             let sectionID: String
             let name: String
-            let defaultGradingMode: String
             let sortOrder: Int
         }
         let courseCode: String
@@ -42,8 +43,9 @@ struct ListCourseSectionsTool: ContentTool {
     static let description =
         "List the course sections (assignment groups like \"Labs\" or \"Assignments\") for a course, "
         + "identified by course code, in display order. Returns each section's id (use it as "
-        + "set_assignment_course_section's courseSectionID), name, default grading mode (browser/worker), and "
-        + "sort order. These are course-level groups for organizing the assignment list — not the "
+        + "set_assignment_course_section's courseSectionID), name and sort order. A section names no type "
+        + "and no grading mode: grading follows each "
+        + "assignment's declared type. These are course-level groups for organizing the assignment list — not the "
         + "test-suite sections inside an assignment (those come from get_suite)."
     static let inputSchema: JSONValue = .object([
         "type": .string("object"),
@@ -66,12 +68,10 @@ struct ListCourseSectionsTool: ContentTool {
                     "properties": .object([
                         "sectionID": MCPSchema.string,
                         "name": MCPSchema.string,
-                        "defaultGradingMode": MCPSchema.string,
                         "sortOrder": MCPSchema.integer,
                     ]),
                     "required": .array([
-                        .string("sectionID"), .string("name"), .string("defaultGradingMode"),
-                        .string("sortOrder"),
+                        .string("sectionID"), .string("name"), .string("sortOrder"),
                     ]),
                 ]),
             ]),
@@ -92,7 +92,6 @@ struct ListCourseSectionsTool: ContentTool {
             return Output.Section(
                 sectionID: id.uuidString,
                 name: section.name,
-                defaultGradingMode: section.defaultGradingMode,
                 sortOrder: section.sortOrder)
         }
         return Output(
@@ -107,8 +106,6 @@ struct CreateCourseSectionTool: ContentTool {
     struct Input: Decodable, Sendable {
         let courseCode: String
         let name: String
-        /// "browser" or "worker"; defaults to "browser".
-        let defaultGradingMode: String?
     }
 
     struct Output: Encodable, Sendable {
@@ -118,16 +115,15 @@ struct CreateCourseSectionTool: ContentTool {
         let courseTerm: String?
         let sectionID: String
         let name: String
-        let defaultGradingMode: String
         let sortOrder: Int
     }
 
     static let name = "create_course_section"
     static let description =
         "Create a new course section (an assignment group like \"Labs\") in a course, by course code. "
-        + "Provide a name and optionally defaultGradingMode (\"browser\" or \"worker\", default "
-        + "\"browser\") — the mode an assignment adopts when moved into this section. The new section "
-        + "is appended after the existing ones. Returns its id for use with set_assignment_course_section."
+        + "Provide a name. A section names no type: create_assignment declares each assignment's own. "
+        + "Grading follows the type, so the section sets no grading mode, and moving an assignment into it "
+        + "changes neither the type nor the grading. The new section is appended after the existing ones. Returns its id for use with set_assignment_course_section."
     static let inputSchema: JSONValue = .object([
         "type": .string("object"),
         "properties": .object([
@@ -135,11 +131,6 @@ struct CreateCourseSectionTool: ContentTool {
             "name": .object([
                 "type": .string("string"),
                 "description": .string("Display name for the new section (non-empty), e.g. \"Labs\"."),
-            ]),
-            "defaultGradingMode": .object([
-                "type": .string("string"),
-                "enum": MCPEnumProse<GradingMode>.jsonEnum,
-                "description": .string("Grading mode adopted by assignments moved here. Default \"browser\"."),
             ]),
         ]),
         "required": .array([.string("courseCode"), .string("name")]),
@@ -153,12 +144,11 @@ struct CreateCourseSectionTool: ContentTool {
             "courseTerm": MCPSchema.courseTermOutput,
             "sectionID": MCPSchema.string,
             "name": MCPSchema.string,
-            "defaultGradingMode": MCPSchema.string,
             "sortOrder": MCPSchema.integer,
         ]),
         "required": .array([
             .string("courseCode"), .string("courseKey"), .string("sectionID"), .string("name"),
-            .string("defaultGradingMode"), .string("sortOrder"),
+            .string("sortOrder"),
         ]),
     ])
     static let annotations: MCPToolAnnotations? = MCPToolAnnotations(
@@ -166,28 +156,20 @@ struct CreateCourseSectionTool: ContentTool {
     static let requiredScopes: Set<ContentScope> = [.write]
 
     func execute(_ input: Input, _ context: ToolContext) async throws -> Output {
-        let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else {
-            throw MCPToolError.invalidArguments(detail: "Section name must not be empty.")
+        let draft: CourseSectionDraft
+        do {
+            draft = try CourseSectionDraft(name: input.name)
+        } catch {
+            throw mcpToolError(error)
         }
-        let mode = input.defaultGradingMode ?? "browser"
-        _ = try MCPEnumProse<GradingMode>.parse(mode, field: "defaultGradingMode")
-        let course = try await resolveCourseForWrite(code: input.courseCode, context: context, atLeast: .instructor)
-        let courseID = try course.requireID()
-
-        let maxOrder =
-            try await APICourseSection.query(on: context.db)
-            .filter(\.$courseID == courseID)
-            .max(\.$sortOrder) ?? 0
-        let section = APICourseSection(
-            name: name, defaultGradingMode: mode, sortOrder: maxOrder + 1, courseID: courseID)
-        try await section.save(on: context.db)
+        let course = try await resolveCourseForWrite(
+            code: input.courseCode, context: context, atLeast: CourseRoleFloor.manageSections)
+        let section = try await CourseSectionService.create(draft, courseID: try course.requireID(), on: context.db)
 
         return Output(
             courseCode: course.code, courseKey: course.urlKey, courseTerm: course.term?.displayName,
             sectionID: try section.requireID().uuidString,
-            name: name,
-            defaultGradingMode: mode,
+            name: section.name,
             sortOrder: section.sortOrder)
     }
 }
@@ -206,7 +188,7 @@ struct SetAssignmentCourseSectionTool: ContentTool {
         /// The section the assignment now belongs to; "" when ungrouped.
         let sectionID: String
         let sectionName: String?
-        /// The assignment's grading mode after any section-driven sync.
+        /// The assignment's grading mode, which a move never changes.
         let gradingMode: String?
     }
 
@@ -214,9 +196,9 @@ struct SetAssignmentCourseSectionTool: ContentTool {
     static let description =
         "Place an assignment into a course section (assignment group like \"Labs\"), or ungroup it, by "
         + "assignment public ID. courseSectionID comes from list_course_sections; pass \"\" (or omit) "
-        + "to ungroup. Moving into a named section makes the assignment adopt that section's default "
-        + "grading mode (browser/worker) — matching the web instructor dashboard; ungrouping leaves "
-        + "the grading mode unchanged. This is organizational metadata and does not re-run validation "
+        + "to ungroup. A move changes neither the assignment's declared type nor its grading mode, which "
+        + "follows the type; update_assignment changes the type. This is organizational metadata and does not "
+        + "re-run validation "
         + "or change the open/closed state."
     static let inputSchema: JSONValue = .object([
         "type": .string("object"),
@@ -248,7 +230,7 @@ struct SetAssignmentCourseSectionTool: ContentTool {
     func execute(_ input: Input, _ context: ToolContext) async throws -> Output {
         // Placing an assignment into a course section is instructor-level (#417).
         let assignment = try await context.authorizedAssignmentForWrite(
-            publicID: input.assignmentPublicID, atLeast: .instructor)
+            publicID: input.assignmentPublicID, atLeast: CourseRoleFloor.manageSections)
 
         // Resolve + validate the target section against this assignment's course.
         // A non-empty id that doesn't resolve is rejected rather than silently
@@ -256,34 +238,16 @@ struct SetAssignmentCourseSectionTool: ContentTool {
         let resolvedSectionID = try await resolveCourseSectionID(
             input.courseSectionID, inCourse: assignment.courseID, owner: "assignment", context: context)
 
-        assignment.sectionID = resolvedSectionID
-        // Append to the destination lane's shared (assignment + content) order so
-        // the moved assignment doesn't collide with an existing sort_order
-        // (mirrors the web moveToSection under the unified-interleave model).
-        assignment.sortOrder = try await nextSectionItemSortOrder(
-            courseID: assignment.courseID, sectionID: resolvedSectionID, db: context.db)
-        try await assignment.save(on: context.db)
-
-        // Moving into a named section adopts that section's default grading
-        // mode (mirrors the web moveToSection); ungrouping leaves it unchanged.
-        var sectionName: String?
-        var gradingMode: String?
-        if let sectionUUID = resolvedSectionID,
-            let section = try await APICourseSection.find(sectionUUID, on: context.db)
-        {
-            sectionName = section.name
-            if let setup = try await APITestSetup.find(assignment.testSetupID, on: context.db) {
-                gradingMode = try await adoptSectionGradingMode(section, setup: setup, on: context.db)
-            }
-        } else if let setup = try await APITestSetup.find(assignment.testSetupID, on: context.db) {
-            gradingMode = currentManifestGradingMode(setup.manifest)
-        }
+        // Appends to the destination lane, as the web moveToSection does. The
+        // type and the grading mode stay as they were.
+        let moved = try await CourseSectionService.moveAssignment(
+            assignment, toSection: resolvedSectionID, on: context.db)
 
         return Output(
             assignmentPublicID: assignment.publicID,
             sectionID: resolvedSectionID?.uuidString ?? "",
-            sectionName: sectionName,
-            gradingMode: gradingMode)
+            sectionName: moved.section?.name,
+            gradingMode: moved.gradingMode)
     }
 
 }
@@ -293,26 +257,21 @@ struct SetAssignmentCourseSectionTool: ContentTool {
 struct RenameCourseSectionTool: ContentTool {
     struct Input: Decodable, Sendable {
         let courseSectionID: String
-        /// New display name; omit to leave unchanged.
-        let name: String?
-        /// "browser" or "worker"; omit to leave unchanged.
-        let defaultGradingMode: String?
+        /// The new display name.
+        let name: String
     }
 
     struct Output: Encodable, Sendable {
         let sectionID: String
         let name: String
-        let defaultGradingMode: String
         let sortOrder: Int
     }
 
     static let name = "rename_course_section"
     static let description =
-        "Rename a course section (assignment group like \"Labs\") and/or change its default grading "
-        + "mode, by course-section id (from list_course_sections). Provide name and/or "
-        + "defaultGradingMode (\"browser\"/\"worker\") — at least one. The default grading mode applies "
-        + "only to assignments moved into the section AFTERWARDS (via set_assignment_course_section); it does "
-        + "not re-grade or change assignments already in it. This is a course section (assignment "
+        "Rename a course section (assignment group like \"Labs\") by course-section id (from "
+        + "list_course_sections). A rename changes neither the type nor the grading of any assignment "
+        + "in it. This is a course section (assignment "
         + "group), not a test-suite section inside an assignment — use rename_suite_section for those."
     static let inputSchema: JSONValue = .object([
         "type": .string("object"),
@@ -323,15 +282,10 @@ struct RenameCourseSectionTool: ContentTool {
             ]),
             "name": .object([
                 "type": .string("string"),
-                "description": .string("New display name (non-empty); omit to leave unchanged."),
-            ]),
-            "defaultGradingMode": .object([
-                "type": .string("string"),
-                "enum": MCPEnumProse<GradingMode>.jsonEnum,
-                "description": .string("New default grading mode; omit to leave unchanged."),
+                "description": .string("New display name (non-empty)."),
             ]),
         ]),
-        "required": .array([.string("courseSectionID")]),
+        "required": .array([.string("courseSectionID"), .string("name")]),
         "additionalProperties": .bool(false),
     ])
     static let outputSchema: JSONValue? = .object([
@@ -339,11 +293,10 @@ struct RenameCourseSectionTool: ContentTool {
         "properties": .object([
             "sectionID": MCPSchema.string,
             "name": MCPSchema.string,
-            "defaultGradingMode": MCPSchema.string,
             "sortOrder": MCPSchema.integer,
         ]),
         "required": .array([
-            .string("sectionID"), .string("name"), .string("defaultGradingMode"), .string("sortOrder"),
+            .string("sectionID"), .string("name"), .string("sortOrder"),
         ]),
     ])
     static let annotations: MCPToolAnnotations? = MCPToolAnnotations(
@@ -351,28 +304,18 @@ struct RenameCourseSectionTool: ContentTool {
     static let requiredScopes: Set<ContentScope> = [.write]
 
     func execute(_ input: Input, _ context: ToolContext) async throws -> Output {
-        let newName = input.name?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let newMode = input.defaultGradingMode?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard newName != nil || newMode != nil else {
-            throw MCPToolError.invalidArguments(detail: "Provide at least one of: name, defaultGradingMode.")
-        }
         let section = try await resolveCourseSectionForEdit(
-            sectionID: input.courseSectionID, context: context, atLeast: .instructor)
-        if let newName {
-            guard !newName.isEmpty else {
-                throw MCPToolError.invalidArguments(detail: "name must not be empty.")
-            }
-            section.name = newName
+            sectionID: input.courseSectionID, context: context, atLeast: CourseRoleFloor.manageSections)
+        let edit: CourseSectionEdit
+        do {
+            edit = try CourseSectionEdit(name: input.name)
+        } catch {
+            throw mcpToolError(error)
         }
-        if let newMode {
-            _ = try MCPEnumProse<GradingMode>.parse(newMode, field: "defaultGradingMode")
-            section.defaultGradingMode = newMode
-        }
-        try await section.save(on: context.db)
+        try await CourseSectionService.update(section, with: edit, on: context.db)
         return Output(
             sectionID: try section.requireID().uuidString,
             name: section.name,
-            defaultGradingMode: section.defaultGradingMode,
             sortOrder: section.sortOrder)
     }
 }
@@ -442,12 +385,9 @@ struct DeleteCourseSectionTool: ContentTool {
         }
         // Deleting a course section is instructor-level structure (#417); archived blocked too.
         try await context.authorizeCourseWriteAccess(
-            section.courseID, atLeast: .instructor)
-        let ungrouped = try await APIAssignment.query(on: context.db)
-            .filter(\.$sectionID == uuid)
-            .count()
+            section.courseID, atLeast: CourseRoleFloor.manageSections)
         // FK SET NULL: assignments in this section have section_id → NULL.
-        try await section.delete(on: context.db)
+        let ungrouped = try await CourseSectionService.delete(section, on: context.db)
         return Output(sectionID: raw, removed: true, ungroupedAssignmentCount: ungrouped)
     }
 }
@@ -565,8 +505,12 @@ func resolveCourseSectionForEdit(
     return section
 }
 
+/// The tool error for a refused course section.
+func mcpToolError(_ error: CourseSectionError) -> MCPToolError {
+    .invalidArguments(detail: error.description)
+}
+
 // `currentManifestGradingMode` / `setManifestGradingMode` /
-// `setManifestGraderOnly` moved to Helpers/ManifestFieldEdits.swift (#1121):
-// they are cross-surface utilities (also used by AuthorScriptTool,
-// SetGradingModeTool, and the web CourseAdminRoutes+Sections), not
-// course-section concerns.
+// `setManifestGraderOnly` moved to Services/ManifestFieldEdits.swift (#1121):
+// they are cross-surface utilities (also used by AuthorScriptTool and
+// SetGradingModeTool), not course-section concerns.

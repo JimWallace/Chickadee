@@ -89,6 +89,10 @@ struct ToolContext {
     /// With no dedicated MCP pool configured this is the same connection as
     /// `db`, so behaviour is unchanged.
     ///
+    /// The staged uploads of `begin_upload` (`mcp_uploads`) live here too:
+    /// they are grant bookkeeping, like `oauth_*`, and every read selects the
+    /// calling grant's own row (docs/mcp-file-uploads.md).
+    ///
     /// `run_tournament` also starts its run here. Its entrants are student
     /// submissions, which the role cannot see, but the tool returns only the
     /// number of entrants and rounds, never a student or a submission
@@ -152,7 +156,9 @@ struct ToolContext {
     /// Authorizes the token subject for an action scoped to `courseID`.
     ///
     /// The subject must be MCP-eligible (`requireEligibleSubject`) and enrolled
-    /// in the target course — admins included. An agent token never reaches
+    /// in the target course — admins included. A human who is not an admin
+    /// must also be course staff (`.ta`+) there: eligibility only says "staff
+    /// in some course". An agent token never reaches
     /// further than the courses its human is enrolled in (the dashboard tab
     /// strip): enrolling widens an agent's reach, and unenrolling revokes it on
     /// the next call, since the enrollment row is re-checked per request.
@@ -162,7 +168,21 @@ struct ToolContext {
     @discardableResult
     func authorizeCourseAccess(_ courseID: UUID) async throws -> APIUser {
         let user = try await requireEligibleSubject()
-        try await requireEnrollment(of: user, in: courseID)
+        // One read of the enrollment row answers both checks below.
+        let enrollment = try await requireEnrollment(of: user, in: courseID)
+        // Eligibility is "staff in ANY course", so a TA in course A who is a
+        // student in course B passes it. A human caller must be staff in THIS
+        // course too, or the read tools (get_solution, get_suite,
+        // get_notebook) hand course B's answer key to one of its students.
+        // An `mcp` service account is enrolled by an admin and keeps
+        // enrollment-only access. An admin bypasses per-course roles, as on
+        // the write path, but still needs the enrollment checked above.
+        if !user.isMCPAgent && !user.isAdmin {
+            guard enrollment.role >= .ta else {
+                throw MCPToolError.notAuthorized(
+                    detail: "The MCP account is not course staff in the target course.")
+            }
+        }
         return user
     }
 
@@ -174,14 +194,16 @@ struct ToolContext {
         return try await userIsEnrolled(userID: userID, inCourse: courseID, db: db)
     }
 
-    /// Throws unless `user` holds an enrollment row in `courseID`.
-    private func requireEnrollment(of user: APIUser, in courseID: UUID) async throws {
+    /// The enrollment row of `user` in `courseID`; throws when there is none.
+    @discardableResult
+    private func requireEnrollment(of user: APIUser, in courseID: UUID) async throws -> APICourseEnrollment {
         guard let userID = user.id else {
             throw MCPToolError.notAuthorized(detail: "Token subject is not a valid user.")
         }
-        guard try await userIsEnrolled(userID: userID, inCourse: courseID, db: db) else {
+        guard let enrollment = try await CourseRoster.enrollment(of: userID, in: courseID, on: db) else {
             throw MCPToolError.notAuthorized(detail: "The MCP account is not enrolled in the target course.")
         }
+        return enrollment
     }
 
     // MARK: - Assignment resolution
@@ -217,7 +239,8 @@ struct ToolContext {
     /// implementation for the web and MCP surfaces — this wrapper only maps the
     /// denial to `MCPToolError`. The single chokepoint every MCP write resolver
     /// funnels through; the *read* resolvers stay on `authorizeCourseAccess`
-    /// (enrollment only) so archived courses remain readable (#417 Slice D-MCP).
+    /// (enrollment plus `.ta` for a non-admin human, no lifecycle check) so
+    /// archived courses remain readable (#417 Slice D-MCP).
     func authorizeCourseWriteAccess(
         _ courseID: UUID, atLeast minimum: CourseRole
     ) async throws {

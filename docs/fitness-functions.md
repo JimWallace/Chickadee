@@ -2,8 +2,8 @@
 
 An inventory of the automated checks that hold Chickadee's architecture, using
 the vocabulary from [Building Evolutionary Architectures][beas]. Two reasons it
-is worth writing down: the checks are spread across 31 scripts, ~333 Swift test
-files, 51 docs and a dozen workflows, so nothing answers *"what governs this?"*
+is worth writing down: the checks are spread across `scripts/`, `Tests/`, `docs/` and
+`.github/workflows/`, so nothing answers *"what governs this?"*
 in one place; and the taxonomy sorts them in a way that makes a real gap
 visible.
 
@@ -30,7 +30,7 @@ The `scripts/check-*.sh` family (palette, type/radius/spacing scales, CSS var
 resolution, class resolution, component vocabulary, maintenance-page palette,
 vendored-kernel integrity, wasm size, version), the six shrink-only ratchets,
 `no-language-defaults.sh`, `no-new-xctest.sh`, SwiftLint at `--strict`,
-swift-format, ESLint, and most of the ~3,000 tests.
+swift-format, ESLint, and most of the tests in `Tests/`.
 
 These carry a property most codebases' linters do not: **ratchets**, which
 encode a *direction of travel* rather than a threshold. `PAGE_STYLE_BASELINE`
@@ -67,6 +67,17 @@ exemption list. Before it, five guards ran with no fixture.
   gets its denial row with no edit to the test.
 - **`MCPAuthorizationCoverageTests`** — scans every tool's source and fails the
   build if one skips authorization.
+- **The database guards** ([database-design.md](database-design.md)) — read the
+  *migrated catalog*, not the Swift text. `ForeignKeyIndexCoverageTests`
+  (a leading index on each foreign key, or a reason) and `SchemaDesignTests`
+  (covered indexes, column types) hold shrink-only allowlists.
+  `ModelSchemaAgreementTests` checks every Fluent field against its column,
+  through Fluent's own property reflection, and has no allowlist.
+  `StudentWorkDeletionCoverageTests` seeds a row into every table keyed to a
+  setup, submission, assignment or course and runs the real delete, so a new
+  table is covered with no edit. It found nine tables that the assignment
+  and course deletes left behind. `StatementBudgetTests` and
+  `RunnerStatementBudgetTests` hold the hot requests at a statement budget.
 - **`Tools/visual-regression/run-repaint-probe.sh`** — the seam where the
   shared filter, sort, poll and icon sprite meet, which a screenshot cannot
   catch because both sides would agree.

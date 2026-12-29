@@ -1,15 +1,15 @@
+// Tests/APITests/PatternFamilies/TestScriptTemplatesTests.swift
+//
+// Unit tests for TestScriptTemplates.
+// These tests import the server module because templates live in APIServer, not Core.
+
 import ChickadeeTestSupport
 import Core
 import Fluent
-// Tests/CoreTests/TestScriptTemplatesTests.swift
 import Foundation
 import Testing
 
 @testable import APIServer
-
-//
-// Unit tests for TestScriptTemplates.
-// These tests import the server module because templates live in APIServer, not Core.
 
 @Suite(.timeLimit(.minutes(3))) struct TestScriptTemplatesTests {
 
@@ -73,6 +73,15 @@ import Testing
         #expect(s.contains("square"))
         #expect(s.contains("_reference_square"))
 
+    }
+
+    /// The reference takes the function's own parameters, and takes any
+    /// arguments when the function declares none.
+    @Test func differentialTemplate_referenceSignatureFollowsTheParameters() {
+        let named = pythonTestScript(type: .differential, functionName: "area", paramNames: ["w", "h"])
+        #expect(named.contains("def _reference_area(w, h):"))
+        let bare = pythonTestScript(type: .differential, functionName: "area", paramNames: [])
+        #expect(bare.contains("def _reference_area(*args, **kwargs):"))
     }
 
     @Test func allPythonTemplateTypes_nonEmpty() {

@@ -20,8 +20,7 @@ import Vapor
     }
 
     @Test func returnsVariablesAndExpressions() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let output = try await GetGlobalInputsTool().execute(
                 GetGlobalInputsTool.Input(assignmentPublicID: assignment.publicID), mcpContext(app))
@@ -33,9 +32,26 @@ import Vapor
         }
     }
 
+    /// A read tool: a TA of the course reads the global inputs. The tool
+    /// resolves through the read gate, not the instructor-level write gate.
+    @Test func aTAOfTheCourseReadsTheInputs() async throws {
+        try await withTestApp { app in
+            let course = try await makeTestCourse(on: app, code: "CS241", name: "Systems")
+            let courseID = try course.requireID()
+            let tester = try await makeTestUser(on: app, username: mcpTestSubject, role: "student")
+            try await makeTestEnrollment(on: app, userID: try tester.requireID(), courseID: courseID, role: .ta)
+            try await makeTestSetup(on: app, id: "setup_gi_ta", courseID: courseID, manifest: manifest)
+            let assignment = try await makeTestAssignment(
+                on: app, testSetupID: "setup_gi_ta", courseID: courseID, title: "Lab")
+            let output = try await GetGlobalInputsTool().execute(
+                GetGlobalInputsTool.Input(assignmentPublicID: assignment.publicID), mcpContext(app))
+            #expect(output.variables.map(\.name) == ["limit"])
+            #expect(output.expressions.map(\.name) == ["offset"])
+        }
+    }
+
     @Test func unknownAssignmentThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await GetGlobalInputsTool().execute(

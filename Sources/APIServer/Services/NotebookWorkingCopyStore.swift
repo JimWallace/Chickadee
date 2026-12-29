@@ -219,7 +219,7 @@ func workingCopyMtimeEpoch(absolutePath: String) -> Int {
 /// order, so an unchanged notebook can come back as different bytes. The two
 /// sides are compared as decoded `JSONValue` objects. Anything that is not a
 /// JSON object compares unequal, which means a refresh: the safe direction.
-private func sameNotebookContent(_ lhs: Data, _ rhs: Data) -> Bool {
+func sameNotebookContent(_ lhs: Data, _ rhs: Data) -> Bool {
     if lhs == rhs { return true }
     guard let left = JSONValue.object(from: lhs), let right = JSONValue.object(from: rhs) else { return false }
     return left == right
@@ -248,7 +248,6 @@ func ensureUserNotebookWorkingCopy(
     application: Application,
     logger: Logger
 ) async throws -> Data {
-    let fileManager = FileManager.default
     let resolvedRelativePath = relativePath ?? userNotebookWorkingCopyRelativePath(setupID: setupID, userID: userID)
     let workingCopyPath =
         application.directory.publicDirectory
@@ -262,7 +261,7 @@ func ensureUserNotebookWorkingCopy(
     // cooperative-pool threads on disk reads/writes.
     if let overwriteWith {
         try await runBlocking {
-            try fileManager.createDirectory(atPath: workingCopyDir, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(atPath: workingCopyDir, withIntermediateDirectories: true)
             try overwriteWith.write(to: URL(fileURLWithPath: workingCopyPath))
         }
         await createSupportFileSymlinks(setup: fallbackSetup, studentDir: workingCopyDir, application: application)
@@ -287,10 +286,60 @@ func ensureUserNotebookWorkingCopy(
         return existingData
     }
 
+    let processedData = try await workingCopySeedData(
+        WorkingCopySeedSource(
+            setupID: setupID, userID: userID, setup: fallbackSetup, defaultData: defaultData, viewMode: viewMode),
+        on: db, application: application, logger: logger)
+
+    if let existingData = existingWorkingCopy {
+        // Outputs are not compared. The stored starter has none
+        // (`starterNotebookForStorage`), while the author's copy keeps the ones
+        // from their last run, so comparing them would rewrite the copy after
+        // every save and drop its in-browser edits. Every other field still
+        // counts, the kernelspec among them.
+        if sameNotebookContent(NotebookOutputs.stripped(existingData), NotebookOutputs.stripped(processedData)) {
+            await createSupportFileSymlinks(setup: fallbackSetup, studentDir: workingCopyDir, application: application)
+            await writeDatasetFiles(
+                setup: fallbackSetup, userID: userID, studentDir: workingCopyDir, on: db, application: application)
+            return existingData
+        }
+        logger.info("working_copy_refreshed setup=\(setupID) user=\(userID.uuidString) path=\(resolvedRelativePath)")
+    }
+
+    try await runBlocking {
+        try FileManager.default.createDirectory(atPath: workingCopyDir, withIntermediateDirectories: true)
+        try processedData.write(to: URL(fileURLWithPath: workingCopyPath))
+    }
+    await createSupportFileSymlinks(setup: fallbackSetup, studentDir: workingCopyDir, application: application)
+    await writeDatasetFiles(
+        setup: fallbackSetup, userID: userID, studentDir: workingCopyDir, on: db, application: application)
+
+    return processedData
+}
+
+/// What a working copy at this seed is rebuilt from: the seed (`defaultData`,
+/// the stored starter for a template view, or the viewer's latest submission),
+/// with the viewer's `{{name}}` values substituted in a personalized view. The
+/// working-copy refresh and the authoring draft (`ensureAuthoringDraft`) both
+/// compare against exactly this.
+func workingCopySeedData(
+    _ source: WorkingCopySeedSource,
+    on db: any Database,
+    application: Application,
+    logger: Logger
+) async throws -> Data {
+    let setupID = source.setupID
+    let userID = source.userID
+    let fallbackSetup = source.setup
+    let defaultData = source.defaultData
+    let viewMode = source.viewMode
     let seedData: Data
     if let defaultData {
         seedData = defaultData
-    } else if viewMode == .template, let starter = try? await notebookData(for: fallbackSetup) {
+    } else if viewMode == .template,
+        let starter = try? await application.notebookBytesCache.notebookData(
+            for: NotebookSourceRef(fallbackSetup))
+    {
         // A template copy is a view of the *assignment*, not of this viewer's
         // work, so it seeds from the stored starter.  Without this an author
         // who had also submitted would open their own submission and save it
@@ -316,40 +365,22 @@ func ensureUserNotebookWorkingCopy(
     // A `.template` copy skips this by definition: leaving the placeholders
     // standing is the whole point of that view, and it is what lets an author
     // edit them (see `NotebookViewMode`).
-    let processedData =
-        switch viewMode {
-        case .personalized:
-            await applyNotebookSubstitutionsIfNeeded(
-                seedData: seedData,
-                setup: fallbackSetup,
-                userID: userID,
-                db: db,
-                supportFilesDirectory: application.testSetupsDirectory + "shared/\(setupID)/",
-                logger: logger
-            )
-        case .template:
-            seedData
-        }
-
-    if let existingData = existingWorkingCopy {
-        if sameNotebookContent(existingData, processedData) {
-            await createSupportFileSymlinks(setup: fallbackSetup, studentDir: workingCopyDir, application: application)
-            await writeDatasetFiles(
-                setup: fallbackSetup, userID: userID, studentDir: workingCopyDir, on: db, application: application)
-            return existingData
-        }
-        logger.info("working_copy_refreshed setup=\(setupID) user=\(userID.uuidString) path=\(resolvedRelativePath)")
+    return
+        switch viewMode
+    {
+    case .personalized:
+        await applyNotebookSubstitutionsIfNeeded(
+            seedData: seedData,
+            setup: fallbackSetup,
+            userID: userID,
+            db: db,
+            supportFilesDirectory: application.testSetupsDirectory + "shared/\(setupID)/",
+            logger: logger
+        )
+    case .template:
+        seedData
     }
 
-    try await runBlocking {
-        try fileManager.createDirectory(atPath: workingCopyDir, withIntermediateDirectories: true)
-        try processedData.write(to: URL(fileURLWithPath: workingCopyPath))
-    }
-    await createSupportFileSymlinks(setup: fallbackSetup, studentDir: workingCopyDir, application: application)
-    await writeDatasetFiles(
-        setup: fallbackSetup, userID: userID, studentDir: workingCopyDir, on: db, application: application)
-
-    return processedData
 }
 
 /// Discards `userID`'s working copy of `fileKind` in the view *other* than
@@ -384,7 +415,7 @@ func discardOtherNotebookViewCopy(
     guard fileManager.fileExists(atPath: path) else { return }
     do {
         try await runBlocking {
-            try fileManager.removeItem(atPath: path)
+            try FileManager.default.removeItem(atPath: path)
         }
     } catch {
         logger.warning(
@@ -441,7 +472,11 @@ func personalizedStarterNotebook(
     application: Application,
     logger: Logger
 ) async -> Data? {
-    guard let setupID = setup.id, let starter = try? await notebookData(for: setup) else { return nil }
+    // Through the bytes cache: the starter is the same for every student, and
+    // the guide asks for it on each student's first open.
+    guard let setupID = setup.id,
+        let starter = try? await application.notebookBytesCache.notebookData(for: NotebookSourceRef(setup))
+    else { return nil }
     return await applyNotebookSubstitutionsIfNeeded(
         seedData: starter,
         setup: setup,
@@ -679,7 +714,9 @@ private func latestNotebookSubmissionData(
 /// Symlinks point to the shared extraction in `{testSetupsDir}/shared/{setupID}/`
 /// that is populated by `extractSupportFilesToSharedDirectory` when the test setup
 /// is created or edited. Only files that exist in the shared directory are linked;
-/// missing files are silently skipped so a missing shared dir never breaks notebook access.
+/// missing files are skipped so a missing shared dir never breaks notebook access.
+/// A file in a subfolder gets its parent folders made (`linkSupportFiles`), and
+/// a link that cannot be made is logged, not swallowed.
 func createSupportFileSymlinks(setup: APITestSetup, studentDir: String, application: Application) async {
     guard let setupID = setup.id else { return }
 
@@ -689,47 +726,41 @@ func createSupportFileSymlinks(setup: APITestSetup, studentDir: String, applicat
         let props = decodeManifest(from: manifestData)
     else { return }
 
-    let testScriptNames = Set(props.testSuites.map(\.script))
-    let reservedNames: Set<String> = ["assignment.ipynb", "solution.ipynb"]
-    // Grader-only support files (e.g. an answer-key helper or a reserved
-    // holdout) reach the worker via the zip but are withheld from every
-    // student-facing path — here, the editor must not symlink them into the
-    // student's working copy. See docs/datasets.md (option B).
-    let graderOnly = props.graderOnlyFileSet
-    // Dataset files are written as real per-student files by writeDatasetFiles;
-    // skip symlinking them here so the symlink doesn't shadow the real file.
-    let datasetFilenames = Set(props.datasets.map(\.file))
     // Cached: this pass runs on every notebook visit (the symlinks are
     // idempotent), so listing the zip fresh each time would spawn a serialized
     // `unzip` subprocess per load. The cache busts when the zip's mtime/size
     // changes — i.e. whenever the instructor edits support files.
     let allEntries = await application.zipEntryListCache.entries(zipPath: setup.zipPath)
-    let supportNames = allEntries.filter {
-        !testScriptNames.contains($0) && !reservedNames.contains($0)
-            && !graderOnly.contains($0) && !datasetFilenames.contains($0)
-    }
+    // Not a suite script, a reserved notebook, a grader-only file or a
+    // dataset (`StudentWorkspaceFiles`, shared with the `files.missing` check).
+    let supportNames = StudentWorkspaceFiles.linkedSupportFiles(zipEntries: allEntries, manifest: props)
     guard !supportNames.isEmpty else { return }
 
     let sharedDir = application.testSetupsDirectory + "shared/\(setupID)/"
 
-    // The exists/exists/symlink triple per support file is synchronous
+    // The checks, folder making and links per support file are synchronous
     // filesystem work on every notebook visit — run the whole pass on the
     // thread pool (#1156).
-    try? await runBlocking {
-        let fm = FileManager.default
-        for name in supportNames {
-            let src = sharedDir + name
-            let dest = studentDir + "/" + name
-            guard !fm.fileExists(atPath: dest) else { continue }  // idempotent
-            guard fm.fileExists(atPath: src) else { continue }  // skip if not yet extracted
-            try? fm.createSymbolicLink(atPath: dest, withDestinationPath: src)
+    let failures: [SupportFileLinkFailure]
+    do {
+        failures = try await runBlocking {
+            linkSupportFiles(supportNames, sharedDirectory: sharedDir, studentDirectory: studentDir)
         }
+    } catch {
+        application.logger.warning("support_file_link_pass_failed setup=\(setupID) reason=\(error)")
+        return
+    }
+    for failure in failures {
+        application.logger.warning(
+            "support_file_link_failed setup=\(setupID) file=\(failure.name) reason=\(failure.reason)")
     }
 }
 
-/// Materializes per-student dataset slices into the student's JupyterLite working
-/// directory. Dataset files are written as real files (not symlinks) so each student
-/// sees only their own rows. Idempotent — safe to call on every visit; a spec
+/// Puts each dataset file into the student's JupyterLite working directory, in
+/// the form its `DatasetDeliveryMode` names (docs/dataset-shared-delivery.md):
+/// a `shared` file, which every student receives unchanged, is a link to the
+/// setup's shared extraction; a `perStudent` file is a real file holding the
+/// student's own rows. Idempotent — safe to call on every visit; a spec
 /// change, a re-uploaded source, or a staff re-seed is picked up automatically
 /// because each changes the materialization fingerprint (#1382 item 3 — this
 /// used to re-slice and overwrite on every visit; now an unchanged
@@ -774,6 +805,10 @@ func writeDatasetFiles(
     }
 
     let sharedDir = application.testSetupsDirectory + "shared/\(setupID)/"
+    let targets = DatasetLinkTargets(
+        sharedDir: sharedDir, partsRoot: DatasetPartStore.root(testSetupsDirectory: application.testSetupsDirectory),
+        setupID: setupID, dealNumber: dealNumber,
+        holdsNoPartYet: DatasetDeals.holdsNoPartYet(manifest: props, dealNumber: dealNumber))
 
     // Skip the slice + write when nothing that determines the bytes has
     // changed since the last materialization and every target file is still
@@ -784,7 +819,7 @@ func writeDatasetFiles(
                 props: props, seeds: [seedHex, courseSeedHex ?? "-", dealNumber.map(String.init) ?? "-"],
                 sharedDir: sharedDir),
             targetsPresent: props.datasets.allSatisfy {
-                FileManager.default.fileExists(atPath: studentDir + "/" + $0.file)
+                datasetTargetIsCurrent(spec: $0, studentDir: studentDir, targets: targets)
             }
         )
     }
@@ -797,29 +832,91 @@ func writeDatasetFiles(
 
     // Dataset resolution reads the source CSV and materializes a per-student
     // slice, then writes one file per dataset — synchronous I/O + CPU. Thread
-    // pool (#1156).
-    let wrote: Bool =
-        (try? await runBlocking {
-            guard
-                let files = DatasetDeals.withholdingUndealtParts(
-                    DatasetResolver.resolve(
-                        manifest: props, seedHex: seedHex, courseSeedHex: courseSeedHex, dealNumber: dealNumber,
-                        sourceDirectory: sharedDir),
-                    manifest: props, dealNumber: dealNumber)
-            else { return false }
+    // pool (#1156). A failed write is not a success (#2776): caching the
+    // fingerprint after one left the student with a stale dataset until a
+    // restart, so a failure skips the record and the next visit retries.
+    // A linked file (a shared one, or a stored part) is never read here: only
+    // the per-student specs go through the resolver.
+    let perStudent = {
+        var manifest = props
+        manifest.datasets = props.datasets.filter { $0.deliveryMode == .perStudent }
+        return manifest
+    }()
+    let linkedSpecs = props.datasets.filter { $0.deliveryMode != .perStudent }
 
-            for (filename, content) in files {
-                // Defense-in-depth (#1104): resolver keys are validated bare
-                // filenames, but never join an unvetted name onto the student dir.
-                guard FilenameSafety.bareFilename(filename) != nil else { continue }
-                let dest = studentDir + "/" + filename
-                try? content.write(toFile: dest, atomically: true, encoding: .utf8)
+    let wrote: Bool
+    do {
+        wrote = try await runBlocking {
+            // Every file is attempted, as before; the first failure is
+            // thrown after the loop.
+            var firstFailure: (any Error)?
+            // The parts a sweep keeps: every partition's current fingerprint.
+            let keeping = linkedSpecs.isEmpty ? [] : targets.currentFingerprints(of: props.datasets)
+            for spec in linkedSpecs {
+                // Defense-in-depth (#1104): never join an unvetted name onto
+                // the student dir. A source the extraction does not hold yet
+                // is skipped, as the resolver skips it, and not linked.
+                guard FilenameSafety.bareFilename(spec.file) != nil else { continue }
+                do {
+                    try targets.placeLink(for: spec, in: studentDir, keeping: keeping)
+                } catch {
+                    firstFailure = firstFailure ?? error
+                }
             }
+
+            if !perStudent.datasets.isEmpty {
+                guard
+                    let files = DatasetDeals.withholdingUndealtParts(
+                        DatasetResolver.resolve(
+                            manifest: perStudent, seedHex: seedHex, courseSeedHex: courseSeedHex,
+                            dealNumber: dealNumber, sourceDirectory: sharedDir),
+                        manifest: perStudent, dealNumber: dealNumber)
+                else { return false }
+                for (filename, content) in files {
+                    // Defense-in-depth (#1104): resolver keys are validated bare
+                    // filenames, but never join an unvetted name onto the student dir.
+                    guard FilenameSafety.bareFilename(filename) != nil else { continue }
+                    do {
+                        try DatasetWorkingCopyPlacement.write(content, to: studentDir + "/" + filename)
+                    } catch {
+                        firstFailure = firstFailure ?? error
+                    }
+                }
+            }
+            if let firstFailure { throw firstFailure }
             return true
-        }) ?? false
+        }
+    } catch {
+        // The user id goes in metadata only (compliance audit F-1).
+        application.logger.warning(
+            "Dataset materialization failed for setup \(setupID): \(error)",
+            metadata: ["user_id": .string(userID.uuidString)])
+        return
+    }
 
     if wrote, let state {
         await cache.record(userID: userID, setupID: setupID, fingerprint: state.fingerprint)
+    }
+}
+
+/// True when the student's copy of `spec.file` is where `DatasetLinkTargets`
+/// says it belongs: a live link to the right target for a shared dataset or a
+/// stored part, a real file for a per-student one. A working copy written
+/// before a mode change holds the old form, and this is what moves it on the
+/// next visit even when the fingerprint is current. A linked dataset whose
+/// source the extraction does not hold yet is `.unavailable`, so it reads as
+/// not current and the pass runs again on each visit; that pass reads no file,
+/// and stops once the source appears.
+private func datasetTargetIsCurrent(spec: DatasetSpec, studentDir: String, targets: DatasetLinkTargets) -> Bool {
+    let path = studentDir + "/" + spec.file
+    let linkTarget = DatasetWorkingCopyPlacement.linkTarget(of: path)
+    switch targets.target(for: spec) {
+    case .realFile:
+        return linkTarget == nil && FileManager.default.fileExists(atPath: path)
+    case .link(let target, _):
+        return linkTarget == target && FileManager.default.fileExists(atPath: path)
+    case .unavailable:
+        return false
     }
 }
 

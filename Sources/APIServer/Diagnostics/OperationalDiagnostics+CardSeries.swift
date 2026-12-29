@@ -7,12 +7,10 @@
 // RunnerSnapshot is the one source whose volume is driven by a timer (a
 // heartbeat every ~30s), so 30 days is tens of thousands of rows — far more
 // than the submission-bound job-metric / queue-depth sources.  We therefore
-// pre-aggregate it to per-5-minute summed load *in the database* on Postgres
-// (production), collapsing that scan to a few hundred rows.  SQLite (dev /
-// tests) keeps an equivalent Swift aggregation: the data is tiny there and it
-// sidesteps SQLite's ambiguous Date storage in raw SQL.  Both paths produce
-// the same `RunnerLoadPoint` list, so the card math downstream is identical.
+// pre-aggregate it to per-5-minute summed load *in the database*, collapsing
+// that scan to a few hundred rows.
 
+import Core
 import Fluent
 import Foundation
 import SQLKit
@@ -90,9 +88,7 @@ extension OperationalDiagnosticsService {
 
         let load = loadSeriesAndPeak(points: loadPoints, grid: grid)
 
-        let bucketLabels = (0..<grid.bucketCount).map { index in
-            window.label(forBucketStart: grid.bucketStart(forIndex: index))
-        }
+        let bucketLabels = window.bucketLabels(for: grid)
 
         return MetricsCardWindowSeries(
             window: window.rawValue,
@@ -169,19 +165,17 @@ extension OperationalDiagnosticsService {
         return peak
     }
 
-    /// Summed runner load per `loadBucketSeconds` bucket since `outerStart`.
-    /// Postgres aggregates server-side; every other driver (SQLite in dev /
-    /// tests) aggregates in Swift over the raw rows.
+    /// Summed runner load per `loadBucketSeconds` bucket since `outerStart`,
+    /// aggregated in SQL.
     func runnerLoadPoints(since outerStart: Date, on db: any Database) async throws -> [RunnerLoadPoint] {
-        if let sql = db as? (any SQLDatabase), sql.dialect.name == "postgresql" {
-            return try await runnerLoadPointsViaPostgres(sql, since: outerStart)
+        guard let sql = db as? (any SQLDatabase) else {
+            throw AppError.internalFailure(reason: "The runner load series needs a SQL database.")
         }
-        return try await runnerLoadPointsInSwift(since: outerStart, on: db)
+        return try await runnerLoadPointsViaPostgres(sql, since: outerStart)
     }
 
     /// One column per (bucket, runner) is reduced to its peak load, then summed
-    /// across runners per bucket — entirely in the database.  Mirrors the
-    /// Swift fallback's semantics.
+    /// across runners per bucket — entirely in the database.
     private func runnerLoadPointsViaPostgres(
         _ sql: any SQLDatabase,
         since outerStart: Date
@@ -232,70 +226,22 @@ extension OperationalDiagnosticsService {
         }
     }
 
-    /// Swift-side equivalent of `runnerLoadPointsViaPostgres`, used on SQLite
-    /// (dev / tests) where the data is small.  Per (bucket, runner) keep the
-    /// peak active/capacity, then sum across runners per bucket.
-    private func runnerLoadPointsInSwift(
-        since outerStart: Date,
-        on db: any Database
-    ) async throws -> [RunnerLoadPoint] {
-        let snapshots = try await RunnerSnapshot.query(on: db)
-            .filter(\.$recordedAt >= outerStart)
-            .field(\.$recordedAt)
-            .field(\.$runnerID)
-            .field(\.$activeJobs)
-            .field(\.$maxJobs)
-            .all()
-
-        // bucket index -> runner id -> (peak active, peak max) in that bucket.
-        var perRunner: [Int: [String: (active: Int, max: Int)]] = [:]
-        for snapshot in snapshots {
-            let bucket = Int(snapshot.recordedAt.timeIntervalSince1970) / loadBucketSeconds
-            var runners = perRunner[bucket] ?? [:]
-            let existing = runners[snapshot.runnerID]
-            runners[snapshot.runnerID] = (
-                active: Swift.max(existing?.active ?? 0, snapshot.activeJobs),
-                max: Swift.max(existing?.max ?? 0, snapshot.maxJobs)
-            )
-            perRunner[bucket] = runners
-        }
-
-        return perRunner.keys.sorted().map { bucket in
-            let runners = perRunner[bucket] ?? [:]
-            return RunnerLoadPoint(
-                bucketStart: Date(timeIntervalSince1970: Double(bucket * loadBucketSeconds)),
-                totalActive: runners.values.reduce(0) { $0 + $1.active },
-                totalMax: runners.values.reduce(0) { $0 + $1.max }
-            )
-        }
-    }
-
     // MARK: - Time-series runner summaries
 
     /// Per-display-bucket runner utilization summary for `/admin/metrics/
     /// timeseries`, pre-aggregated so the endpoint never streams the full
-    /// RunnerSnapshot scan.  Postgres aggregates per display bucket in SQL;
-    /// SQLite (dev / tests) reuses the raw-row accumulator — both must yield
-    /// identical summaries (pinned by `runnerTimeseriesSummariesMatchSwift`).
+    /// RunnerSnapshot scan.  Aggregates per display bucket in SQL.
     func runnerTimeseriesSummaries(
         window: BucketWindow,
         on db: any Database
     ) async throws -> [RunnerBucketSummary] {
-        if let sql = db as? (any SQLDatabase), sql.dialect.name == "postgresql" {
-            return try await runnerTimeseriesSummariesViaPostgres(sql, window: window)
+        guard let sql = db as? (any SQLDatabase) else {
+            throw AppError.internalFailure(reason: "The runner time series needs a SQL database.")
         }
-        let snapshots = try await RunnerSnapshot.query(on: db)
-            .filter(\.$recordedAt >= window.windowStart)
-            .field(\.$recordedAt)
-            .field(\.$activeJobs)
-            .field(\.$maxJobs)
-            .all()
-        let accumulators = MetricBucketAccumulators.accumulateRunnerSnapshots(snapshots, window: window)
-        return MetricBucketAccumulators.summarizeRunnerBuckets(accumulators)
+        return try await runnerTimeseriesSummariesViaPostgres(sql, window: window)
     }
 
-    /// SQL equivalent of `accumulateRunnerSnapshots` + `summarizeRunnerBuckets`:
-    /// per display bucket, the per-snapshot utilization is averaged and peaked
+    /// Per display bucket, the per-snapshot utilization is averaged and peaked
     /// in the database, collapsing the scan to one row per bucket.
     private func runnerTimeseriesSummariesViaPostgres(
         _ sql: any SQLDatabase,
@@ -319,7 +265,7 @@ extension OperationalDiagnosticsService {
         // Align buckets to the window start (matching BucketWindow.bucketIndex)
         // rather than the epoch, so SQL bucket indices map straight onto the
         // response array.
-        let windowStartEpoch = String(format: "%.3f", window.windowStart.timeIntervalSince1970)
+        let windowStartEpoch = String(cFormat: "%.3f", window.windowStart.timeIntervalSince1970)
         // Per-row utilization, rounded half-away-from-zero and clamped to
         // [0, 100] — exactly as the Swift accumulator does; NULL when the
         // runner reported no capacity, so it drops out of the util aggregates.

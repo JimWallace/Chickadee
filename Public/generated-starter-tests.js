@@ -1,3 +1,4 @@
+// @ts-check
 // Chickadee — "Generate Starter Tests" panel on the new-assignment page.
 //
 // Scans the draft's solution notebook for function definitions, lists them as
@@ -40,11 +41,11 @@
         var cfg = config || {};
         var csrfToken = global.ChickadeeUI.getCsrfToken();
 
-        var scanBtn        = document.getElementById('scan-solution-btn');
+        var scanBtn        = /** @type {HTMLButtonElement} */ (document.getElementById('scan-solution-btn'));
         var scanStatus     = document.getElementById('scan-status');
         var scanResults    = document.getElementById('scan-results');
         var fnChecklist    = document.getElementById('fn-checklist');
-        var genTplSelect   = document.getElementById('gen-template-select');
+        var genTplSelect   = /** @type {HTMLSelectElement} */ (document.getElementById('gen-template-select'));
         var addGenTestsBtn = document.getElementById('add-gen-tests-btn');
         var genPanel       = document.getElementById('gen-tests-panel');
 
@@ -67,6 +68,19 @@
             return;
         }
 
+        // A failed scan: the status goes to the console, and the page says
+        // what to do (UI audit #3424).
+        function scanFailure(r) {
+            console.warn('[generated-starter-tests] Scan request failed with HTTP ' + r.status);
+            return new Error(global.ChickadeeUI.RETRY_TEXT);
+        }
+        function scanErrorText(err) {
+            console.error('[generated-starter-tests] Scan error:', err);
+            return err instanceof TypeError
+                ? global.ChickadeeUI.NETWORK_TEXT
+                : global.ChickadeeUI.RETRY_TEXT;
+        }
+
         function runScan(notebookText) {
             setStatus('Scanning…');
             if (scanResults) scanResults.style.display = 'none';
@@ -75,7 +89,7 @@
                 headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken },
                 body: notebookText
             })
-            .then(function (r) { return r.ok ? r.json() : Promise.reject(r.statusText); })
+            .then(function (r) { return r.ok ? r.json() : Promise.reject(scanFailure(r)); })
             .then(function (payload) {
                 // Shared with the family editor, so the "we cannot read this
                 // language" message is written once. It clears the checklist on
@@ -85,19 +99,19 @@
                     { status: scanStatus, checklist: fnChecklist, results: scanResults });
                 return scannedFunctions;
             })
-            .catch(function (err) { setStatus('Scan failed: ' + err); return []; });
+            .catch(function (err) { setStatus('Scan failed: ' + scanErrorText(err)); return []; });
         }
 
         if (scanBtn) {
             scanBtn.addEventListener('click', function () {
-                var solInput = document.getElementById('solution-notebook-file-input');
+                var solInput = /** @type {HTMLInputElement} */ (document.getElementById('solution-notebook-file-input'));
                 var hasUpload = !!(solInput && solInput.files.length > 0);
                 var source = Core.scanSource({ hasUpload: hasUpload, solutionNotebookURL: cfg.solutionNotebookURL });
                 if (source === 'saved') {
                     fetch(cfg.solutionNotebookURL, { headers: { 'x-csrf-token': csrfToken } })
-                        .then(function (r) { return r.ok ? r.text() : Promise.reject(r.statusText); })
+                        .then(function (r) { return r.ok ? r.text() : Promise.reject(scanFailure(r)); })
                         .then(function (text) { runScan(text); })
-                        .catch(function (err) { setStatus('Scan failed: ' + err); });
+                        .catch(function (err) { setStatus('Scan failed: ' + scanErrorText(err)); });
                     return;
                 }
                 if (source === 'none') {
@@ -141,8 +155,7 @@
                     return global.ChickadeeUI.fetchJSON(Core.draftScriptsURL(cfg.draftID), {
                         method: 'POST',
                         body: Core.scriptPayload(
-                            fnName, Core.generatedTemplate(scannedFunctions, tplType, fnName)),
-                        errorMessage: function (text, status) { return text || ('HTTP ' + status); }
+                            fnName, Core.generatedTemplate(scannedFunctions, tplType, fnName))
                     }).then(function (data) {
                         if (global.chickadeeAddExistingSuiteScript) {
                             global.chickadeeAddExistingSuiteScript(data);

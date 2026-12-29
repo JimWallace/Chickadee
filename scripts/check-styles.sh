@@ -70,7 +70,7 @@ while IFS=$'\t' read -r where value; do
   [ -z "$where" ] && continue
   ok=1
   IFS=';' read -ra decls <<< "$value"
-  for decl in "${decls[@]}"; do
+  for decl in ${decls[@]+"${decls[@]}"}; do
     d="$(printf '%s' "$decl" | tr -d '[:space:]')"
     [ -z "$d" ] && continue
     case "$d" in
@@ -251,7 +251,7 @@ while IFS= read -r hit; do
   value="$(printf '%s' "$hit" | sed -E 's/.*style="([^"]*)".*/\1/')"
   ok=1
   IFS=';' read -ra decls <<< "$value"
-  for decl in "${decls[@]}"; do
+  for decl in ${decls[@]+"${decls[@]}"}; do
     d="$(printf '%s' "$decl" | tr -d '[:space:]')"
     [ -z "$d" ] && continue
     case "$d" in
@@ -430,7 +430,7 @@ fi
 # in Public/styles.css as a named component, where review sees it next to
 # the component it would duplicate. When you shrink a block, lower the
 # baseline in the same PR.
-PAGE_STYLE_BASELINE=142
+PAGE_STYLE_BASELINE=133
 page_style_count="$(
   for f in "${style_views[@]}"; do page_style_blocks "$f"; done | awk '
     /<style>/ { inblock = 1; next }

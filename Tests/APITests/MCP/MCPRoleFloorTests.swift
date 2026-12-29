@@ -38,8 +38,7 @@ import Vapor
     // MARK: - TA: content editing YES, course lifecycle NO
 
     @Test func taMayEditContentButNotLifecycle() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app, role: .ta, code: "TAFLOOR")
 
             // Content edit (set_time_limit → `.ta` floor) succeeds for a TA.
@@ -58,7 +57,7 @@ import Vapor
             // is refused for a TA.
             await #expect(throws: MCPToolError.self) {
                 _ = try await CreateCourseSectionTool().execute(
-                    .init(courseCode: "TAFLOOR", name: "Labs", defaultGradingMode: "browser"), mcpContext(app))
+                    .init(courseCode: "TAFLOOR", name: "Labs"), mcpContext(app))
             }
         }
     }
@@ -66,8 +65,7 @@ import Vapor
     // MARK: - Instructor: both content editing AND lifecycle
 
     @Test func instructorMayEditContentAndLifecycle() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app, role: .instructor, code: "INSTFLOOR")
 
             // Content still works.
@@ -81,7 +79,7 @@ import Vapor
             #expect(mode.gradingMode == "browser")
 
             let section = try await CreateCourseSectionTool().execute(
-                .init(courseCode: "INSTFLOOR", name: "Labs", defaultGradingMode: "browser"), mcpContext(app))
+                .init(courseCode: "INSTFLOOR", name: "Labs"), mcpContext(app))
             #expect(section.name == "Labs")
         }
     }

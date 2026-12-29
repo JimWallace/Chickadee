@@ -51,7 +51,7 @@ import VaporTesting
             testSetupID: testSetupID,
             title: "Browser Assignment",
             dueAt: dueAt,
-            isOpen: isOpen,
+            visibility: isOpen ? .open : .closed,
             deadlineOverrideActive: deadlineOverrideActive,
             courseID: setup.courseID
         )
@@ -411,7 +411,7 @@ import VaporTesting
     @Test func seedResponseIncludesPersonalizedInputs() async throws {
         try await withApp(app) { _ in
             let manifest = """
-                {"schemaVersion":1,"testSuites":[],"timeLimitSeconds":10,\
+                {"schemaVersion":1,"gradingMode":"browser","testSuites":[],"timeLimitSeconds":10,\
                 "globalExpressions":[{"name":"answer","expression":"7 * 6"}]}
                 """
             let setupID = try await insertSetup(manifest: manifest)
@@ -477,7 +477,7 @@ import VaporTesting
     /// nothing.
     @Test func seedResponseHasNoOpponentWithoutABot() async throws {
         try await withApp(app) { _ in
-            let manifest = TestManifests.emptySuite
+            let manifest = simpleManifest()
             let setupID = try await insertSetup(manifest: manifest)
             _ = try await insertAssignment(testSetupID: setupID, isOpen: true)
             let cookie = try await loginAsStudent("student1", on: app)
@@ -485,6 +485,7 @@ import VaporTesting
                 .GET, "/api/v1/browser-runner/testsetups/\(setupID)/seed",
                 beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
                 afterResponse: { res in
+                    #expect(res.status == .ok)
                     let json =
                         try JSONSerialization.jsonObject(
                             with: Data(res.body.readableBytesView)) as? [String: Any]
@@ -656,10 +657,10 @@ import VaporTesting
                 beforeRequest: { req in
                     req.headers.add(name: .cookie, value: sessionCookie)
                     req.body = .init(
-                        buffer: multipartBody(
+                        buffer: arMultipartBody(
                             boundary: "dep-test-boundary",
                             fields: [("_csrf", csrf), ("collection", collection), ("testSetupID", setupID)],
-                            file: ("notebook", "notebook.ipynb", nb)
+                            files: [("notebook", "notebook.ipynb", "application/octet-stream", nb)]
                         ))
                     req.headers.contentType = HTTPMediaType(
                         type: "multipart", subType: "form-data",
@@ -748,10 +749,10 @@ import VaporTesting
                 beforeRequest: { req in
                     req.headers.add(name: .cookie, value: sessionCookie)
                     req.body = .init(
-                        buffer: multipartBody(
+                        buffer: arMultipartBody(
                             boundary: "award-test-boundary",
                             fields: [("_csrf", csrf), ("collection", collection), ("testSetupID", setupID)],
-                            file: ("notebook", "notebook.ipynb", nb)
+                            files: [("notebook", "notebook.ipynb", "application/octet-stream", nb)]
                         ))
                     req.headers.contentType = HTTPMediaType(
                         type: "multipart", subType: "form-data",
@@ -836,10 +837,10 @@ import VaporTesting
                 beforeRequest: { req in
                     req.headers.add(name: .cookie, value: sessionCookie)
                     req.body = .init(
-                        buffer: multipartBody(
+                        buffer: arMultipartBody(
                             boundary: "bs-sync-boundary",
                             fields: [("_csrf", csrf), ("collection", collection), ("testSetupID", setupID)],
-                            file: ("notebook", "notebook.ipynb", nb)
+                            files: [("notebook", "notebook.ipynb", "application/octet-stream", nb)]
                         ))
                     req.headers.contentType = HTTPMediaType(
                         type: "multipart", subType: "form-data",
@@ -897,10 +898,10 @@ import VaporTesting
                 beforeRequest: { req in
                     req.headers.add(name: .cookie, value: sessionCookie)
                     req.body = .init(
-                        buffer: multipartBody(
+                        buffer: arMultipartBody(
                             boundary: "bs-nosync-boundary",
                             fields: [("_csrf", csrf), ("collection", collection), ("testSetupID", setupID)],
-                            file: ("notebook", "notebook.ipynb", nb)
+                            files: [("notebook", "notebook.ipynb", "application/octet-stream", nb)]
                         ))
                     req.headers.contentType = HTTPMediaType(
                         type: "multipart", subType: "form-data",
@@ -928,10 +929,10 @@ import VaporTesting
                 beforeRequest: { req in
                     req.headers.add(name: .cookie, value: sessionCookie)
                     req.body = .init(
-                        buffer: multipartBody(
+                        buffer: arMultipartBody(
                             boundary: "runner-submit-browser-boundary",
                             fields: [("_csrf", csrf), ("testSetupID", setupID), ("filename", "submission.ipynb")],
-                            file: ("notebook", "submission.ipynb", nb)
+                            files: [("notebook", "submission.ipynb", "application/octet-stream", nb)]
                         ))
                     req.headers.contentType = HTTPMediaType(
                         type: "multipart", subType: "form-data",
@@ -972,10 +973,10 @@ import VaporTesting
                 beforeRequest: { req in
                     req.headers.add(name: .cookie, value: sessionCookie)
                     req.body = .init(
-                        buffer: multipartBody(
+                        buffer: arMultipartBody(
                             boundary: "browser-result-overdue-boundary",
                             fields: [("_csrf", csrf), ("collection", collection), ("testSetupID", setupID)],
-                            file: ("notebook", "notebook.ipynb", nb)
+                            files: [("notebook", "notebook.ipynb", "application/octet-stream", nb)]
                         ))
                     req.headers.contentType = HTTPMediaType(
                         type: "multipart", subType: "form-data",
@@ -1022,10 +1023,10 @@ import VaporTesting
                 beforeRequest: { req in
                     req.headers.add(name: .cookie, value: sessionCookie)
                     req.body = .init(
-                        buffer: multipartBody(
+                        buffer: arMultipartBody(
                             boundary: "runner-submit-overdue-boundary",
                             fields: [("_csrf", csrf), ("testSetupID", setupID), ("filename", "submission.ipynb")],
-                            file: ("notebook", "submission.ipynb", nb)
+                            files: [("notebook", "submission.ipynb", "application/octet-stream", nb)]
                         ))
                     req.headers.contentType = HTTPMediaType(
                         type: "multipart", subType: "form-data",
@@ -1192,28 +1193,5 @@ import VaporTesting
             ]}
             """
         return Data(json.utf8)
-    }
-
-    private func multipartBody(
-        boundary: String,
-        fields: [(String, String)],
-        file: (String, String, Data)
-    ) -> ByteBuffer {
-        var buf = ByteBufferAllocator().buffer(capacity: 4096)
-        for (name, value) in fields {
-            buf.writeString("--\(boundary)\r\n")
-            buf.writeString("Content-Disposition: form-data; name=\"\(name)\"\r\n\r\n")
-            buf.writeString(value)
-            buf.writeString("\r\n")
-        }
-        let (fieldName, filename, data) = file
-        buf.writeString("--\(boundary)\r\n")
-        buf.writeString(
-            "Content-Disposition: form-data; name=\"\(fieldName)\"; filename=\"\(filename)\"\r\n")
-        buf.writeString("Content-Type: application/octet-stream\r\n\r\n")
-        buf.writeBytes(data)
-        buf.writeString("\r\n")
-        buf.writeString("--\(boundary)--\r\n")
-        return buf
     }
 }

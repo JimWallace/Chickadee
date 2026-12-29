@@ -36,6 +36,18 @@ open greenlight decisions (browser matrix, blocking-vs-advisory, CI wiring).
 
   CI runs both checks under the Chromium + WebKit matrix.
 
+## On a kernel-wait timeout
+
+Each check that waits for the kernel to reach idle uses
+`kernel-boot-diagnostics.mjs`. When that wait expires, the check prints a
+block between `--- kernel-boot diagnostics` and `--- end kernel-boot
+diagnostics ---`, then fails as before. The block holds the kernel-diag
+events that the editor posted to its parent page (`window.__ckKernelDiag`:
+`kernel_phase`, `kernel_error`, and the size of `shell_assets`), and the
+last 400 console lines of the page, its frames and the kernel worker, each
+with the URL of its source. A passing run prints nothing more. See
+`docs/ci-flakiness.md`, Family 11.
+
 ## What it asserts
 
 Loading `/jupyterlite/repl/index.html` (the same Pyodide kernel + vendored
@@ -72,10 +84,27 @@ swift build                      # from the repo root
 ./run-smoke.sh                   # boots a server, runs the check, tears down
 ```
 
+Each boot gets a throwaway Postgres database, which
+`scripts/lib/scratch-database.sh` creates with `psql` and drops on exit. It
+connects as the test suite does: `localhost:5432`, user and password
+`postgres`, overridden by `TEST_DATABASE_HOST`, `TEST_DATABASE_PORT`,
+`TEST_DATABASE_USER` and `TEST_DATABASE_PASSWORD` (see "Local development" in
+the root README).
+
 `run-smoke.sh` honours `CHICKADEE_SERVER_BIN` and `PORT`; the `SMOKE_*` knobs
 (`SMOKE_SIMULATE_FROZEN`, `SMOKE_SIMULATE_NO_SYNC`, `SMOKE_EXPECT_ISOLATED`,
 `SMOKE_BROWSER`) are read by `editor-check.mjs`. The editor is cross-origin
 isolated unconditionally, so there is no server-side isolation flag.
+
+`SMOKE_SCREENSHOT_DIR` collects failure diagnostics. `run-smoke.sh` gives each
+check and engine its own subdirectory (`<check>-<engine>/`), and copies the
+whole server log there when the check fails. The workbench, toolbar, guide and
+graded checks save a screenshot after each step and one on a failure. The
+workbench shell check also saves, on a failure, a full-page screenshot, a
+screenshot of `#jl-frame`, the browser console and a Playwright trace
+(`trace.zip`, opened with `npx playwright show-trace`). The CI `smoke` job sets
+the variable and uploads the directory as the `smoke-diagnostics-<engine>`
+artifact when a step fails.
 
 `SMOKE_BROWSER` selects the engine: `chromium` (default), `webkit` (the Safari
 engine — install with `npx playwright install webkit`), or `firefox`. CI runs the

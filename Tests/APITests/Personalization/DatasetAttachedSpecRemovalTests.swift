@@ -42,7 +42,7 @@ import VaporTesting
             zipPath: zipPath, courseID: courseID)
         try await setup.save(on: app.db)
         let assignment = APIAssignment(
-            testSetupID: setupID, title: "Removal lab", dueAt: nil, isOpen: true, deadlineOverrideActive: false,
+            testSetupID: setupID, title: "Removal lab", dueAt: nil, visibility: .open, deadlineOverrideActive: false,
             courseID: courseID)
         try await assignment.save(on: app.db)
 
@@ -96,8 +96,7 @@ import VaporTesting
                     SetDatasetTool.Input(
                         assignmentPublicID: fx.assignment.publicID, filename: "cases.csv", sampleSize: nil,
                         stratumColumn: nil, remove: true, transforms: nil),
-                    ToolContext(
-                        request: makeTestRequest(on: app), subject: "dsrm_inst", grantedScopes: [.read, .write]))
+                    mcpContext(app, subject: "dsrm_inst"))
             }
             #expect(try await storedSpecs(fx).count == 1)
         }

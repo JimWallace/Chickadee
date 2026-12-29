@@ -6,16 +6,18 @@ name: Mutation testing (weekly)
 # construction, so chasing a percentage means writing tests for inputs that
 # cannot occur. See docs/mutation-testing-pilot.md.
 #
-# SCOPE: RUNNERCORE + CORE + WORKER -- the whole logic tier. ~15,900 LOC, ~2,650
-# mutants, 12 shards of ~70 minutes. Widened to Core after run 3 came back green
-# at 84%, and to Worker after the 2026-08-25 sweep emptied the survivor queue --
-# one target at a time, after a green run, as the original config planned.
+# SCOPE: RUNNERCORE + CORE + WORKER -- the whole logic tier. ~29,400 LOC by
+# `--plan` on 2026-12-08, ~1,200 inserted mutants (run 48117989506), 12 shards.
+# Widened to Core after run 3 came back green at 84%, and to Worker after the
+# 2026-08-25 sweep emptied the survivor queue -- one target at a time, after a
+# green run, as the original config planned.
 #
-# Twelve shards because the cost is FIXED, not marginal: ~29 minutes per shard
-# for a cold build plus the unmutated baseline (measured across run 3), then a
-# per-mutant cost of one suite run -- ~11-12s with the full suite, measured by
-# probe run 32916211705. ~220 mutants per shard keeps the wall-clock where the
-# 8-shard sweep had it.
+# Twelve shards because the cost is FIXED, not marginal. Measured in run
+# 48117989506 (2026-12-08): ~21-33 minutes per shard for a cold build plus the
+# unmutated baseline, then ~61s per mutant on average (42-99s by shard). The
+# shards are balanced by LOC, not by mutants, so one shard got 22 mutants and
+# another 183. The heaviest needs ~230 minutes. The older ~11-12s per mutant
+# (probe run 32916211705) no longer holds for the widened suite.
 #
 # A CORE SURVIVOR IS WEAKER EVIDENCE THAN A RUNNERCORE OR WORKER ONE. The suite
 # skips APITests, which dominates the runtime, and Core is exercised through it:
@@ -69,12 +71,26 @@ on:
         description: "Shard count override (default: shardCount in Tools/mutation/config.json)"
         required: false
         type: string
+      only_shard:
+        description: "Run just this shard (0-based) of the full plan, to re-check one by hand. Files no issue and records no trend point: one shard is not a sweep."
+        required: false
+        type: string
 
 permissions:
   contents: read
 
+# One group per shard for an `only_shard` dispatch, and one group ("sweep") for
+# the full sweep, scheduled or dispatched. GitHub keeps at most ONE pending run
+# per group, and a newer pending run cancels the older one. With a single
+# group, three back-to-back dispatches for the shards that the 2026-12-08 sweep
+# lost went wrong: run 48234164216 (shard 5) started, run 48234167743 (shard 9)
+# was cancelled with no jobs when 48234171683 (shard 10) queued, and shard 10
+# waited ~4 h behind shard 5. A full sweep and a single-shard run may overlap:
+# each mutates its own copy on its own runner, and only the sweep runs
+# `file-issue` (the issue and the trend commit). Two full sweeps still never
+# run at once. On `schedule`, `inputs.only_shard` is empty, so it is "sweep".
 concurrency:
-  group: mutation-weekly
+  group: mutation-weekly-${{ inputs.only_shard || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
@@ -95,10 +111,13 @@ jobs:
       shards: ${{ steps.plan.outputs.shards }}
       count: ${{ steps.plan.outputs.count }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - id: plan
         env:
           OVERRIDE: ${{ inputs.shards }}
+          ONLY: ${{ inputs.only_shard }}
         run: |
           python3 - <<'PY' >> "$GITHUB_OUTPUT"
           import json, os
@@ -107,8 +126,16 @@ jobs:
               open("Tools/mutation/config.json"))["shardCount"]
           if count < 1:
               raise SystemExit(f"shard count must be >= 1, got {count}")
+          # `count` stays the WHOLE plan's, so shard N mutates exactly the
+          # files it would in a full sweep.
+          only = (os.environ.get("ONLY") or "").strip()
+          shards = list(range(count))
+          if only:
+              if not only.isdigit() or int(only) >= count:
+                  raise SystemExit(f"only_shard must be 0..{count - 1}, got {only!r}")
+              shards = [int(only)]
           print(f"count={count}")
-          print("shards=" + json.dumps(list(range(count))))
+          print("shards=" + json.dumps(shards))
           PY
           cat "$GITHUB_OUTPUT"
 
@@ -116,11 +143,16 @@ jobs:
     name: "Shard ${{ matrix.shard }}"
     needs: plan
     runs-on: ubuntu-latest
-    # Each shard measures ~70 minutes of mutant testing plus a cold build of the
-    # project inside Muter's copy. Generous, so a slow shard reports rather than
-    # being killed at a ceiling -- a job cancelled at its limit looks identical
-    # to a wedge from the outside.
-    timeout-minutes: 180
+    # Run 48117989506 (2026-12-08) measured ~32 minutes of cold build and
+    # baseline, then ~65s per mutant on the slow shards. Shard 10 holds 183
+    # mutants, so it needs ~230 minutes. The old 180-minute limit cancelled
+    # shards 5, 9 and 10 there, and shards 5, 8, 9 and 10 on 2026-12-02 (run
+    # 46780923670). 300 leaves ~30% margin under GitHub's 360 maximum.
+    # Generous, so a slow shard reports rather than being killed at a ceiling
+    # -- a job cancelled at its limit looks identical to a wedge from the
+    # outside. If a shard nears 300, add shards (shardCount in
+    # Tools/mutation/config.json) rather than raising this again.
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       matrix:
@@ -145,29 +177,34 @@ jobs:
       options: --privileged
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Cache the patched Muter build
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/muter-src
           # Keyed on the script that holds the pin (MUTER_REF) AND the patch,
           # so editing either rebuilds rather than silently reusing a Muter
           # that no longer carries the fix. Any other edit to the script also
           # rebuilds, which is the price of not copying the pin into this key.
-          key: muter-${{ runner.os }}-${{ hashFiles('scripts/mutation-run.sh', 'Tools/mutation/0001-restore-parse-tree-cache.patch') }}
+          key: muter-${{ runner.os }}-${{ hashFiles('scripts/mutation-run.sh', 'Tools/mutation/*.patch') }}
 
       - name: Run shard ${{ matrix.shard }}
+        env:
+          SHARD: ${{ matrix.shard }}
+          SHARD_COUNT: ${{ needs.plan.outputs.count }}
         run: |
-          scripts/mutation-run.sh \
-            --shard ${{ matrix.shard }} \
-            --of ${{ needs.plan.outputs.count }} \
+          bash scripts/mutation-run.sh \
+            --shard "$SHARD" \
+            --of "$SHARD_COUNT" \
             --muter-src /tmp/muter-src \
             --out mutation-report
 
       - name: Upload this shard's report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: mutation-report-${{ matrix.shard }}
           path: mutation-report/
@@ -177,8 +214,10 @@ jobs:
     name: File one triage issue
     needs: [plan, mutate]
     # `always()` so a single wedged shard still yields a report for the other
-    # nine, rather than losing an hour of compute to one bad apple.
-    if: always()
+    # nine, rather than losing an hour of compute to one bad apple. Skipped for
+    # an `only_shard` dispatch: one shard is a spot check, and recording it
+    # would put a partial sweep into the trend as if it were a whole one.
+    if: always() && !inputs.only_shard
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -189,9 +228,11 @@ jobs:
       issues: write
 
     steps:
-      - uses: actions/checkout@v7
+      # This checkout keeps its credentials (no persist-credentials: false):
+      # a later step in this job pushes with git through them (#3068).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1  # zizmor: ignore[artipacked]
 
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: mutation-report-*
           path: shards
@@ -204,7 +245,7 @@ jobs:
           # see the commit step for why they cannot live on main.
           if git fetch --quiet origin mutation-reports 2>/dev/null; then
             git checkout --quiet FETCH_HEAD -- MutationReports 2>/dev/null || true
-            echo "Restored $(ls MutationReports/*.json 2>/dev/null | wc -l) prior record(s)."
+            echo "Restored $(find MutationReports -maxdepth 1 -name '*.json' 2>/dev/null | wc -l) prior record(s)."
           else
             echo "No mutation-reports branch yet; this is the first run recorded."
           fi
@@ -248,9 +289,10 @@ jobs:
         if: steps.record.outputs.recorded == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RECORD_FILE: ${{ steps.record.outputs.file }}
         run: |
           date="$(date -u +%Y-%m-%d)"
-          record="${{ steps.record.outputs.file }}"
+          record="${RECORD_FILE}"
           remote="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           work=/tmp/mutation-reports
           rm -rf "$work"
@@ -285,6 +327,8 @@ jobs:
         if: steps.record.outputs.recorded == 'true' && steps.commit.outputs.pushed != 'true'
         run: |
           echo "::warning::The run record was NOT pushed to the mutation-reports branch."
+          # The single-quoted backticks are Markdown code spans, not expansions.
+          # shellcheck disable=SC2016
           {
             echo "### ⚠️ Trend record not persisted"
             echo ""
@@ -295,7 +339,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Merge the shards and file the issue
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          EXPECTED_SHARD_COUNT: ${{ needs.plan.outputs.count }}
         with:
           script: |
             const fs = require('fs');
@@ -318,9 +364,9 @@ jobs:
             // dispatch may override the count, and a denominator that disagrees
             // with the matrix is exactly the arithmetic that made a partial sweep
             // read as a whole one.
-            const expected = Number('${{ needs.plan.outputs.count }}');
+            const expected = Number(process.env.EXPECTED_SHARD_COUNT);
             if (!Number.isInteger(expected) || expected < 1) {
-              core.setFailed(`plan job produced no usable shard count (got '${{ needs.plan.outputs.count }}')`);
+              core.setFailed(`plan job produced no usable shard count (got '${process.env.EXPECTED_SHARD_COUNT}')`);
               return;
             }
 

@@ -50,6 +50,69 @@ const MASKS = [
 ];
 
 
+// Text that runs past the edge of its table cell. A fixed-layout list row
+// (.section-items) does not grow for an unbroken value, so an image digest
+// ran under the Result pill and the time beside it. The page did not scroll
+// sideways — the table clips — so the page-width check above never saw it,
+// and neither does a screenshot with no baseline. This asserts the layout
+// instead: every text run inside a td or th stays within that cell, unless
+// an element between them scrolls or clips (then the overflow is contained,
+// as in .visually-hidden or an ellipsis cell) or is positioned over the row
+// (a row menu).
+//
+// A pill (a .tier badge) is measured by its painted box, not only its text.
+// The text sits inside the pill's padding, so a pill that ran 7px past its
+// cell put its text only 0.5px past it, and the text check passed.
+function cellOverruns() {
+  const contained = (node, cell) => {
+    for (let a = node.parentElement; a && a !== cell; a = a.parentElement) {
+      const style = getComputedStyle(a);
+      if (style.overflowX !== "visible") return true;
+      // A row menu or popover is laid over the row on purpose.
+      if (style.position === "absolute" || style.position === "fixed") return true;
+    }
+    return false;
+  };
+  const where = (cell) => {
+    const row = cell.closest("tr");
+    const table = cell.closest("table");
+    const name = table?.id ? `#${table.id}` : (table?.className || "table").split(/\s+/)[0];
+    return `${name} row ${row ? row.rowIndex : "?"}`;
+  };
+  const found = [];
+  for (const cell of document.querySelectorAll("td, th")) {
+    const box = cell.getBoundingClientRect();
+    if (box.width === 0) continue;
+    const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) {
+      if (!t.textContent.trim() || contained(t, cell)) continue;
+      // A closed <details> (a row menu) still lays out its content in
+      // Chromium; nothing the reader can see is there.
+      if (!t.parentElement.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const range = document.createRange();
+      range.selectNodeContents(t);
+      const past = Math.max(0, ...[...range.getClientRects()]
+        .filter((r) => r.width > 0)
+        .map((r) => Math.max(r.right - box.right, box.left - r.left)));
+      if (past > 1) {
+        found.push(`${where(cell)}, ${Math.round(past)}px: "${t.textContent.trim().slice(0, 60)}"`);
+        break;
+      }
+    }
+    for (const el of cell.querySelectorAll(".tier")) {
+      if (contained(el, cell) || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue;
+      const r = el.getBoundingClientRect();
+      const past = Math.max(r.right - box.right, box.left - r.left);
+      if (r.width > 0 && past > 1) {
+        found.push(`${where(cell)}, ${Math.round(past)}px: pill "${el.textContent.trim().slice(0, 60)}"`);
+        break;
+      }
+    }
+    if (found.length >= 6) break;
+  }
+  return found;
+}
+
 // ---------------------------------------------------------------------------
 async function main() {
   console.log(`Seeding fixture data via ${baseURL} …`);
@@ -105,6 +168,11 @@ async function main() {
       } else {
         console.log(`no overflow at 320px: ${p.name}`);
       }
+      const overruns = await page.evaluate(cellOverruns);
+      if (overruns.length > 0) {
+        failures++;
+        console.error(`CELL OVERRUN ${p.name} at 320px: text past its cell\n    ${overruns.join("\n    ")}`);
+      }
     } catch (err) {
       failures++;
       console.error(`FAILED overflow check ${p.name}: ${err.message}`);
@@ -150,6 +218,15 @@ async function main() {
             }
           `,
         });
+        // The same cell check at desktop width, once per page, on the live
+        // text (before the freezes below rewrite any of it).
+        if (scheme === "light" && vp.suffix === "") {
+          const overruns = await page.evaluate(cellOverruns);
+          if (overruns.length > 0) {
+            failures++;
+            console.error(`CELL OVERRUN ${p.name} at ${vp.width}px: text past its cell\n    ${overruns.join("\n    ")}`);
+          }
+        }
         // Freeze the width of every masked relative-time cell.
         //
         // A mask box is sized to the element it covers, and these elements are
@@ -180,6 +257,11 @@ async function main() {
             .forEach((el) => {
               el.textContent = "0000-00-00 00:00";
             });
+          // The admin Overview's Database card: the database size moves with
+          // each run's seed, and the PostgreSQL version with the CI image.
+          document.querySelectorAll("[data-database-varies]").forEach((el) => {
+            el.textContent = "00.0";
+          });
           // A handle is two words drawn at random, so its LENGTH
           // moves between runs. Freezing the text rather than masking the line
           // keeps its typography under test and only gives up the

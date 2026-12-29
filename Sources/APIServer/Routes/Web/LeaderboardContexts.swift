@@ -83,6 +83,10 @@ struct LeaderboardPresentation {
     /// (docs/class-composite.md). Defaulted, so a context built before the
     /// composite existed still compiles and still shows its own board.
     var showsComposite: Bool = false
+    /// A bug hunt's board (docs/bug-hunt-code-map.md). Staff only reach it:
+    /// a bug hunt's leaderboard stays hidden from students.
+    var showsBugHunt: Bool = false
+    var bugHunt: BugHuntPresentation?
     /// The composite's canvas, progress and slot holders; nil on every other
     /// kind and for a student.
     var compositeBoard: CompositeBoardPresentation?
@@ -143,21 +147,20 @@ struct LiveSessionPresentation: Encodable {
     /// before slice 8 and every one that does not run to a clock.
     static func make(_ activity: ClassActivity, now: Date = Date()) -> LiveSessionPresentation? {
         guard let window = activity.window else { return nil }
-        let formatter = waterlooDateTimeFormatter()
         let state = window.state(at: now)
         guard let boundary = window.nextBoundary(at: now) else {
             // Closed, or open with no end: both have nothing to count down
             // to, and they say opposite things, so only the closed one gets a
             // line. An open-ended session is just an open assignment.
             guard state == .afterClose else { return nil }
-            let closedAt = window.closesAt.map(formatter.string(from:)) ?? ""
+            let closedAt = window.closesAt.map(waterlooDateTimeText) ?? ""
             return LiveSessionPresentation(
                 label: "Closed", boundaryText: closedAt,
                 boundaryISO: window.closesAtISO ?? "", isClosed: true, isOpen: false)
         }
         return LiveSessionPresentation(
             label: state == .beforeOpen ? "Opens" : "Closes",
-            boundaryText: formatter.string(from: boundary),
+            boundaryText: waterlooDateTimeText(boundary),
             boundaryISO: LiveSessionWindow.format(boundary),
             isClosed: false,
             isOpen: state == .open)

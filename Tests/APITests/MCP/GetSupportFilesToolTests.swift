@@ -47,8 +47,7 @@ import Vapor
     // MARK: - List mode
 
     @Test func listsOnlySupportFiles() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
 
             let output = try await run(app, publicID: assignment.publicID)
@@ -64,8 +63,7 @@ import Vapor
     // MARK: - Read mode
 
     @Test func readsSupportFileContent() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
 
             let output = try await run(app, publicID: assignment.publicID, filename: "cases.csv")
@@ -77,8 +75,7 @@ import Vapor
     }
 
     @Test func readsNestedSupportFile() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
 
             let output = try await run(
@@ -88,8 +85,7 @@ import Vapor
     }
 
     @Test func capsContentAtMaxBytesOnUTF8Boundary() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             // "é" is 2 bytes in UTF-8; a 5-byte cap lands mid-character and
             // must back off to the previous boundary ("abcd", 4 bytes).
@@ -105,11 +101,36 @@ import Vapor
         }
     }
 
+    /// A binary support file is listed, but it is not read: the tool refuses
+    /// it as not text instead of returning garbled content.
+    @Test func refusesToReadABinarySupportFile() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            try await writeZipFixture(
+                at: app.testSetupsDirectory + "setup_sf.zip",
+                dataEntries: [
+                    ("test_a.sh", Data("exit 0\n".utf8)),
+                    ("logo.png", Data([0x89, 0x50, 0x4E, 0x47, 0xFF, 0xFE, 0x00, 0xC3])),
+                ])
+
+            let listed = try #require(try await run(app, publicID: assignment.publicID).files)
+            #expect(listed.map(\.filename) == ["logo.png"])
+
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await run(app, publicID: assignment.publicID, filename: "logo.png")
+            }
+            guard case .invalidArguments(let detail) = error else {
+                Issue.record("Expected invalidArguments, got \(String(describing: error)).")
+                return
+            }
+            #expect(detail.contains("\"logo.png\" is not UTF-8 text"), "\(detail)")
+        }
+    }
+
     // MARK: - Boundaries
 
     @Test func redirectsGradedScriptToGetSuite() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await run(app, publicID: assignment.publicID, filename: "test_a.sh")
@@ -118,8 +139,7 @@ import Vapor
     }
 
     @Test func redirectsNotebookToDedicatedTool() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await run(
@@ -129,8 +149,7 @@ import Vapor
     }
 
     @Test func unknownFilenameThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await run(app, publicID: assignment.publicID, filename: "missing.csv")

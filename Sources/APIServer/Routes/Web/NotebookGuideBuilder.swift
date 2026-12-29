@@ -24,7 +24,10 @@ struct NotebookGuideBuilder {
     }
 
     let manifest: TestProperties
-    /// The solution's definitions, which decide a script test's anchor.
+    /// The definitions that decide the anchors: the solution's, or the
+    /// template starter's before a solution exists
+    /// (`SuiteAnchorResolution.notebookScan`). Never this student's
+    /// personalized copy, so every student gets the same cells.
     let solution: NotebookDefinitionScan
     /// This student's personalized starter notebook, or nil when the
     /// assignment has none.
@@ -36,7 +39,11 @@ struct NotebookGuideBuilder {
 
     func build() -> NotebookGuide {
         let language = AssignmentLanguage.resolve(manifest: manifest)
-        let starterScan = starter.map { scanNotebookDefinitions($0, language: language) }
+        // Parsed once for the definition scan, the starter sources and the
+        // reflections, which all read its cells. A starter that does not
+        // decode has no scan, so no sources, and no reflections.
+        let starterCells = starter.flatMap(NotebookCellView.cells(from:))
+        let starterScan = starterCells.map { scanNotebookDefinitions(cells: $0, language: language) }
         let outcomes = outcomesByScript()
         let hints = buildHintByFilename(manifest)
         let failureDetails = buildFailureDetailByFilename(manifest)
@@ -73,8 +80,10 @@ struct NotebookGuideBuilder {
             language: language?.rawValue,
             attempt: attemptPayload(),
             tasks: tasks,
-            starterSources: starterScan.map { starterSources(for: anchorsForStarter, in: $0) } ?? [:],
-            reflections: reflections())
+            starterSources: starterScan.map {
+                starterSources(for: anchorsForStarter, in: $0, cells: starterCells)
+            } ?? [:],
+            reflections: reflections(starterCells: starterCells))
     }
 
     // MARK: - Tasks
@@ -100,20 +109,15 @@ struct NotebookGuideBuilder {
         var seen: Set<String> = []
         var anchors: [NotebookGuide.Anchor] = []
         for entry in entries {
-            let request = NotebookTestAnchoring.request(
-                for: entry, in: manifest, scriptSource: scriptSources[entry.script])
-            let anchor = NotebookTestAnchoring.resolve(request, solution: solution)
-            guard let name = anchor.name else { continue }
-            let kind: String
-            switch anchor.kind {
-            // `name` when the solution does not define it (a pinned name, or
-            // a check written before the code): its kind is unknown.
-            case .name: kind = solution.definition(of: name)?.kind.rawValue ?? "name"
-            case .section: kind = "section"
-            case .unlinked: continue
-            }
-            guard seen.insert("\(kind):\(name)").inserted else { continue }
-            anchors.append(NotebookGuide.Anchor(kind: kind, name: name, ambiguous: anchor.ambiguous ? true : nil))
+            // The mapping the staff surfaces use (`SuiteAnchorResolution`), so
+            // a student and the workbench see a test on the same cell.
+            guard
+                let anchor = SuiteAnchorResolution.anchor(
+                    for: entry, in: manifest, notebook: solution, scriptSource: scriptSources[entry.script])
+            else { continue }
+            guard seen.insert("\(anchor.kind):\(anchor.name)").inserted else { continue }
+            anchors.append(
+                NotebookGuide.Anchor(kind: anchor.kind, name: anchor.name, ambiguous: anchor.ambiguous ? true : nil))
         }
         if anchors.isEmpty, let heading, solution.sections.contains(where: { $0.name == heading }) {
             anchors.append(NotebookGuide.Anchor(kind: "section", name: heading))
@@ -198,9 +202,9 @@ struct NotebookGuideBuilder {
     // MARK: - Starter and reflections
 
     private func starterSources(
-        for anchors: [NotebookGuide.Anchor], in scan: NotebookDefinitionScan
+        for anchors: [NotebookGuide.Anchor], in scan: NotebookDefinitionScan, cells: [NotebookCellView]?
     ) -> [String: String] {
-        guard let starter, let cells = NotebookCellView.cells(from: starter) else { return [:] }
+        guard let cells else { return [:] }
         var sources: [String: String] = [:]
         for anchor in anchors {
             let isSection = anchor.kind == "section"
@@ -224,9 +228,9 @@ struct NotebookGuideBuilder {
         return lines.joined(separator: "\n")
     }
 
-    private func reflections() -> [NotebookGuide.Reflection] {
-        guard let starter else { return [] }
-        let pairs = ReflectionCells.pairs(starter: starter, submission: nil)
+    private func reflections(starterCells: [NotebookCellView]?) -> [NotebookGuide.Reflection] {
+        guard let starterCells else { return [] }
+        let pairs = ReflectionCells.pairs(starterCells: starterCells, submission: nil)
         return pairs.map { pair in
             NotebookGuide.Reflection(
                 label: pairs.count == 1 ? "Reflection" : "Reflection \(pair.index)",

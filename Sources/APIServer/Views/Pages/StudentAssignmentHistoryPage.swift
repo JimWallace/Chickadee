@@ -50,11 +50,11 @@ struct StudentAssignmentHistoryPage: HTML {
                     thead {
                         tr {
                             th { "Attempt" }
-                            th { "Status" }
                             th { "Submitted" }
+                            th { "Status" }
                             th { "Grade" }
                             th { "Details" }
-                            th { "Action" }
+                            th { "Actions" }
                         }
                     }
                     tbody {
@@ -81,9 +81,23 @@ struct StudentAssignmentHistoryRow: HTML {
     var body: some HTML {
         tr {
             td { "\(row.attemptNumber)" }
-            td { span(.class("tier")) { row.status } }
-            td { row.submittedAt }
-            td { strong { row.gradeText } }
+            SubmittedAtCell(row: row)
+            td {
+                span(.class(SubmissionStatus.badgeClass(forRaw: row.status))) {
+                    SubmissionStatus.displayLabel(forRaw: row.status)
+                }
+            }
+            td {
+                strong { row.gradeText }
+                // A signal for the instructor, not an accusation
+                // (docs/grading-integrity.md, D8): a neutral badge.
+                if let disagreement = row.sourceDisagreement {
+                    " "
+                    span(.class("tier"), .title("Browser and native grades differ")) {
+                        "Browser \(disagreement.browserPercent)% · native \(disagreement.nativePercent)%"
+                    }
+                }
+            }
             td {
                 a(
                     .class("btn action-btn action-btn-icon"), .href("/submissions/\(row.submissionID)"),

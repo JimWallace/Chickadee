@@ -27,8 +27,8 @@ import Vapor
     private let sample = DatasetSpec(file: "cases.csv", sampleSize: 3)
     private let shared = DatasetSpec(file: "cases.csv")
 
-    @Test func onlyAClassCompositeDoesNotCompareStudents() {
-        #expect(ActivityKind.allCases.filter { !$0.comparesStudents } == [.classComposite])
+    @Test func onlyTheCompositeAndTheBugHuntDoNotCompareStudents() {
+        #expect(ActivityKind.allCases.filter { !$0.comparesStudents } == [.classComposite, .bugHunt])
     }
 
     @Test func aSpecIsSharedOnlyWithNoSampleAndNoTransforms() {
@@ -42,14 +42,15 @@ import Vapor
     @Test(arguments: ActivityKind.allCases.filter(\.comparesStudents))
     func aRankedActivityRefusesPersonalData(kind: ActivityKind) {
         #expect(
-            ManifestCoherence.violations(in: manifest(activity: kind, datasets: [sample]))
+            ManifestCoherence.violations(for: nil, in: manifest(activity: kind, datasets: [sample]))
                 == [ActivityAuthoring.personalDataMessage(file: "cases.csv")])
-        #expect(ManifestCoherence.violations(in: manifest(activity: kind, datasets: [shared])).isEmpty)
+        #expect(ManifestCoherence.violations(for: nil, in: manifest(activity: kind, datasets: [shared])).isEmpty)
     }
 
     @Test func aCompositeOrAnAssignmentWithNoActivityAcceptsPersonalData() {
-        #expect(ManifestCoherence.violations(in: manifest(activity: .classComposite, datasets: [sample])).isEmpty)
-        #expect(ManifestCoherence.violations(in: manifest(activity: nil, datasets: [sample])).isEmpty)
+        #expect(
+            ManifestCoherence.violations(for: nil, in: manifest(activity: .classComposite, datasets: [sample])).isEmpty)
+        #expect(ManifestCoherence.violations(for: nil, in: manifest(activity: nil, datasets: [sample])).isEmpty)
     }
 
     /// A plain file with no sample is not a valid spec, so the message names
@@ -70,12 +71,14 @@ import Vapor
             String(data: JSONEncoder().encode(manifest(activity: .bestMetric, datasets: [sample])), encoding: .utf8))
         #expect(
             ManifestCoherence.violation(
-                introducedBy: { $0.datasets.append(DatasetSpec(file: "wards.csv", sampleSize: 2)) }, in: stored)
+                for: nil, introducedBy: { $0.datasets.append(DatasetSpec(file: "wards.csv", sampleSize: 2)) },
+                in: stored)
                 == ActivityAuthoring.personalDataMessage(file: "wards.csv"))
         #expect(
-            ManifestCoherence.violation(introducedBy: { $0.activity = ClassActivity(kind: .roundRobin) }, in: stored)
+            ManifestCoherence.violation(
+                for: nil, introducedBy: { $0.activity = ClassActivity(kind: .roundRobin) }, in: stored)
                 == nil)
-        #expect(ManifestCoherence.violation(introducedBy: { $0.datasets = [shared] }, in: stored) == nil)
+        #expect(ManifestCoherence.violation(for: nil, introducedBy: { $0.datasets = [shared] }, in: stored) == nil)
     }
 }
 
@@ -109,8 +112,7 @@ import Vapor
     // MARK: - The activity door
 
     @Test func aRankedKindIsRefusedOnAnAssignmentWithPersonalData() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let (_, setup) = try await fixture(
                 on: app, code: "RKA1", activity: nil, datasets: [DatasetSpec(file: "cases.csv", sampleSize: 3)])
             await #expect(throws: AppError.self) {
@@ -122,8 +124,7 @@ import Vapor
     }
 
     @Test func aCompositeIsAllowedOnAnAssignmentWithPersonalData() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let (_, setup) = try await fixture(
                 on: app, code: "RKA2", activity: nil, datasets: [DatasetSpec(file: "cases.csv", sampleSize: 3)])
             try await ActivityAuthoring.setActivity(
@@ -135,8 +136,7 @@ import Vapor
     // MARK: - The dataset doors
 
     @Test func theDatasetsPutRefusesASampleOnARankedActivity() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let (_, setup) = try await fixture(on: app, code: "RKD1", activity: .kingOfTheHill, datasets: [])
             await #expect(throws: AppError.self) {
                 try await applyDatasetsEdit(
@@ -147,16 +147,14 @@ import Vapor
     }
 
     @Test func setDatasetRefusesASampleOnARankedActivity() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let (assignment, setup) = try await fixture(on: app, code: "RKD2", activity: .roundRobin, datasets: [])
             await #expect(throws: MCPToolError.self) {
                 _ = try await SetDatasetTool().execute(
                     .init(
                         assignmentPublicID: assignment.publicID, filename: "cases.csv", sampleSize: 3,
                         stratumColumn: nil, remove: nil, transforms: nil),
-                    ToolContext(
-                        request: makeTestRequest(on: app), subject: "rkd2_tester", grantedScopes: [.read, .write]))
+                    mcpContext(app, subject: "rkd2_tester"))
             }
             #expect(try await reloaded(setup, on: app).decodedManifest()?.datasets.isEmpty == true)
         }
@@ -165,8 +163,7 @@ import Vapor
     /// A legacy manifest that already pairs a ranked activity with personal
     /// data can still be edited toward the rule: clearing the sample passes.
     @Test func anInheritedPairCanBeEditedTowardTheRule() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let (_, setup) = try await fixture(
                 on: app, code: "RKD3", activity: .bestMetric,
                 datasets: [DatasetSpec(file: "cases.csv", sampleSize: 3)])
@@ -178,8 +175,7 @@ import Vapor
     // MARK: - The library attach
 
     @Test func theLibraryAttachRefusesASampleOnARankedActivityAndAcceptsTheWholeFile() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let (_, setup) = try await fixture(on: app, code: "RKL1", activity: .bestMetric, datasets: [])
             let blobs = AssignmentVersionBlobStore(testSetupsDirectory: app.testSetupsDirectory)
             let dataset = try await CourseDatasetService.create(

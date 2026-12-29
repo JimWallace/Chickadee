@@ -47,7 +47,7 @@ import VaporTesting
             zipPath: zipPath, courseID: courseID)
         try await setup.save(on: app.db)
         let assignment = APIAssignment(
-            testSetupID: setupID, title: title, dueAt: nil, isOpen: false,
+            testSetupID: setupID, title: title, dueAt: nil, visibility: .closed,
             deadlineOverrideActive: false, courseID: courseID)
         try await assignment.save(on: app.db)
         return (assignment, setup)
@@ -130,6 +130,32 @@ import VaporTesting
             #expect(rows[2].category == "Content edit")
             #expect(rows[1].actor == "prof_lee")
             #expect(rows[1].detail.contains("visibility: open"))
+        }
+    }
+
+    /// The merge sorts newest first before it cuts to the page size, so a
+    /// short page holds the newest rows of both sources, newest at the top.
+    @Test func theLimitKeepsTheNewestRowsNewestFirst() async throws {
+        try await withApp(app) { app in
+            let courseID = try await makeCourse(app, code: "ACTLIM")
+            let target = try await makeAssignment(app, courseID: courseID, title: "Lab L")
+            let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+            try await seedVersion(app, on: target, actor: "ta_old", origin: "web:edit", number: 1, at: base)
+            try await seedAuditEvent(
+                app, courseID: courseID, action: .assignmentCreated, actor: "prof_old",
+                at: base.addingTimeInterval(60))
+            try await seedVersion(
+                app, on: target, actor: "ta_new", origin: "web:edit", number: 2,
+                at: base.addingTimeInterval(120))
+            try await seedAuditEvent(
+                app, courseID: courseID, action: .assignmentCreated, actor: "prof_new",
+                at: base.addingTimeInterval(180))
+
+            let rows = try await CourseTimelineService.timeline(courseID: courseID, limit: 2, on: app.db)
+
+            #expect(rows.map(\.actor) == ["prof_new", "ta_new"])
+            #expect(rows.map(\.occurredAt) == [base.addingTimeInterval(180), base.addingTimeInterval(120)])
         }
     }
 
@@ -265,6 +291,29 @@ import VaporTesting
         }
     }
 
+    /// A version with no summary reads its origin: each seed origin has its
+    /// own sentence, and an origin that the timeline does not know reads as
+    /// a plain change, not as an empty cell.
+    @Test(arguments: [
+        (AssignmentVersionOrigin.clone, "Content copied from another assignment"),
+        (AssignmentVersionOrigin.create, "Initial content"),
+        (AssignmentVersionOrigin.bundleImport, "Content imported from a course bundle"),
+        ("batch:resync", "Content changed"),
+    ])
+    func aVersionWithNoSummaryReadsItsOrigin(origin: String, expected: String) async throws {
+        try await withApp(app) { app in
+            let courseID = try await makeCourse(app, code: "ACTORG")
+            let target = try await makeAssignment(app, courseID: courseID, title: "Seeded lab")
+            try await seedVersion(
+                app, on: target, actor: nil, origin: origin, number: 1,
+                at: Date(timeIntervalSince1970: 1_700_000_000), summary: "")
+
+            let rows = try await CourseTimelineService.timeline(courseID: courseID, on: app.db)
+            let row = try #require(rows.first)
+            #expect(row.summary == expected)
+        }
+    }
+
     // MARK: - Course scoping of audit rows
 
     /// Course-scoped call sites have always set `course_id` in the metadata
@@ -324,7 +373,7 @@ import VaporTesting
     /// exist as audit actions — this is the half of #421 versioning left open.
     @Test(arguments: [
         AuditAction.assignmentCreated, .assignmentCloned, .assignmentDeleted,
-        .assignmentVisibilityChanged, .assignmentDueDateChanged,
+        .assignmentVisibilityChanged, .assignmentDueDateChanged, .assignmentTypeChanged,
     ])
     func lifecycleActionsAreCategorisedAsAssignments(_ action: AuditAction) {
         #expect(action.category == .assignments)
@@ -363,7 +412,7 @@ import VaporTesting
             zipPath: zipPath, courseID: courseID)
         try await setup.save(on: app.db)
         let assignment = APIAssignment(
-            testSetupID: setupID, title: "Rendered lab", dueAt: nil, isOpen: false,
+            testSetupID: setupID, title: "Rendered lab", dueAt: nil, visibility: .closed,
             deadlineOverrideActive: false, courseID: courseID)
         try await assignment.save(on: app.db)
 

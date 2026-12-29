@@ -6,8 +6,7 @@
 // client can cycle windows instantly without extra round-trips.
 //
 // Mirrors the design of UserActivityChartService: fixed-duration buckets rolling
-// back from `now`, aggregated in Swift so SQLite (dev) and Postgres (prod)
-// behave identically, labels formatted in America/Toronto.
+// back from `now`, aggregated in Swift, labels formatted in America/Toronto.
 
 import Foundation
 import Vapor
@@ -58,9 +57,19 @@ enum MetricsCardWindow: String, CaseIterable, Sendable {
         )
     }
 
-    /// Tooltip label for a bucket start, localised to America/Toronto to
-    /// match the rest of the UI.
-    func label(forBucketStart start: Date) -> String {
+    /// Every bucket label of `grid`, in bucket order, from one formatter.
+    /// Building a `DateFormatter` costs far more than formatting with one
+    /// (about 0.1 to 0.2 ms each on Linux), and a card response labels 82
+    /// buckets, so the whole grid shares one formatter.
+    func bucketLabels(for grid: BucketWindow) -> [String] {
+        let fmt = labelFormatter()
+        return (0..<grid.bucketCount).map { index in
+            fmt.string(from: grid.bucketStart(forIndex: index))
+        }
+    }
+
+    /// The tooltip formatter for this window: en_CA, America/Toronto.
+    private func labelFormatter() -> DateFormatter {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "en_CA")
         fmt.timeZone = TimeZone(identifier: "America/Toronto")
@@ -72,7 +81,7 @@ enum MetricsCardWindow: String, CaseIterable, Sendable {
         case .month:
             fmt.dateFormat = "MMM d"
         }
-        return fmt.string(from: start)
+        return fmt
     }
 }
 

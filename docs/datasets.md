@@ -305,8 +305,8 @@ Therefore, secret-answer mystery assignments must use one of:
   already moved attempt-number / first-pass reconciliation server-side for
   browser results — same spirit.)
 
-Set the default grading mode for these assignments to `worker` and document
-why. A purely browser-graded mystery with the answer in the workspace is not
+Declare these assignments as the Assignment type, which refuses browser
+grading (docs/assignment-types.md), and document why. A purely browser-graded mystery with the answer in the workspace is not
 secure.
 
 A second, smaller concern: the seed itself reaches the browser (it must, for
@@ -444,7 +444,7 @@ public struct DatasetSpec: Codable, Equatable, Sendable {
 `TestProperties` gains `datasets: [DatasetSpec]` (decoded with
 `decodeIfPresent ?? []` for back-compat). It is a **server-side authoring
 concern** — the worker receives the *materialized per-student file*, never the
-spec — so `runnerSanitized()` drops it via the memberwise default, exactly like
+spec — so `runnerManifest()` drops it via the memberwise default, exactly like
 `patternFamilies` / `globalExpressions`.
 
 ### Materialization (server-side, deterministic, one implementation)
@@ -472,7 +472,9 @@ like `solution.py`):
    filename, **skip** the read-only shared symlink and instead write the
    materialized sample as a real file at notebook open (next to the existing
    `applyNotebookSubstitutionsIfNeeded` resolution, `:200`). Re-materialize
-   when seed/source/params change.
+   when seed/source/params change. A dataset with no sample, partition or
+   transform is now linked to the shared copy instead
+   ([dataset-shared-delivery.md](dataset-shared-delivery.md)).
 2. **Worker** (`materializePersonalizedFiles` in `RunnerDaemon+JobPreparation.swift`): right where
    `_ck_inputs.py` is written into the **per-job scratch** workspace, also
    write the per-student dataset files (overwriting the source copied from the
@@ -787,7 +789,7 @@ pieces, and the decisions inside them:
 
 ### Build slices
 
-1. **Core** — `DatasetSpec`, `TestProperties.datasets` + `runnerSanitized`
+1. **Core** — `DatasetSpec`, `TestProperties.datasets` + `runnerManifest()`
    strip, `DatasetMaterializer`, unit tests. *(self-contained; this slice)*
 2. **Server resolution + worker delivery** — a `resolvedDatasetFiles` helper
    beside `PersonalizationSubstitution.gradingInputs`, job-payload plumbing,
@@ -849,8 +851,9 @@ picker for the two to disagree about.
   page reload. The create page writes through a draft-scoped
   `GET`/`PUT /instructor/new/draft/datasets`, the edit page through the
   published `GET`/`PUT /instructor/:id/datasets`; both pairs share one
-  validation + manifest-write core (`DatasetEditHelpers.swift`), so a spec one
-  page accepts is one the other accepts. The behaviour lives once, in
+  validation + manifest-write core (`applyDatasetsEdit` in
+  `Services/DatasetsChange.swift`, which `set_dataset` calls too), so a spec
+  one door accepts is one the others accept. The behaviour lives once, in
   `Public/support-files.js`, which both pages already load — the two templates
   carry the same markup and differ only in the endpoint their page file passes
   in.
@@ -1035,7 +1038,7 @@ else is a name-set union.
 ### Data model
 
 `TestProperties.graderOnlyFiles: [String]` (decoded with `decodeIfPresent`
-default `[]`; **stripped by `runnerSanitized()`** — the worker receives the
+default `[]`; **stripped by `runnerManifest()`** — the worker receives the
 file via the zip and needs no marker). A grader-only file is otherwise an
 ordinary support file; this list just flags it as student-hidden.
 
@@ -1051,7 +1054,7 @@ ships the grading-mode lock + the 🔒 cues described under the UI section.
 Implement in this order so a grader-only file can never be *authored* before
 it is *enforced*:
 
-1. **Foundation** — `graderOnlyFiles` on `TestProperties` + `runnerSanitized`
+1. **Foundation** — `graderOnlyFiles` on `TestProperties` + `runnerManifest()`
    strip + tests. Inert: no authoring surface, so nothing can create one yet.
 2. **Enforcement** — union `graderOnlyFiles` into `reservedNames` at the four
    student-facing classification points + the browser-runner filtered

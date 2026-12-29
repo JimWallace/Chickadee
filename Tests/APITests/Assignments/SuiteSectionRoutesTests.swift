@@ -72,7 +72,7 @@ import VaporTesting
         try await setup.save(on: app.db)
         let assignment = APIAssignment(
             testSetupID: setupID, title: "SSRT test",
-            dueAt: nil, isOpen: true, deadlineOverrideActive: false, courseID: courseID
+            dueAt: nil, visibility: .open, deadlineOverrideActive: false, courseID: courseID
         )
         try await assignment.save(on: app.db)
         return (assignment.publicID, setupID)
@@ -170,6 +170,32 @@ import VaporTesting
             #expect(sections[0]["id"] as? String == sid, "Section id must survive a rename")
             #expect(sections[0]["name"] as? String == "Renamed")
 
+        }
+    }
+
+    /// A rename to a blank name is 400, and the section keeps its old name.
+    @Test func renameSuiteSection_rejectsBlankNameAndKeepsTheOldName() async throws {
+        try await withApp(app) { _ in
+            let sid = UUID().uuidString
+            let (aid, setupID) = try await makeAssignment(seedSections: [(sid, "Original")])
+            let cookie = try await loginUser(username: "ssrt_inst9", password: "pw", role: "instructor", on: app)
+            try await promoteToInstructor("ssrt_inst9", on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor/\(aid)/edit", cookie: cookie, on: app)
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(aid)/suite-sections/\(sid)/rename",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(["name": " \n ", "_csrf": csrf], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .badRequest)
+                })
+
+            let dict = try await loadManifestDict(setupID: setupID)
+            let sections = dict["sections"] as? [[String: Any]] ?? []
+            #expect(sections.count == 1)
+            #expect(sections.first?["name"] as? String == "Original")
         }
     }
 

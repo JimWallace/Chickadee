@@ -16,15 +16,15 @@ import VaporTesting
 
     private func cond(
         _ signal: String, _ comparator: String, _ value: Double, testRef: String? = nil
-    ) -> PublishedAssignmentRoutes.ConditionInput {
+    ) -> ConditionRow {
         .init(signal: signal, comparator: comparator, value: value, testRef: testRef)
     }
 
     private func row(
         _ name: String, scope: String, match: String = "all",
-        conditions: [PublishedAssignmentRoutes.ConditionInput] = [],
+        conditions: [ConditionRow] = [],
         classPercent: Double? = nil, points: Int? = nil, recordDimension: String? = nil
-    ) -> PublishedAssignmentRoutes.AchievementInput {
+    ) -> AchievementRow {
         .init(
             id: nil, name: name, detail: nil, scope: scope, match: match,
             conditions: conditions, classPercent: classPercent, points: points,
@@ -32,7 +32,7 @@ import VaporTesting
     }
 
     @Test func unifiedListRoundTripsEveryScope() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "ua_setup", on: app)
@@ -106,7 +106,7 @@ import VaporTesting
     }
 
     @Test func putReplacesTheWholeList() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "ur_setup", on: app)

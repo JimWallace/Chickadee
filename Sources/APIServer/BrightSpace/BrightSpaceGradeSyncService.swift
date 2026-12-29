@@ -14,8 +14,10 @@
 // window (default 90 s).  If BrightSpace is unreachable the error is recorded
 // on the row and the push retries on the next sweep — no work is lost.
 
+import Core
 import Fluent
 import Foundation
+import SQLKit
 import Vapor
 
 // MARK: - Sync-row flags
@@ -89,7 +91,16 @@ func recordSweepFailure(
         row.brightspaceSyncPending = retryable
         row.brightspaceSyncedAt = nil
         row.brightspaceSyncError = error.localizedDescription
-        try? await row.save(on: db)
+        do {
+            try await row.save(on: db)
+        } catch let saveError {
+            // A lost save leaves the row's old flags: a terminal failure keeps
+            // its pending flag and retries on every sweep (#2776). Row id in
+            // metadata only (compliance audit F-1).
+            logger.error(
+                "BrightSpace sync failure not recorded: \(saveError)",
+                metadata: ["row_id": .string(row.brightspaceSyncRowID)])
+        }
     }
     // Row ids are result/override rows keyed to a student — metadata only, so
     // the admin query_logs buffer drops them at capture (compliance audit F-1).
@@ -97,6 +108,20 @@ func recordSweepFailure(
     logger.warning(
         "BrightSpace grade sync \(retryable ? "transient" : "terminal") failure for \(rows.count) row(s): \(error)",
         metadata: ["row_ids": .string(ids)])
+}
+
+/// Saves one sync log row, and logs a failed save. The grade push or clear
+/// has already happened, so only the log row is lost; a `try?` here used to
+/// lose it with no trace (#2776).
+func saveSyncLog(_ entry: APIBrightSpaceSyncLog, db: any Database, logger: Logger) async {
+    do {
+        try await entry.save(on: db)
+    } catch {
+        // User id in metadata only (compliance audit F-1).
+        logger.warning(
+            "BrightSpace sync log row (\(entry.status)) not saved: \(error)",
+            metadata: ["user_id": .string(entry.userID?.uuidString ?? "<nil>")])
+    }
 }
 
 /// Flags a freshly-built (not yet saved) result row for BrightSpace grade sync
@@ -116,18 +141,24 @@ func recordSweepFailure(
 /// Gates on app-level config (not a live global client) so per-instructor-only
 /// deployments still flag results for the per-course sync to pick up. Call it
 /// through `requestGradePush`, which also queues the LTI push.
+///
+/// `assignment` and `course` are the setup's, which the caller has read once
+/// for both integrations.
 func flagResultForBrightSpaceSync(
     _ result: APIResult,
-    testSetupID: String,
-    application: Application,
-    on db: any Database
-) async throws {
+    assignment: APIAssignment?,
+    course: APICourse?,
+    application: Application
+) {
     guard application.brightSpaceAppCredentials != nil else { return }
     guard
-        let assignment = try await assignmentByTestSetupID(testSetupID, on: db),
+        let assignment,
+        // A Class activity's points stay in Chickadee
+        // (docs/assignment-types.md), so its results are never flagged.
+        assignment.assignmentType.pushesGradesToLMS,
         let gradeObjectID = assignment.brightspaceGradeObjectID,
         !gradeObjectID.isEmpty,
-        let course = try await APICourse.find(assignment.courseID, on: db),
+        let course,
         let orgUnitID = course.brightspaceOrgUnitID,
         !orgUnitID.isEmpty,
         // A course on AGS never sends through Valence (docs/lti-1-3.md).
@@ -148,16 +179,57 @@ func requeueForImmediateSync(_ rows: [any BrightSpaceSyncFlaggable], on db: any 
         row.brightspaceSyncPending = true
         row.brightspacePendingSince = Date.distantPast
         row.brightspaceSyncError = nil
-        try await row.save(on: db)
+    }
+    try await writeSyncFlags(of: rows, on: db) { update in
+        update
+            .set("brightspace_sync_pending", to: true)
+            .set("brightspace_pending_since", to: Date.distantPast)
+            .set("brightspace_sync_error", to: SQLLiteral.null)
     }
 }
 
 /// Clears the pending flag on every row in the group (the "nothing to
 /// push" no-op outcome).
 func clearPendingFlag(_ rows: [any BrightSpaceSyncFlaggable], on db: any Database) async throws {
+    for row in rows { row.brightspaceSyncPending = false }
+    try await writeSyncFlags(of: rows, on: db) { update in
+        update.set("brightspace_sync_pending", to: false)
+    }
+}
+
+/// Writes the sync columns that `set` names to every row in `rows`, in one
+/// `UPDATE` per table rather than one save per row: a "Push all" or a sweep
+/// group can hold a whole class. The three flaggable tables share the
+/// column names. The caller has already set the same values on the models.
+private func writeSyncFlags(
+    of rows: [any BrightSpaceSyncFlaggable], on db: any Database,
+    set: (SQLUpdateBuilder) -> SQLUpdateBuilder
+) async throws {
+    guard let sql = db as? (any SQLDatabase) else {
+        throw AppError.internalFailure(reason: "The grade sync flags need a SQL database.")
+    }
+    var resultIDs: [String] = []
+    var overrideIDs: [UUID] = []
+    var clearIDs: [UUID] = []
     for row in rows {
-        row.brightspaceSyncPending = false
-        try await row.save(on: db)
+        if let result = row as? APIResult, let id = result.id {
+            resultIDs.append(id)
+        } else if let override = row as? APIGradeOverride, let id = override.id {
+            overrideIDs.append(id)
+        } else if let clear = row as? APIBrightSpaceGradeClear, let id = clear.id {
+            clearIDs.append(id)
+        } else {
+            try await row.save(on: db)
+        }
+    }
+    for chunk in chunkedForInFilter(resultIDs) {
+        try await set(sql.update(APIResult.schema)).where("id", .in, chunk).run()
+    }
+    for chunk in chunkedForInFilter(overrideIDs) {
+        try await set(sql.update(APIGradeOverride.schema)).where("id", .in, chunk).run()
+    }
+    for chunk in chunkedForInFilter(clearIDs) {
+        try await set(sql.update(APIBrightSpaceGradeClear.schema)).where("id", .in, chunk).run()
     }
 }
 
@@ -168,18 +240,24 @@ func clearPendingFlag(_ rows: [any BrightSpaceSyncFlaggable], on db: any Databas
 /// that previously errored, back-dating `pendingSince` so the next sweep
 /// retries it immediately. The "hard reset" half of "Sync now".
 func requeueErroredGradePushes(courseUUID: UUID, on db: any Database) async throws {
-    let resultKeys = try await courseStudentResultIDs(courseUUID: courseUUID, on: db)
+    let setupIDs = try await courseSetupIDs(courseUUID: courseUUID, on: db)
+    // The join scopes the query by the course's few setup IDs, not by a list of
+    // every submission ID, which passes the driver bind limit for a large
+    // course (#2764). SQL drops the rows with no error; the Swift check also drops
+    // an empty error string, as before.
     let results =
-        resultKeys.isEmpty
+        setupIDs.isEmpty
         ? []
         : try await APIResult.query(on: db)
-            .filter(\.$submissionID ~~ resultKeys)
+            .join(APISubmission.self, on: \APIResult.$submissionID == \APISubmission.$id)
+            .filter(APISubmission.self, \.$testSetupID ~~ setupIDs)
+            .filter(APISubmission.self, \.$kind == APISubmission.Kind.student)
+            .filter(\.$brightspaceSyncError != nil)
             .all()
     try await requeueForImmediateSync(
         results.filter { ($0.brightspaceSyncError ?? "").isEmpty == false }, on: db)
     // Errored override-only pushes (no-submission students) live on the
     // override row, not a result row — re-queue those too.
-    let setupIDs = try await courseSetupIDs(courseUUID: courseUUID, on: db)
     let overrides =
         setupIDs.isEmpty
         ? []
@@ -200,18 +278,6 @@ func requeueErroredGradePushes(courseUUID: UUID, on db: any Database) async thro
             .all()
     try await requeueForImmediateSync(
         clears.filter { ($0.brightspaceSyncError ?? "").isEmpty == false }, on: db)
-}
-
-/// Submission IDs (used as result-query keys) for all student submissions
-/// in the active course's test setups.
-private func courseStudentResultIDs(courseUUID: UUID, on db: any Database) async throws -> [String] {
-    let setupIDs = try await courseSetupIDs(courseUUID: courseUUID, on: db)
-    guard !setupIDs.isEmpty else { return [] }
-    return try await APISubmission.query(on: db)
-        .filter(\.$testSetupID ~~ setupIDs)
-        .filter(\.$kind == APISubmission.Kind.student)
-        .all()
-        .compactMap(\.id)
 }
 
 /// Distinct test setup IDs for the active course's assignments.  Used to

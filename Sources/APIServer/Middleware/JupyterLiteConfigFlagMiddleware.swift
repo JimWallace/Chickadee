@@ -34,6 +34,19 @@ struct JupyterLiteConfigFlagMiddleware: AsyncMiddleware {
     static let serviceWorkerManagerExtension =
         "@jupyterlite/application-extension:service-worker-manager"
 
+    /// The cookie that opts one browser out of the server-backed drive (#469)
+    /// with the value `0`. Any other value, or no cookie, keeps the drive on.
+    static let serverDriveCookie = "ck_server_drive"
+
+    /// The PageConfig option the Chickadee extension reads (serverDrive.ts).
+    static let serverDriveOption = "chickadeeServerDrive"
+
+    /// True unless this browser opted out with `ck_server_drive=0`.
+    /// `Public/notebook.js` (`serverDriveActive`) must read the cookie the same way.
+    static func serverDriveEnabled(_ request: Request) -> Bool {
+        request.cookies[serverDriveCookie]?.string != "0"
+    }
+
     private let publicDirectory: String
 
     init(publicDirectory: String) {
@@ -82,26 +95,36 @@ struct JupyterLiteConfigFlagMiddleware: AsyncMiddleware {
             changed = true
         }
 
-        // The served config now varies by engine (SW enablement), so every
-        // response for this path must mark itself as varying on the User-Agent —
-        // even when nothing changed for this request — or a shared cache could
-        // hand a WebKit body to Chrome (or vice versa).
+        // (3) Server-backed drive (#469) — the default. One browser opts out
+        //     with the `ck_server_drive=0` cookie, which falls back to
+        //     JupyterLite's IndexedDB drive: a comparison and an escape hatch
+        //     while the drive is new. The extension registers its drive only
+        //     when this option is set (serverDrive.ts).
+        if Self.serverDriveEnabled(request) {
+            configData[Self.serverDriveOption] = "true"
+            changed = true
+        }
+
+        // The served config now varies by engine (SW enablement) and by the
+        // server-drive cookie, so every response for this path must mark itself
+        // as varying on both — even when nothing changed for this request — or a
+        // shared cache could hand one browser's body to another.
         guard changed else {
             let response = try await next.respond(to: request)
-            response.headers.add(name: "Vary", value: "User-Agent")
+            response.headers.add(name: "Vary", value: "User-Agent, Cookie")
             return response
         }
 
         json["jupyter-config-data"] = configData
         guard let body = try? JSONSerialization.data(withJSONObject: json) else {
             let response = try await next.respond(to: request)
-            response.headers.add(name: "Vary", value: "User-Agent")
+            response.headers.add(name: "Vary", value: "User-Agent, Cookie")
             return response
         }
         let response = Response(status: .ok, body: .init(data: body))
         response.headers.contentType = .json
         response.headers.replaceOrAdd(name: "Cache-Control", value: "no-cache")
-        response.headers.add(name: "Vary", value: "User-Agent")
+        response.headers.add(name: "Vary", value: "User-Agent, Cookie")
         return response
     }
 }

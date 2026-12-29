@@ -1,3 +1,4 @@
+// @ts-check
 // Multipart form interceptor.
 //
 // All multipart/form-data uploads bypass the hidden _csrf body field because
@@ -39,21 +40,29 @@
     }
 
     document.addEventListener('submit', function (e) {
-        var form = e.target;
+        var form = /** @type {HTMLFormElement} */ (e.target);
         if (!form || form.enctype !== 'multipart/form-data') return;
         if (e.defaultPrevented) return;
         e.preventDefault();
         clearUploadError(form);
         form.dispatchEvent(new CustomEvent('chickadee:before-multipart-submit', { bubbles: false }));
         var csrfToken = ChickadeeUI.getCsrfToken();
-        var btn = e.submitter || form.querySelector('[type="submit"]');
+        // Built before the button is disabled below. `new FormData(form)`
+        // leaves out the submitter, but a native submit sends its name and
+        // value: the hidden draft-action buttons on the create page carry
+        // `draftAction` that way, and without it "Create Blank", "Clear" and
+        // "Create from Assignment" reached the server as a plain save.
+        var body = new FormData(form);
+        var submitter = /** @type {HTMLButtonElement | HTMLInputElement | null} */ (e.submitter);
+        if (submitter && submitter.name) body.append(submitter.name, submitter.value);
+        var btn = submitter || /** @type {HTMLButtonElement | HTMLInputElement | null} */ (form.querySelector('[type="submit"]'));
         if (btn) btn.disabled = true;
         // Respect formaction on the activating submit button (e.g. hidden draft-action buttons).
-        var actionURL = (e.submitter && e.submitter.getAttribute('formaction')) || form.action;
+        var actionURL = (submitter && submitter.getAttribute('formaction')) || form.action;
         fetch(actionURL, {
             method: form.method.toUpperCase() || 'POST',
             headers: { 'x-csrf-token': csrfToken },
-            body: new FormData(form)
+            body: body
         }).then(function (res) {
             if (res.redirected) {
                 window.location.href = res.url;
@@ -68,7 +77,9 @@
             // results.
             return res.text().then(function (html) {
                 if (!res.ok && !html) {
-                    showUploadError(form, 'Upload failed: ' + res.status + ' ' + res.statusText);
+                    // The status goes to the console, not to the page.
+                    console.warn('[multipart-forms] Upload failed with HTTP ' + res.status);
+                    showUploadError(form, 'The upload did not go through. Try again.');
                     if (btn) btn.disabled = false;
                     return;
                 }
@@ -77,7 +88,8 @@
                 document.close();
             });
         }).catch(function (err) {
-            showUploadError(form, 'Upload failed: ' + (err && err.message ? err.message : 'network error'));
+            console.error('[multipart-forms] Upload error:', err);
+            showUploadError(form, 'The upload did not go through. Check the connection and try again.');
             if (btn) btn.disabled = false;
         });
     });

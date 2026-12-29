@@ -105,13 +105,6 @@ enum AvatarStore {
         }
     }
 
-    /// The handle of the bird of the user enrolled in `enrollment`, drawing
-    /// one on first call. For the course pages, which hold the enrollment.
-    static func ensureHandle(for enrollment: APICourseEnrollment, on db: any Database) async throws -> String? {
-        guard let user = try await APIUser.find(enrollment.userID, on: db) else { return nil }
-        return try await ensureHandle(for: user, on: db)
-    }
-
     /// The stored handle of each of `userIDs` that has one. Reads only; for a
     /// list that shows handles without drawing them.
     static func handles(for userIDs: [UUID], on db: any Database) async throws -> [UUID: String] {
@@ -191,22 +184,45 @@ enum AvatarStore {
     /// a past term is a student now, and gets their own ring back (#1756).
     static func courseStaff(among userIDs: [UUID], on db: any Database) async throws -> Set<UUID> {
         guard !userIDs.isEmpty else { return [] }
-        let enrollments = try await APICourseEnrollment.query(on: db)
+        let enrollments = try await currentEnrollments(on: db)
             .filter(\.$userID ~~ userIDs)
-            .join(APICourse.self, on: \APICourseEnrollment.$course.$id == \APICourse.$id)
-            .filter(APICourse.self, \.$isArchived == false)
             .all()
         return Set(enrollments.filter { $0.role >= .ta }.map(\.userID))
     }
 
+    /// Every user who is course staff in at least one course that is not
+    /// archived: `courseStaff(among:)` for a page that lists every user, the
+    /// admin Users list. It sends no user ID list, so the query does not grow
+    /// with the user table (#2777). The role filter runs in SQL; the typed
+    /// `role` check after it keeps the result equal to `courseStaff(among:)`.
+    static func allCourseStaff(on db: any Database) async throws -> Set<UUID> {
+        let staffRoles = CourseRole.allCases.filter { $0 >= .ta }.map(\.rawValue)
+        let enrollments = try await currentEnrollments(on: db)
+            .filter(\.$roleRaw ~~ staffRoles)
+            .all()
+        return Set(enrollments.filter { $0.role >= .ta }.map(\.userID))
+    }
+
+    /// Enrollments in a course that is not archived.
+    private static func currentEnrollments(on db: any Database) -> QueryBuilder<APICourseEnrollment> {
+        APICourseEnrollment.query(on: db)
+            .join(APICourse.self, on: \APICourseEnrollment.$course.$id == \APICourse.$id)
+            .filter(APICourse.self, \.$isArchived == false)
+    }
+
     // MARK: - Coding
+
+    /// One decoder for every spec: a roster page decodes one per row on each
+    /// poll. `JSONDecoder` is `Sendable` and this one is never reconfigured,
+    /// as with `ManifestCodec.decoder`.
+    private static let specDecoder = JSONDecoder()
 
     /// A spec whose stored JSON no longer decodes — a slot renamed, a row
     /// hand-edited — is treated as absent and redrawn rather than crashing a
     /// page. Losing one cosmetic choice beats a 500 on the account page.
     static func decode(_ json: String) -> AvatarSpec? {
         guard let data = json.data(using: .utf8) else { return nil }
-        return try? JSONDecoder().decode(AvatarSpec.self, from: data)
+        return try? specDecoder.decode(AvatarSpec.self, from: data)
     }
 
     static func encode(_ spec: AvatarSpec) -> String? {

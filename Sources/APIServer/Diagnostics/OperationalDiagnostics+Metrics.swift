@@ -7,6 +7,7 @@
 import Core
 import Fluent
 import Foundation
+import SQLKit
 import Vapor
 
 extension OperationalDiagnosticsService {
@@ -142,24 +143,33 @@ extension OperationalDiagnosticsService {
         )
         let window = resolved.window
 
-        // Runner snapshots are pre-aggregated per bucket (in SQL on Postgres).
+        // Runner snapshots are pre-aggregated per bucket in SQL.
         let runners = try await runnerTimeseriesSummaries(window: window, on: req.db)
 
         // Request / job metrics stay a Swift fold over raw rows, but only the
         // columns the accumulators read are hydrated (the window is clamped
         // to 72h, so the row count is bounded).  The per-bucket p95 is why
-        // the fold cannot move into SQL: SQLite has no percentile aggregate,
-        // and Postgres `percentile_disc` picks rank ceil(n·p) (1-based) where
-        // `MetricBucketAccumulators.percentile` picks floor((n−1)·p)
-        // (0-based) — they disagree at e.g. n = 10, so a SQL path would
-        // silently change reported percentiles per backend.  Unordered on
+        // the fold stays in Swift: Postgres `percentile_disc` picks rank
+        // ceil(n·p) (1-based) where `MetricBucketAccumulators.percentile`
+        // picks floor((n−1)·p) (0-based) — they disagree at e.g. n = 10, so a
+        // SQL path would silently change reported percentiles.  Unordered on
         // purpose: the accumulators bucket by index and sort within
         // `percentile95`, so a DB sort here is wasted work.
-        let requestMetrics = try await APIRequestMetric.query(on: req.db)
-            .filter(\.$finishedAt >= window.windowStart)
-            .field(\.$finishedAt)
-            .field(\.$durationMs)
-            .all()
+        //
+        // The request rows decode as plain values through SQLKit: hydrating
+        // each one as a Fluent model costs about 50 µs on the event loop, and
+        // a busy 72-hour window holds tens of thousands
+        // (docs/database-performance.md).
+        let requestTimings: [RequestTiming]
+        guard let sql = req.db as? (any SQLDatabase) else {
+            throw AppError.internalFailure(reason: "The request timing series needs a SQL database.")
+        }
+        requestTimings = try await sql.select()
+            .column("finished_at")
+            .column("duration_ms")
+            .from(APIRequestMetric.schema)
+            .where("finished_at", .greaterThanOrEqual, window.windowStart)
+            .all(decoding: RequestTiming.self)
 
         let jobMetrics = try await JobExecutionMetric.query(on: req.db)
             .filter(\.$completedAt >= window.windowStart)
@@ -169,7 +179,7 @@ extension OperationalDiagnosticsService {
             .field(\.$executionMs)
             .all()
 
-        let requests = MetricBucketAccumulators.accumulateRequestMetrics(requestMetrics, window: window)
+        let requests = MetricBucketAccumulators.accumulateRequestTimings(requestTimings, window: window)
         let jobs = MetricBucketAccumulators.accumulateJobMetrics(jobMetrics, window: window)
 
         return InternalMetricsTimeSeriesResponse(
@@ -248,8 +258,11 @@ extension OperationalDiagnosticsService {
         // The result view's status poll is the same amplification from the
         // other side: `Public/app.js` polls `GET /api/v1/submissions/<id>`
         // every two seconds while a submission is pending, which during a
-        // deadline is the highest-frequency request the server takes.
-        // `HotPathRequestStats` still counts all three routes in memory.
+        // deadline is the highest-frequency request the server takes. A live
+        // leaderboard is the same again in a lecture: every viewer refreshes
+        // it every 5 s, and most refreshes are answered 304. A built board
+        // (200) still records. `HotPathRequestStats` still counts all four
+        // routes in memory.
         if let route = HotPathRoute(method: method, path: path), route.isRoutineSuccess(statusCode: statusCode) {
             return false
         }

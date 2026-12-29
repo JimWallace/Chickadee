@@ -57,7 +57,7 @@ import VaporTesting
         try await setup.save(on: app.db)
         let assignment = APIAssignment(
             testSetupID: setupID, title: "Cohort Lab",
-            dueAt: nil, isOpen: true, deadlineOverrideActive: false, courseID: courseID)
+            dueAt: nil, visibility: .open, deadlineOverrideActive: false, courseID: courseID)
         try await assignment.save(on: app.db)
 
         let draftID = "dslfdraft_\(UUID().uuidString.prefix(8))"
@@ -161,8 +161,7 @@ import VaporTesting
     @Test func setDatasetCarriesTheStoredLibraryFieldsThroughAnEdit() async throws {
         try await withApp(app) { app in
             let fx = try await fixture(datasets: attachedSpec)
-            let context = ToolContext(
-                request: makeTestRequest(on: app), subject: "dslf_inst", grantedScopes: [.read, .write])
+            let context = mcpContext(app, subject: "dslf_inst")
             _ = try await SetDatasetTool().execute(
                 SetDatasetTool.Input(
                     assignmentPublicID: fx.assignment.publicID, filename: "cases.csv", sampleSize: 3,

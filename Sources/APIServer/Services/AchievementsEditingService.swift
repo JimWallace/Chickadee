@@ -77,6 +77,13 @@ struct AchievementRow: Codable, Sendable {
     var points: Int?
     /// record: raw `RecordDimension`.
     var recordDimension: String?
+    /// Raw `RewardType`: what the row awards. Absent = the scope's default
+    /// (badge, points or title). `wardrobe` is for an individual row only
+    /// (docs/achievement-rewards.md, decision 4).
+    var rewardType: String?
+    /// `wardrobe` only: the `WardrobeItem` raw value granted, one of
+    /// `WardrobeItem.grantable`.
+    var rewardItem: String?
 
     init(
         id: String? = nil,
@@ -87,7 +94,9 @@ struct AchievementRow: Codable, Sendable {
         conditions: [ConditionRow]? = nil,
         classPercent: Double? = nil,
         points: Int? = nil,
-        recordDimension: String? = nil
+        recordDimension: String? = nil,
+        rewardType: String? = nil,
+        rewardItem: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -98,6 +107,8 @@ struct AchievementRow: Codable, Sendable {
         self.classPercent = classPercent
         self.points = points
         self.recordDimension = recordDimension
+        self.rewardType = rewardType
+        self.rewardItem = rewardItem
     }
 }
 
@@ -107,7 +118,7 @@ enum AchievementsEditing {
     // MARK: - Row → domain
 
     /// Validates one assignment editor row and projects it into the domain
-    /// `Achievement`. Throws `WebAssignmentError.invalidParameter` for bad
+    /// `Achievement`. Throws `AppError.invalidParameter` for bad
     /// input.
     static func achievement(from input: AchievementRow) throws -> Achievement {
         try achievement(from: input, at: .assignment)
@@ -120,10 +131,10 @@ enum AchievementsEditing {
     static func achievement(from input: AchievementRow, at level: AchievementLevel) throws -> Achievement {
         let name = input.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
-            throw WebAssignmentError.invalidParameter(name: "name", reason: "Name must not be empty.")
+            throw AppError.invalidParameter(name: "name", reason: "Name must not be empty.")
         }
         guard let scope = AchievementScope(rawValue: input.scope) else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "scope", reason: "Unknown scope '\(input.scope)'.")
         }
         let id = newID(input.id)
@@ -134,6 +145,7 @@ enum AchievementsEditing {
         try validateLevel(
             of: rawConditions.compactMap { AchievementSignal(rawValue: $0.signal) }, name: name, at: level)
         let conditions = try rawConditions.map(condition(from:))
+        let rewardType = try Self.rewardType(of: input, name: name, scope: scope, at: level)
         switch level {
         case .assignment:
             break
@@ -141,7 +153,7 @@ enum AchievementsEditing {
             return try courseAchievement(
                 id: id, name: name, detail: cleanDetail, scope: scope, match: match, conditions: conditions)
         case .site:
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "level", reason: "Site achievements are defined in code, so no editor saves one.")
         }
 
@@ -150,25 +162,28 @@ enum AchievementsEditing {
         // never fire for anyone. Refuse it here: the editor hides the option
         // off-scope, but MCP writes the row as JSON and has no dropdown.
         if scope != .classWide, let offending = conditions.first(where: \.signal.readsTheWholeClass) {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "signal",
                 reason: "'\(offending.signal.rawValue)' reads the whole class, so it can only be "
                     + "used on an achievement awarded to the class together.")
         }
         switch scope {
         case .individual:
+            let reward =
+                rewardType == .wardrobe
+                ? AchievementReward(type: .wardrobe, label: name, item: try grantableItem(input.rewardItem, name: name))
+                : AchievementReward(type: .badge, label: name)
             return Achievement(
                 id: id, name: name, detail: cleanDetail, scope: .individual,
-                conditions: conditions, match: match,
-                reward: AchievementReward(type: .badge, label: name))
+                conditions: conditions, match: match, reward: reward)
         case .classWide:
             guard let classPercent = input.classPercent, (0...100).contains(classPercent) else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "classPercent", reason: "Class share must be 0–100.")
             }
             let points = input.points ?? 0
             guard points >= 0 else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "points", reason: "Bonus points must be ≥ 0.")
             }
             let goal = Achievement(
@@ -183,7 +198,7 @@ enum AchievementsEditing {
             // class's coverage union.  Richer goals used to save fine and then
             // be silently mis-evaluated as grade-only (audit A4).
             guard goal.isSweepEvaluableClassGoal else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "conditions",
                     reason: "A class goal supports at most one condition, and it must be "
                         + "'grade at least X%' or 'items covered at least N'. "
@@ -196,13 +211,13 @@ enum AchievementsEditing {
             // a question for the author, not a silent "first to solve"
             // (audit A17).  The web form always sends one; an MCP agent may not.
             guard let raw = input.recordDimension, !raw.isEmpty else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "recordDimension",
                     reason: "A record needs a record dimension: one of "
                         + RecordDimension.allCases.map(\.rawValue).joined(separator: ", ") + ".")
             }
             guard let dim = RecordDimension(rawValue: raw) else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "recordDimension",
                     reason: "Unknown record dimension '\(raw)'.")
             }
@@ -213,13 +228,59 @@ enum AchievementsEditing {
         }
     }
 
+    /// `wardrobe` when a row asks for a wardrobe item, or nil for the scope's
+    /// own reward.
+    /// A wardrobe item is an individual assignment achievement's reward only
+    /// (docs/achievement-rewards.md, decision 4): a record moves between
+    /// holders and an item is sticky, so a record refuses it; a class goal's
+    /// "also grant" and a course achievement's item are later slices.
+    private static func rewardType(
+        of input: AchievementRow, name: String, scope: AchievementScope, at level: AchievementLevel
+    ) throws -> RewardType? {
+        guard let raw = input.rewardType, !raw.isEmpty else { return nil }
+        guard let type = RewardType(rawValue: raw) else {
+            throw AppError.invalidParameter(
+                name: "rewardType",
+                reason: "Unknown reward type '\(raw)'. Use one of "
+                    + RewardType.allCases.map(\.rawValue).joined(separator: ", ") + ".")
+        }
+        // Every other type is the scope's own, which the scope decides, so a
+        // row read back from get_achievements saves unchanged.
+        guard type == .wardrobe else { return nil }
+        guard scope == .individual, level == .assignment else {
+            let reason =
+                scope == .record
+                ? "A record moves between holders and a wardrobe item is kept, so a record cannot grant one."
+                : "Only an individual achievement on an assignment can grant a wardrobe item."
+            throw AppError.invalidParameter(name: "rewardType", reason: "'\(name)': " + reason)
+        }
+        return type
+    }
+
+    /// The item a wardrobe reward names, which must be grantable: an item a
+    /// built-in rule earns, or a found item, is refused, so the "how you
+    /// earned it" text stays true.
+    private static func grantableItem(_ raw: String?, name: String) throws -> String {
+        let choices = WardrobeItem.grantable.map(\.rawValue).joined(separator: ", ")
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            throw AppError.invalidParameter(
+                name: "rewardItem", reason: "'\(name)' grants a wardrobe item, so it needs one of: \(choices).")
+        }
+        guard let item = WardrobeItem(rawValue: raw), WardrobeItem.grantable.contains(item) else {
+            throw AppError.invalidParameter(
+                name: "rewardItem",
+                reason: "'\(raw)' is not an item an achievement can grant. Use one of: \(choices).")
+        }
+        return item.rawValue
+    }
+
     private static func condition(from input: ConditionRow) throws -> AchievementCondition {
         guard let signal = AchievementSignal(rawValue: input.signal) else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "signal", reason: "Unknown condition signal '\(input.signal)'.")
         }
         guard let comparator = ConditionComparator(rawValue: input.comparator) else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "comparator", reason: "Unknown comparator '\(input.comparator)'.")
         }
         if signal.readsTheCourse {
@@ -228,7 +289,7 @@ enum AchievementsEditing {
         if signal == .testPass {
             let ref = (input.testRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !ref.isEmpty else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "testRef", reason: "A 'test passes' condition needs a test filename.")
             }
             return AchievementCondition(
@@ -239,7 +300,7 @@ enum AchievementsEditing {
             let ref = (input.sectionRef ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let count = input.value ?? 0
             guard count >= 0 else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "value", reason: "Value must not be negative.")
             }
             return AchievementCondition(
@@ -251,11 +312,11 @@ enum AchievementsEditing {
         let value = input.value ?? 0
         if signal == .grade || signal == .gradeJumpPercent || signal == .classCoverage {
             guard (0...100).contains(value) else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "value", reason: "A percent value must be 0–100.")
             }
         } else if value < 0 {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "value", reason: "Value must not be negative.")
         }
         return AchievementCondition(signal: signal, comparator: comparator, value: value)
@@ -272,7 +333,7 @@ enum AchievementsEditing {
                 + "used on a course achievement."
             : "'\(offending.rawValue)' reads one assignment, so a course achievement cannot use it. "
                 + "Use a course signal, such as 'assignmentsFullMarks'."
-        throw WebAssignmentError.invalidParameter(name: "signal", reason: "'\(name)': " + reason)
+        throw AppError.invalidParameter(name: "signal", reason: "'\(name)': " + reason)
     }
 
     private static func newID(_ id: String?) -> String {
@@ -292,7 +353,9 @@ enum AchievementsEditing {
             conditions: a.conditions.map(conditionRow(from:)),
             classPercent: a.classFraction.map { $0 * 100 },
             points: a.reward.points,
-            recordDimension: a.recordDimension?.rawValue)
+            recordDimension: a.recordDimension?.rawValue,
+            rewardType: a.reward.type.rawValue,
+            rewardItem: a.reward.item)
     }
 
     private static func conditionRow(from c: AchievementCondition) -> ConditionRow {
@@ -400,16 +463,32 @@ enum AchievementsEditing {
     ///   the whole assignment.
     private static func validateEvaluableShape(_ achievement: Achievement) throws {
         switch (achievement.scope, achievement.reward.type) {
-        case (.individual, .badge), (.classWide, .points), (.record, _):
+        case (.individual, .badge), (.classWide, .points), (.record, .badge), (.record, .title),
+            (.record, .points):
             break
+        case (.individual, .wardrobe):
+            // A hand-authored manifest can name any item; only a grantable
+            // one is granted, so any other would never be.
+            guard achievement.reward.wardrobeItem != nil else {
+                throw AppError.invalidParameter(
+                    name: "rewardItem",
+                    reason: "'\(achievement.name)' grants '\(achievement.reward.item ?? "")', which is not an "
+                        + "item an achievement can grant. Use one of: "
+                        + WardrobeItem.grantable.map(\.rawValue).joined(separator: ", ") + ".")
+            }
+        case (.classWide, .wardrobe), (.record, .wardrobe):
+            throw AppError.invalidParameter(
+                name: "rewardType",
+                reason: "'\(achievement.name)' grants a wardrobe item, which only an individual "
+                    + "achievement can do.")
         case (.individual, .title), (.individual, .points):
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "reward",
                 reason: "'\(achievement.name)' is an individual achievement with a "
                     + "'\(achievement.reward.type.rawValue)' reward. An individual achievement "
                     + "is a badge; a title belongs to a record and points to a class goal.")
         case (.classWide, .badge), (.classWide, .title):
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "reward",
                 reason: "'\(achievement.name)' is a class goal with a "
                     + "'\(achievement.reward.type.rawValue)' reward. A class goal awards points.")
@@ -425,7 +504,7 @@ enum AchievementsEditing {
                 continue
             case .grade, .attempts, .executionTimeMs, .gradeJumpPercent, .standing, .matchesWon,
                 .classCoverage:
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "target",
                     reason: "'\(achievement.name)' puts a target on a '\(condition.signal.rawValue)' "
                         + "condition, which reads the whole assignment. Only 'testPass' (a test) "
@@ -443,7 +522,7 @@ enum AchievementsEditing {
         var seen = Set<String>()
         for achievement in achievements {
             guard seen.insert(achievement.id).inserted else {
-                throw WebAssignmentError.invalidParameter(
+                throw AppError.invalidParameter(
                     name: "id", reason: "Duplicate achievement id '\(achievement.id)'.")
             }
             try validateEvaluableShape(achievement)
@@ -463,7 +542,7 @@ enum AchievementsEditing {
                 case .testPass:
                     guard let ref = condition.target?.ref, validRefs.contains(ref) else {
                         let ref = condition.target?.ref ?? ""
-                        throw WebAssignmentError.invalidParameter(
+                        throw AppError.invalidParameter(
                             name: "testRef",
                             reason: "'\(ref)' doesn't match any test in this suite. "
                                 + "Use the test's script filename (e.g. secrettest_x.py) "
@@ -476,7 +555,7 @@ enum AchievementsEditing {
                     // audit A1/A17 closed for `testPass` refs.
                     guard let ref = condition.target?.ref else { continue }
                     guard sectionIDs.contains(ref) else {
-                        throw WebAssignmentError.invalidParameter(
+                        throw AppError.invalidParameter(
                             name: "sectionRef",
                             reason: "'\(achievement.name)' points at suite section '\(ref)', which "
                                 + "this assignment does not have — a deleted section leaves a rule "

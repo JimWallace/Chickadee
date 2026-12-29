@@ -1,3 +1,4 @@
+// @ts-check
 // Public/inplace-forms.js
 //
 // Keeps the workbench's left pane on the left pane.
@@ -70,7 +71,8 @@
             return { body: fd, headers: {} };
         }
         return {
-            body: new URLSearchParams(fd),
+            // URLSearchParams accepts FormData at run time; the DOM lib types reject File entries.
+            body: new URLSearchParams(/** @type {any} */ (fd)),
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
         };
     }
@@ -97,6 +99,12 @@
 
         var req = requestFor(form);
         req.headers['x-csrf-token'] = ChickadeeUI.getCsrfToken();
+        // Tells the server that this submit stays in the pane. A save handler
+        // that redirects to the Overview sets a one-shot notice for it; this
+        // pane never goes there, so the server sets none, and a later Overview
+        // visit does not show a stale "Saved X" (#3040). The name must match
+        // `Request.inPlaceSaveHeader`; OverviewNoticeInPlaceTests checks it.
+        req.headers['X-Chickadee-Inplace'] = '1';
 
         return fetch(form.action, {
             method: (form.method || 'POST').toUpperCase(),
@@ -117,13 +125,17 @@
                 return true;
             }
             return res.text().then(function (text) {
-                showError(form, 'Save failed: ' + res.status + ' '
-                    + (ChickadeeUI.extractErrorMessage(text) || res.statusText));
+                // The handler's reason, else a plain next step. The status
+                // goes to the console only (UI audit #3424).
+                console.warn('[inplace-forms] Save failed with HTTP ' + res.status);
+                showError(form, 'Save failed: ' + ChickadeeUI.errorMessage(text));
                 if (submitter) submitter.disabled = false;
                 return false;
             });
         }).catch(function (err) {
-            showError(form, 'Save failed: ' + ((err && err.message) || 'network error'));
+            console.error('[inplace-forms] Save error:', err);
+            showError(form, 'Save failed: ' + (err instanceof TypeError
+                ? ChickadeeUI.NETWORK_TEXT : ChickadeeUI.RETRY_TEXT));
             if (submitter) submitter.disabled = false;
             return false;
         });
@@ -136,7 +148,7 @@
     // `e.defaultPrevented`, so preventing here is all it takes to keep the two
     // from both firing.
     document.addEventListener('submit', function (e) {
-        var form = e.target;
+        var form = /** @type {HTMLFormElement} */ (e.target);
         if (!form || typeof form.matches !== 'function') return;
         if (!form.matches('[data-ck-inplace]')) return;
         if (e.defaultPrevented) return;

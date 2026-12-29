@@ -88,6 +88,7 @@ struct InstructorDashboardRoutes: RouteCollection {
         r.post(":assignmentID", "brightspace", use: saveBrightSpaceGradeObjectID)
         r.post(":assignmentID", "secret-reveal", use: saveSecretRevealSetting)
         r.post(":assignmentID", "concept", use: saveConceptSetting)
+        r.post(":assignmentID", "assignment-type", use: saveAssignmentType)
         r.post(":assignmentID", "ai-feedback", use: saveAIFeedbackSetting)
         r.get(":assignmentID", "feedback", use: feedbackReviewPage)
         r.post(":assignmentID", "feedback", use: saveFeedbackReview)
@@ -130,7 +131,15 @@ struct InstructorDashboardRoutes: RouteCollection {
             }
         }
 
+        let allContentItems = try await loadCourseContentItems(
+            req: req, activeCourseUUID: courseState.activeCourseUUID)
+        // A lecture notebook's setup has no assignment row, so the list would
+        // show it as an unpublished draft. Its item is the row instead
+        // (docs/lecture-notebooks.md). Read from the items this page loads
+        // anyway, so the filter costs no statement.
+        let lectureSetupIDs = Set(allContentItems.compactMap(\.lectureTestSetupID))
         let allSetups = try await loadCourseSetups(req: req, activeCourseUUID: courseState.activeCourseUUID)
+            .filter { !lectureSetupIDs.contains($0.id ?? "") }
         let allAssignments = try await loadCourseAssignments(req: req, activeCourseUUID: courseState.activeCourseUUID)
         let assignmentBySetup = Dictionary(
             allAssignments.map { ($0.testSetupID, $0) },
@@ -145,18 +154,9 @@ struct InstructorDashboardRoutes: RouteCollection {
 
         let roster: CourseRosterData
         if let activeCourseUUID = courseState.activeCourseUUID {
-            roster = try await buildCourseRoster(
-                req: req,
-                activeCourseUUID: activeCourseUUID,
-                activeCourseKey: courseState.active?.urlKey ?? "",
-                fmt: fmt
-            )
+            roster = try await loadCourseRosterCounts(req: req, activeCourseUUID: activeCourseUUID)
         } else {
-            roster = CourseRosterData(
-                enrolledStudents: [],
-                enrolledStudentIDs: [],
-                enrolledStudentCount: 0
-            )
+            roster = CourseRosterData(enrolledStudentIDs: [], enrolledStudentCount: 0)
         }
 
         let uniqueSubmittersBySetup = try await loadUniqueSubmittersBySetup(
@@ -175,8 +175,6 @@ struct InstructorDashboardRoutes: RouteCollection {
             fmt: fmt
         )
         let allSections = try await loadCourseSections(req: req, activeCourseUUID: courseState.activeCourseUUID)
-        let allContentItems = try await loadCourseContentItems(
-            req: req, activeCourseUUID: courseState.activeCourseUUID)
         let setupByID: [String: APITestSetup] = Dictionary(
             uniqueKeysWithValues: allSetups.compactMap { setup in setup.id.map { ($0, setup) } })
         let sectionByPublicID: [String: UUID] = Dictionary(
@@ -188,9 +186,13 @@ struct InstructorDashboardRoutes: RouteCollection {
         )
         // Merge each section's assignment + content lanes into one interleaved,
         // drag-orderable item list (unpublished drafts trail the ungrouped bucket).
+        let assignmentPublicIDByID: [UUID: String] = Dictionary(
+            allAssignments.compactMap { a in a.id.map { ($0, a.publicID) } },
+            uniquingKeysWith: { first, _ in first })
         let (sectionContexts, ungroupedItems) = buildInstructorSectionItems(
             assignmentRows: unsortedRows,
             contentItems: allContentItems,
+            assignmentPublicIDByID: assignmentPublicIDByID,
             allSections: allSections,
             sectionByPublicID: sectionByPublicID,
             setupByID: setupByID,
@@ -200,6 +202,11 @@ struct InstructorDashboardRoutes: RouteCollection {
         let hasSections = !allSections.isEmpty
         let hasUngrouped = !ungroupedItems.isEmpty
         let page = try await PageRequestContext.courseAware(req)
+        // On a page navigation, always consume the one-shot session notice,
+        // even when a query notice wins, so it cannot show up again on a later,
+        // unrelated visit. A background `fetch` leaves it for the page.
+        let sessionNotice = req.takeOverviewNotice()
+        let notice = req.query[String.self, at: "notice"] ?? sessionNotice
         return try await HTMLResponse {
             AssignmentsPage(
                 page: page,
@@ -208,20 +215,33 @@ struct InstructorDashboardRoutes: RouteCollection {
                 hasSections: hasSections,
                 showUngroupedBlock: hasUngrouped || !hasSections,
                 showEmptyMessage: !hasSections && !hasUngrouped,
-                enrolledStudentCount: roster.enrolledStudentCount)
+                enrolledStudentCount: roster.enrolledStudentCount,
+                attachTargets: Self.attachTargets(sections: sectionContexts, ungroupedItems: ungroupedItems),
+                flash: FlashMessages(notice: notice))
         }.encodeResponse(for: req)
+    }
+
+    /// The published assignments a material can be attached to, in the order
+    /// the dashboard lists them.
+    static func attachTargets(
+        sections: [CourseSectionRow], ungroupedItems: [InstructorSectionItem]
+    ) -> [AssignmentAttachTarget] {
+        (sections.flatMap(\.items) + ungroupedItems).compactMap { item in
+            guard let row = item.row, let publicID = row.assignmentID else { return nil }
+            return AssignmentAttachTarget(publicID: publicID, title: row.title ?? publicID)
+        }
     }
 
     // MARK: - POST /instructor/:assignmentID/open
 
     @Sendable
     func openAssignment(req: Request) async throws -> Response {
-        let assignment = try await loadAssignmentForWrite(req, atLeast: DashboardRoleFloor.assignmentLifecycle)
+        let assignment = try await loadAssignmentForWrite(req, atLeast: CourseRoleFloor.assignmentLifecycle)
         do {
             try await AssignmentAuthoringService.setOpenState(
                 assignment, open: true, audit: .web(req), on: req.db)
         } catch AssignmentAuthoringError.validationNotPassed {
-            throw WebAssignmentError.validationRequired(
+            throw AppError.validationRequired(
                 reason: "Assignment cannot be opened until runner validation passes."
             )
         }
@@ -280,7 +300,7 @@ struct InstructorDashboardRoutes: RouteCollection {
         do {
             return try parse()
         } catch {
-            throw WebAssignmentError.invalidParameter(name: name, reason: error.reason)
+            throw AppError.invalidParameter(name: name, reason: error.reason)
         }
     }
 
@@ -299,15 +319,15 @@ struct InstructorDashboardRoutes: RouteCollection {
                 caller: caller, courseID: courseID, atLeast: SortOrderRenumbering.roleFloor, db: req.db)
         }
         guard let courseID = courses.first else {
-            throw WebAssignmentError.invalidParameter(name: name, reason: ReorderError.unknownItem.reason)
+            throw AppError.invalidParameter(name: name, reason: ReorderError.unknownItem.reason)
         }
         guard courses.count == 1 else {
-            throw WebAssignmentError.invalidParameter(name: name, reason: ReorderError.mixedSections.reason)
+            throw AppError.invalidParameter(name: name, reason: ReorderError.mixedSections.reason)
         }
         do {
             _ = try await SortOrderRenumbering.renumberSectionItems(items, inCourse: courseID, on: req.db)
         } catch let error as ReorderError {
-            throw WebAssignmentError.invalidParameter(name: name, reason: error.reason)
+            throw AppError.invalidParameter(name: name, reason: error.reason)
         }
     }
 
@@ -319,11 +339,11 @@ struct InstructorDashboardRoutes: RouteCollection {
             var status: String
         }
 
-        let assignment = try await loadAssignmentForWrite(req, atLeast: DashboardRoleFloor.assignmentLifecycle)
+        let assignment = try await loadAssignmentForWrite(req, atLeast: CourseRoleFloor.assignmentLifecycle)
 
         let body = try await req.decodeContent(StatusBody.self)
         guard let visibility = AssignmentVisibility(rawValue: body.status) else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "status",
                 reason: "unsupported status '\(body.status)'"
             )
@@ -332,7 +352,7 @@ struct InstructorDashboardRoutes: RouteCollection {
             try await AssignmentAuthoringService.setVisibility(
                 assignment, visibility, audit: .web(req), on: req.db)
         } catch AssignmentAuthoringError.validationNotPassed {
-            throw WebAssignmentError.validationRequired(
+            throw AppError.validationRequired(
                 reason: "Assignment cannot be opened until runner validation passes."
             )
         }
@@ -343,7 +363,7 @@ struct InstructorDashboardRoutes: RouteCollection {
 
     @Sendable
     func closeAssignment(req: Request) async throws -> Response {
-        let assignment = try await loadAssignmentForWrite(req, atLeast: DashboardRoleFloor.assignmentLifecycle)
+        let assignment = try await loadAssignmentForWrite(req, atLeast: CourseRoleFloor.assignmentLifecycle)
         try await AssignmentAuthoringService.setOpenState(
             assignment, open: false, audit: .web(req), on: req.db)
         return req.redirect(to: "/instructor")
@@ -367,16 +387,22 @@ struct InstructorDashboardRoutes: RouteCollection {
         // Cloning creates a *new* assignment (course structure), so it's
         // instructor-only — unlike the content edits this loader defaults to .ta.
         let (source, sourceSetup) = try await loadAssignmentAndSetupForWrite(
-            req, atLeast: DashboardRoleFloor.createAssignment)
-        let cloned = try await AssignmentAuthoringService.cloneAssignment(
-            source: source,
-            sourceSetup: sourceSetup,
-            newTitle: "\(source.title) (Copy)",
-            targetCourseID: source.courseID,
-            directories: AuthoringDirectories(
-                setups: req.application.testSetupsDirectory,
-                submissions: req.application.submissionsDirectory),
-            on: req.db)
+            req, atLeast: CourseRoleFloor.createAssignment)
+        // Every row goes in one transaction, as in the course clone. A clone
+        // that fails after it saves the new setup row rolls that row back,
+        // and the service removes the files it copied (#3214).
+        let directories = AuthoringDirectories(
+            setups: req.application.testSetupsDirectory,
+            submissions: req.application.submissionsDirectory)
+        let cloned = try await req.db.transaction { db in
+            try await AssignmentAuthoringService.cloneAssignment(
+                source: source,
+                sourceSetup: sourceSetup,
+                newTitle: "\(source.title) (Copy)",
+                targetCourseID: source.courseID,
+                directories: directories,
+                on: db)
+        }
         await AuditLogger.recordAssignmentLifecycle(
             .assignmentCloned, assignment: cloned.assignment,
             metadata: ["source_assignment": source.publicID, "title": cloned.assignment.title],
@@ -389,7 +415,7 @@ struct InstructorDashboardRoutes: RouteCollection {
 
     @Sendable
     func saveBrightSpaceGradeObjectID(req: Request) async throws -> Response {
-        let assignment = try await loadAssignmentForWrite(req, atLeast: .instructor)
+        let assignment = try await loadAssignmentForWrite(req, atLeast: CourseRoleFloor.brightSpaceBinding)
         struct BSBody: Content {
             var gradeObjectID: String?
             /// "brightspace" → return to the BrightSpace tab (mapping table);
@@ -429,51 +455,30 @@ struct InstructorDashboardRoutes: RouteCollection {
 
     @Sendable
     func deleteAssignment(req: Request) async throws -> Response {
-        let assignment = try await loadAssignmentForWrite(req, atLeast: DashboardRoleFloor.assignmentLifecycle)
-        let setupID = assignment.testSetupID
-
-        // Delete related submissions and their result rows for this setup.
-        let submissions = try await APISubmission.query(on: req.db)
-            .filter(\.$testSetupID == setupID)
-            .all()
-        let submissionIDs = submissions.compactMap(\.id)
-        if !submissionIDs.isEmpty {
-            try await APIResult.query(on: req.db)
-                .filter(\.$submissionID ~~ submissionIDs)
-                .delete()
-            // Variant rows must go before their submissions: the FK is
-            // `.setNull`, so deleting the submissions first would leave the
-            // batch as unlinked rows for a setup that no longer exists.
-            try await ValidationVariant.query(on: req.db)
-                .filter(\.$testSetupID == setupID)
-                .delete()
-            try await APISubmission.query(on: req.db)
-                .filter(\.$id ~~ submissionIDs)
-                .delete()
+        let assignment = try await loadAssignmentForWrite(req, atLeast: CourseRoleFloor.assignmentLifecycle)
+        // Every row goes in one transaction, and the files go only after it
+        // commits (#2766). A failure midway rolls back every row, and the
+        // rows still name files that are still on disk.
+        let removed = try await req.db.transaction { db in
+            try await AssignmentDeletion.deleteRows(of: assignment, on: db)
         }
-        // The awards this assignment's work earned go with that work.
-        try await AchievementAwardStore.deleteAwards(forTestSetups: [setupID], on: req.db)
-
-        // Delete setup artifacts and setup row so it disappears from the assignments list.
-        if let setup = try await APITestSetup.find(setupID, on: req.db) {
-            try? FileManager.default.removeItem(atPath: setup.zipPath)
-            if let notebookPath = setup.notebookPath, !notebookPath.isEmpty {
-                try? FileManager.default.removeItem(atPath: notebookPath)
-            }
-            removeMaterializedNotebookFiles(req: req, setupID: setupID)
-            try await setup.delete(on: req.db)
+        for path in removed.filePaths {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        if removed.setupDeleted {
+            removeMaterializedNotebookFiles(req: req, setupID: assignment.testSetupID)
         }
 
-        // Recorded BEFORE the row goes: after the delete there is no assignment
-        // to attribute the event to, and no version row survives either — this
-        // is the only trace that the assignment ever existed.
+        // Recorded after the commit, so a delete that rolled back leaves no
+        // false trace. The in-memory model still carries the title and the
+        // course, and no version row survives the delete: this is the only
+        // trace that the assignment ever existed.
         await AuditLogger.recordAssignmentLifecycle(
             .assignmentDeleted, assignment: assignment,
             metadata: [
                 "title": assignment.title,
-                "submissions_deleted": String(submissionIDs.count),
+                "submissions_deleted": String(removed.submissionCount),
             ], on: req)
-        try await assignment.delete(on: req.db)
         return req.redirect(to: "/instructor")
     }
 
@@ -484,20 +489,20 @@ struct InstructorDashboardRoutes: RouteCollection {
         let caller = try req.auth.require(APIUser.self)
         let setupID = req.parameters.get("setupID") ?? ""
         guard let setup = try await APITestSetup.find(setupID, on: req.db) else {
-            throw WebAssignmentError.notFound(resource: "Test setup '\(setupID)'")
+            throw AppError.notFound(resource: "Test setup '\(setupID)'")
         }
         // Scope the delete to the setup's own course (the :setupID param-taking
         // route is otherwise drivable cross-course / against an archived course;
         // the active-course group gate can't see the setup's course) (#417 Slice D).
         try await requireCourseWriteAccess(
-            caller: caller, courseID: setup.courseID, atLeast: DashboardRoleFloor.assignmentLifecycle, db: req.db)
+            caller: caller, courseID: setup.courseID, atLeast: CourseRoleFloor.assignmentLifecycle, db: req.db)
         // Only allow deleting setups that have no associated assignment.
         let hasAssignment =
             try await APIAssignment.query(on: req.db)
             .filter(\.$testSetupID == setupID)
             .count() > 0
         guard !hasAssignment else {
-            throw WebAssignmentError.conflict(
+            throw AppError.conflict(
                 reason: "Test setup '\(setupID)' has a published assignment and cannot be deleted from this endpoint."
             )
         }
@@ -634,6 +639,8 @@ struct InstructorDashboardRoutes: RouteCollection {
                     SelectOption(value: $0.rawValue, label: $0.displayName, selected: assignment.concept == $0)
                 },
             conceptRingPhrase: assignment.concept?.ringPhrase,
+            assignmentTypeOptions: AssignmentTypeRules.options(selected: assignment.assignmentType),
+            assignmentTypeRules: AssignmentTypeRules.summary(for: assignment.assignmentType),
             aiFeedback: try await APICourse.find(assignment.courseID, on: req.db)?.aiFeedbackEnabled == true
                 ? AIFeedbackSetting(enabled: assignment.aiFeedbackEnabled == true) : nil,
             timeLimitSeconds: manifest?.timeLimitSeconds ?? 10,

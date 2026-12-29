@@ -97,7 +97,7 @@ import VaporTesting
     // MARK: - The freeze re-pushes
 
     @Test func freezingAPointsGoalRequeuesEveryGradePush() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             try await seedClassGoalAssignment(
                 prefix: "bfz", dueAt: Date().addingTimeInterval(-3600), on: app)
 
@@ -123,7 +123,7 @@ import VaporTesting
     /// The sweep never re-opens a locked snapshot, so the re-push fires exactly
     /// once in an assignment's life — not on every 5-minute sweep forever.
     @Test func theFreezeRequeuesOnlyOnce() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             try await seedClassGoalAssignment(
                 prefix: "bonce", dueAt: Date().addingTimeInterval(-3600), on: app)
 
@@ -144,10 +144,32 @@ import VaporTesting
         }
     }
 
+    /// A course that sends its grades through LTI AGS gets the same re-push,
+    /// on the AGS queue (`requestGradePush(.allStudents)`). The tests above
+    /// read only the BrightSpace flag, so a mutant that removed the AGS call
+    /// survived them, and an AGS course would keep each early bonus.
+    @Test func freezingAPointsGoalQueuesTheClassForTheAGSPush() async throws {
+        try await withTestApp { app in
+            try await seedClassGoalAssignment(
+                prefix: "bags", dueAt: Date().addingTimeInterval(-3600), wiredToLEARN: false, on: app)
+            let course = try #require(
+                try await APICourse.find(try await app.testCourseID(enrollmentMode: .auto), on: app.db))
+            course.ltiGradesEnabled = true
+            course.ltiPlatformID = UUID()
+            try await course.save(on: app.db)
+
+            _ = try await evaluateClassGoalAchievements(on: app.db, logger: app.logger)
+
+            let queued = try await APILTIGradeSync.query(on: app.db).filter(\.$testSetupID == "bags_setup").all()
+            #expect(queued.count == 1)
+            #expect(queued.first?.pending == true)
+        }
+    }
+
     // MARK: - What must NOT re-queue
 
     @Test func aLiveGoalDoesNotRequeue() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             // No deadline → never locked → the bonus is still moving.
             try await seedClassGoalAssignment(prefix: "blive", dueAt: nil, on: app)
 
@@ -164,7 +186,7 @@ import VaporTesting
     }
 
     @Test func anAssignmentWithNoGradeItemDoesNotRequeue() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             try await seedClassGoalAssignment(
                 prefix: "bnol", dueAt: Date().addingTimeInterval(-3600), wiredToLEARN: false,
                 on: app)
@@ -176,7 +198,7 @@ import VaporTesting
     }
 
     @Test func aGoalAwardingNoPointsDoesNotRequeue() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             try await seedClassGoalAssignment(
                 prefix: "bzero", dueAt: Date().addingTimeInterval(-3600), points: 0, on: app)
 
@@ -189,7 +211,7 @@ import VaporTesting
     }
 
     @Test func anExcludedAssignmentDoesNotRequeue() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             try await seedClassGoalAssignment(
                 prefix: "bexc", dueAt: Date().addingTimeInterval(-3600), on: app)
             let assignment = try #require(

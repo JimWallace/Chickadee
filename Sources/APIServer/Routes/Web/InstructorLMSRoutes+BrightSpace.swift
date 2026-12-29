@@ -15,12 +15,13 @@
 //   GET  /instructor/brightspace/grade-objects         → [BrightSpaceGradeObject] (dropdown)
 //   POST /instructor/brightspace/sync-now              → hard reset: re-queue errored pushes, then sweep immediately
 //   POST /instructor/brightspace/reconcile-now         → re-check roster readiness vs LEARN
+//   POST /instructor/brightspace/import-students       → enrol the classlist's students (+LearnImport.swift)
 //   POST /instructor/:assignmentID/brightspace/push-all → re-push every grade for one assignment
 //
 // `ActiveCourseStaffMiddleware` admits a TA to this tab. Every action that
 // changes the course (connect, use-my-identity, bind-org-unit, auto-map,
-// sync-now, reconcile-now) is a "BrightSpace binding" action, so it passes
-// `activeCourseForWrite(atLeast: .instructor)` before it reads its form
+// sync-now, reconcile-now, import-students) is a "BrightSpace binding" action, so it passes
+// `activeCourseForWrite(atLeast: CourseRoleFloor.brightSpaceBinding)` before it reads its form
 // (#2710). `disconnect` acts on the caller's own account and `test` only
 // reads, so a TA keeps both.
 
@@ -66,7 +67,8 @@ extension InstructorLMSRoutes {
             let who2 = who.uniqueName.isEmpty ? who.displayName : "\(who.displayName) (\(who.uniqueName))"
             return BrightspaceTestResult(ok: true, message: "Connected as \(who2).")
         } catch {
-            return BrightspaceTestResult(ok: false, message: "Connection failed: \(error.localizedDescription)")
+            req.logger.warning("LEARN connection test failed: \(error)")
+            return BrightspaceTestResult(ok: false, message: learnFailureText(error, action: "connect to LEARN"))
         }
     }
 
@@ -95,7 +97,7 @@ extension InstructorLMSRoutes {
     func brightspaceConnectAccount(req: Request) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
         // Connecting can make the caller the course's sync identity.
-        guard let course = try await req.activeCourseForWrite(user, atLeast: .instructor) else {
+        guard let course = try await req.activeCourseForWrite(user, atLeast: CourseRoleFloor.brightSpaceBinding) else {
             return brightspaceRedirect(req, error: "No active course.")
         }
         struct ConnectForm: Content {
@@ -154,7 +156,7 @@ extension InstructorLMSRoutes {
         guard let userUUID = user.id else {
             return brightspaceRedirect(req, error: "Could not resolve your account.")
         }
-        guard let course = try await req.activeCourseForWrite(user, atLeast: .instructor),
+        guard let course = try await req.activeCourseForWrite(user, atLeast: CourseRoleFloor.brightSpaceBinding),
             let courseUUID = course.id
         else {
             return brightspaceRedirect(req, error: "No active course.")
@@ -200,18 +202,19 @@ extension InstructorLMSRoutes {
     // MARK: - POST /instructor/brightspace/bind-org-unit
 
     /// Instructor self-serve org-unit binding: sets (or clears) the active
-    /// course's D2L org unit, makes the binder the course's grade-sync identity
-    /// (the "binder = default" rule), and verifies the org unit with that
-    /// instructor's own LEARN key. Requires the instructor to have connected —
-    /// verification and every subsequent push run as their key, so a key that
-    /// can't see the org unit fails loudly here instead of at grade-push time.
+    /// course's D2L org unit and verifies it with the course's resolved key,
+    /// so a key that can't see the org unit fails loudly here instead of at
+    /// grade-push time. A connected binder becomes the course's grade-sync
+    /// identity (the "binder = default" rule). An unconnected binder may bind
+    /// only on a deployment with a service account, and the course keeps its
+    /// sync identity (`BrightSpaceCourseBinding.bindOrgUnit`).
     @Sendable
     func brightspaceBindOrgUnit(req: Request) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
         guard let userUUID = user.id else {
             return brightspaceRedirect(req, error: "Could not resolve your account.")
         }
-        guard let course = try await req.activeCourseForWrite(user, atLeast: .instructor),
+        guard let course = try await req.activeCourseForWrite(user, atLeast: CourseRoleFloor.brightSpaceBinding),
             let courseUUID = course.id
         else {
             return brightspaceRedirect(req, error: "No active course.")
@@ -241,6 +244,8 @@ extension InstructorLMSRoutes {
         } catch BrightSpaceCourseBinding.BindError.binderNotConnected {
             return brightspaceRedirect(
                 req, error: "Connect your LEARN account first — the org unit is verified with your key.")
+        } catch BrightSpaceCourseBinding.BindError.notVerified(let refusal) {
+            return brightspaceRedirect(req, error: Self.unverifiedBindMessage(orgUnitID: rawOrgUnit, refusal))
         }
         await AuditLogger.record(
             action: .brightspaceOrgUnitBound,
@@ -252,10 +257,15 @@ extension InstructorLMSRoutes {
 
         switch verification {
         case .verified(let name):
+            let syncsAs =
+                switch course.brightspaceSyncUserID {
+                case userUUID: "your LEARN account"
+                case nil: "the service account"
+                default: "its designated instructor's LEARN account"
+                }
             return brightspaceRedirect(
                 req,
-                success:
-                    "Linked to \(name) (org unit \(rawOrgUnit)); this course syncs grades as your LEARN account.")
+                success: "Linked to \(name) (org unit \(rawOrgUnit)); this course syncs grades as \(syncsAs).")
         case .unverified:
             return brightspaceRedirect(req, success: "Org unit \(rawOrgUnit) saved (unverified).")
         case .notFound:
@@ -268,6 +278,21 @@ extension InstructorLMSRoutes {
             return brightspaceRedirect(
                 req, error: "Saved org unit \(rawOrgUnit), but couldn't verify it in D2L: \(reason)")
         }
+    }
+
+    /// The flash for a service-account bind that LEARN did not confirm. The
+    /// course was not changed, so each message says it was not linked.
+    static func unverifiedBindMessage(
+        orgUnitID: String, _ refusal: BrightSpaceCourseBinding.Verification
+    ) -> String {
+        let reason =
+            switch refusal {
+            case .notFound: "LEARN reports no such org unit, or the service account cannot see it."
+            case .failed(let detail): "LEARN could not confirm it: \(detail)"
+            case .unverified, .verified:
+                "No LEARN key is available for this course to confirm it; its designated instructor may need to reconnect."
+            }
+        return "Org unit \(orgUnitID) was not linked. \(reason)"
     }
 
     // MARK: - GET /instructor/brightspace/grade-objects
@@ -301,7 +326,7 @@ extension InstructorLMSRoutes {
     @Sendable
     func brightspaceAutoMap(req: Request) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
-        guard let course = try await req.activeCourseForWrite(user, atLeast: .instructor),
+        guard let course = try await req.activeCourseForWrite(user, atLeast: CourseRoleFloor.brightSpaceBinding),
             let courseUUID = course.id,
             let orgUnitID = course.brightspaceOrgUnitID, !orgUnitID.isEmpty,
             let client = try await req.application.brightSpaceClient(forCourse: course)
@@ -315,7 +340,8 @@ extension InstructorLMSRoutes {
                 courseUUID: courseUUID, orgUnitID: orgUnitID, client: client,
                 on: req.db, application: req.application)
         } catch {
-            return brightspaceRedirect(req, error: "Couldn't read the LEARN grade book: \(error.localizedDescription)")
+            req.logger.warning("LEARN grade book auto-map failed: \(error)")
+            return brightspaceRedirect(req, error: learnFailureText(error, action: "read the LEARN grade book"))
         }
 
         await AuditLogger.record(
@@ -344,7 +370,7 @@ extension InstructorLMSRoutes {
     @Sendable
     func brightspaceSyncNow(req: Request) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
-        guard let course = try await req.activeCourseForWrite(user, atLeast: .instructor),
+        guard let course = try await req.activeCourseForWrite(user, atLeast: CourseRoleFloor.brightSpaceBinding),
             let courseUUID = course.id
         else {
             return brightspaceRedirect(req, error: "No active course.")
@@ -374,7 +400,7 @@ extension InstructorLMSRoutes {
     @Sendable
     func brightspaceReconcileNow(req: Request) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
-        guard let course = try await req.activeCourseForWrite(user, atLeast: .instructor) else {
+        guard let course = try await req.activeCourseForWrite(user, atLeast: CourseRoleFloor.brightSpaceBinding) else {
             return brightspaceRedirect(req, error: "No active course.")
         }
         guard let orgUnitID = course.brightspaceOrgUnitID, !orgUnitID.isEmpty else {
@@ -394,7 +420,7 @@ extension InstructorLMSRoutes {
         } catch {
             req.logger.warning("Roster reconcile-now failed: \(error)")
             return brightspaceRedirect(
-                req, error: "Couldn't reconcile against LEARN: \(error.localizedDescription)")
+                req, error: learnFailureText(error, action: "reconcile against LEARN"))
         }
     }
 
@@ -408,18 +434,15 @@ extension InstructorLMSRoutes {
         // :assignmentID, so it's drivable cross-course / against an archived
         // course by URL — scope the grade-push backfill to the assignment's own
         // course (#417 Slice D).
-        let assignment = try await loadAssignmentForWrite(req, atLeast: .instructor)
+        let assignment = try await loadAssignmentForWrite(req, atLeast: CourseRoleFloor.brightSpaceBinding)
         let submissionIDs = try await APISubmission.query(on: req.db)
             .filter(\.$testSetupID == assignment.testSetupID)
             .filter(\.$kind == APISubmission.Kind.student)
-            .all()
-            .compactMap(\.id)
-        let results =
-            submissionIDs.isEmpty
-            ? []
-            : try await APIResult.query(on: req.db)
-                .filter(\.$submissionID ~~ submissionIDs)
-                .all()
+            .all(\.$id)
+        var results: [APIResult] = []
+        for chunk in chunkedForInFilter(submissionIDs) {
+            results += try await APIResult.query(on: req.db).filter(\.$submissionID ~~ chunk).all()
+        }
         try await requeueForImmediateSync(results, on: req.db)
         // Override-only grades (no-submission students) carry their pending
         // flag on the override row; re-queue those for this assignment too.
@@ -457,7 +480,7 @@ extension InstructorLMSRoutes {
     /// Sets the flash the BrightSpace page shows on its next load and sends
     /// the browser back to it. Every mutating handler on the page ends here
     /// (#1714); the page reads and clears the two keys.
-    fileprivate func brightspaceRedirect(
+    func brightspaceRedirect(
         _ req: Request, success: String? = nil, error: String? = nil
     ) -> Response {
         if let success { req.session.data["bs_flash_success"] = success }

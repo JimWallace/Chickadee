@@ -71,16 +71,14 @@ enum PostgresSchemaPoolError: Error, CustomStringConvertible {
 /// A process-wide pool of pre-migrated Postgres schemas, handed out one per
 /// test Application and swept clean on return.
 ///
-/// **Why.** Measured on this lane (local Postgres 16.13, the same probe shape
-/// as the SQLite template note in `configureTestDatabase`):
+/// **Why.** Measured on this lane (local Postgres 16.13):
 /// `Application.make` + shutdown is 0.9 ms,
 /// adding connect + `CREATE SCHEMA` takes it to 11.0 ms, and adding
 /// `autoMigrate` takes it to 450.6 ms. **The 60 migrations are ~98 % of what a
-/// Postgres test application costs**, which is the SQLite lane's finding again
-/// on the lane that could not use the SQLite lane's fix.
+/// Postgres test application costs**, multiplied by every test application.
 ///
 /// **Why not a template database.** `CREATE DATABASE … TEMPLATE` is the obvious
-/// analogue of the file copy, and it was spiked and rejected: 195.8 ms to
+/// answer, and it was spiked and rejected: 195.8 ms to
 /// create plus 158.9 ms to drop, against ~460 ms to migrate. 1.3x is not worth
 /// a second mechanism, and it needs a connection outside the test database to
 /// issue it.
@@ -90,12 +88,29 @@ enum PostgresSchemaPoolError: Error, CustomStringConvertible {
 /// DELETE sweep in one `DO` block (244x)**. TRUNCATE is 44 catalog updates and
 /// 44 file truncations; DELETE against tables one test left nearly empty is a
 /// few pages of WAL. So a returned schema is emptied and handed straight back
-/// out, and the per-test cost stops depending on the migration count at all —
-/// the same O(1)-in-migrations property the SQLite template has.
+/// out, and the per-test cost stops depending on the migration count at all.
 ///
-/// An actor for the same reason `MigratedSQLiteTemplate` is one: the first
-/// caller pays for a migration run and every other caller must wait for that
-/// result rather than racing to build its own.
+/// **Why autovacuum is off in a pooled schema, and when the sweep truncates.**
+/// A DELETE leaves a table's pages in place. If autovacuum then ANALYZEs the
+/// emptied table, `pg_class` records `relpages > 0, reltuples = 0`: a density
+/// of zero rows per page. The planner multiplies that density by the table's
+/// size, so the next borrower's tables look like one row each, however many
+/// rows it inserts. On a join, it then picks a nested loop with the join
+/// condition as a filter. With 65,536 rows on each side that is 4.3 billion
+/// comparisons, and it is cancelled by the 60 s `statement_timeout`. The query
+/// itself takes 0.2 s (`CourseWideResultQueryBindLimitTests`, Family 10 in
+/// `docs/ci-flakiness.md`). Whether autovacuum reached the table between the
+/// sweep and the query is a matter of timing, so the failure was intermittent.
+/// A table that is never analyzed has `reltuples = -1`. The planner then
+/// estimates from the table's real size, so a pooled schema turns autovacuum
+/// off on its tables. Without vacuum, each DELETE sweep leaves dead rows
+/// behind. When any table grows past `truncateThresholdBytes`, the sweep
+/// TRUNCATEs every table instead. That costs the 139 ms measured above, but only on
+/// the rare return that passes the bound. That frees
+/// the space and also resets the table to "never analyzed".
+///
+/// An actor because the first caller pays for a migration run and every other
+/// caller must wait for that result rather than racing to build its own.
 actor MigratedPostgresSchemaPool {
     static let shared = MigratedPostgresSchemaPool()
 
@@ -140,6 +155,27 @@ actor MigratedPostgresSchemaPool {
     /// This pool's wait bound. See `capacity` for why it is per-instance.
     let checkoutTimeout: Duration
 
+    /// The age past which a pool schema that names its creation time belongs
+    /// to a dead process, and the next pool to start drops it (see
+    /// `reapStrandedSchemas`).
+    ///
+    /// It must be longer than any test process lives. The longest CI job
+    /// ceiling is 300 minutes (`mutation-weekly.yml`), and inside it Muter runs
+    /// one `swift test` process per mutant, each cut off at 900 s. A full
+    /// local run is well under an hour. 24 hours is about five times the
+    /// longest job ceiling, and it still reclaims a stranded set the next day.
+    static let strandedSchemaAge = Duration.seconds(24 * 60 * 60)
+
+    /// The total size of one pooled table (heap, indexes and TOAST) above
+    /// which the sweep TRUNCATEs the schema instead of DELETE-sweeping it (see
+    /// the type comment).
+    ///
+    /// With autovacuum off, nothing reclaims the dead rows and index entries
+    /// that a DELETE leaves, so this bound caps that growth. A test that inserts a few
+    /// dozen rows takes many returns to reach 1 MiB (128 pages). A suite
+    /// that seeds tens of thousands of rows reaches it on its first return.
+    static let truncateThresholdBytes = 1 << 20
+
     init(
         capacity: Int = MigratedPostgresSchemaPool.defaultCapacity,
         checkoutTimeout: Duration = MigratedPostgresSchemaPool.defaultCheckoutTimeout
@@ -176,13 +212,41 @@ actor MigratedPostgresSchemaPool {
     private var created = 0
     private var nextSchemaIndex = 0
     private var peakLeasesOutstanding = 0
+    private var hasReapedStrandedSchemas = false
     private var waiters: [(id: UUID, continuation: CheckedContinuation<String, any Error>)] = []
 
-    /// A tag that makes this process's schemas identifiable in a database that
-    /// several `swift test` processes may share, so a leftover set can be told
-    /// from a live one by hand.
-    private let poolTag = UUID().uuidString.lowercased()
-        .replacingOccurrences(of: "-", with: "").prefix(8)
+    /// A tag that makes this pool's schemas identifiable in a database that
+    /// several `swift test` processes may share: 8 random hex digits, then the
+    /// Unix time at which this pool was made. Every schema name carries it
+    /// (`ck_pool_<hex>_<unix seconds>_<index>`), so any later process can
+    /// tell how old the pool that owns a schema is (see
+    /// `reapStrandedSchemas`).
+    private let poolTag =
+        UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(8)
+        + "_\(Int(Date().timeIntervalSince1970))"
+
+    /// A pool schema name that carries its pool's creation time. Group 1 is
+    /// that time in Unix seconds. A name from before the time was added
+    /// (`ck_pool_<hex>_<index>`) does not match, so it is never reaped. A
+    /// computed property because `Regex` is not `Sendable`.
+    private static var timedSchemaName: Regex<(Substring, Substring)> {
+        /ck_pool_[0-9a-f]{8}_([0-9]{10})_[0-9]+/
+    }
+
+    /// The names in `names` that a dead process left: pool schemas whose
+    /// embedded creation time is more than `strandedSchemaAge` before `now`.
+    ///
+    /// A name without an embedded time is never returned. A process on older
+    /// code made it, and this code cannot tell whether that process is alive.
+    static func strandedSchemaNames(in names: [String], now: Date) -> [String] {
+        let cutoff = now.timeIntervalSince1970 - Double(strandedSchemaAge.components.seconds)
+        return names.filter { name in
+            guard let match = name.wholeMatch(of: timedSchemaName),
+                let created = Double(match.output.1)
+            else { return false }
+            return created < cutoff
+        }
+    }
 
     func statistics() -> Statistics {
         Statistics(
@@ -211,6 +275,13 @@ actor MigratedPostgresSchemaPool {
             PostgresSchemaPoolCleanup.register(self)
         }
 
+        // The flag is set BEFORE the suspension, for the same reentrancy
+        // reason as `created` below: the reap runs once per pool.
+        if !hasReapedStrandedSchemas {
+            hasReapedStrandedSchemas = true
+            await reapStrandedSchemas(now: Date())
+        }
+
         if let name = available.popLast() {
             return lease(on: name)
         }
@@ -219,8 +290,8 @@ actor MigratedPostgresSchemaPool {
             // The slot is reserved BEFORE the first suspension. Actors are
             // reentrant across `await`, so a count incremented after the build
             // would let every concurrent first-caller through this test at
-            // once — the same reentrancy hole that built the SQLite template
-            // three times per run, recorded above.
+            // once — the reentrancy hole that once built the old SQLite
+            // template three times per run.
             created += 1
             nextSchemaIndex += 1
             let index = nextSchemaIndex
@@ -273,6 +344,42 @@ actor MigratedPostgresSchemaPool {
             }
         }
         try? await app.asyncShutdown()
+    }
+
+    /// Drops the pool schemas that killed test processes left behind.
+    ///
+    /// `PostgresSchemaPoolCleanup` drops a pool's schemas at exit, but `atexit`
+    /// does not run when the process is killed. Muter kills test processes
+    /// all the time, so a long-lived developer database collected hundreds of
+    /// stranded schemas (767 on 2026-12-28, about 100 tables each). So the
+    /// first checkout of each pool drops every pool schema whose embedded
+    /// creation time is older than `strandedSchemaAge`. Other checkouts that
+    /// arrive meanwhile do not wait for it: their schemas have fresh names.
+    ///
+    /// This cannot drop a schema that a live process uses. A schema's name
+    /// holds the time its pool was made, and a pool is made after its process
+    /// starts, so the process is at least as old as the name says. No test
+    /// process lives `strandedSchemaAge`, so a schema with an older name
+    /// belongs to a process that is gone. Names without a time are kept.
+    /// That is an assumption, not a proof: a process paused for a day (in a
+    /// debugger, or on a sleeping laptop) or a clock step of a day breaks it.
+    /// For a test database that risk is acceptable.
+    ///
+    /// Best effort: a failure here must not fail the checkout that ran it.
+    /// Two processes that reap at once both issue `DROP SCHEMA IF EXISTS`,
+    /// and the second finds nothing to drop.
+    private func reapStrandedSchemas(now: Date) async {
+        struct NamespaceRow: Decodable { let nspname: String }
+        guard let sql = try? await maintenanceSQL(),
+            let rows = try? await sql.raw(
+                "SELECT nspname FROM pg_namespace WHERE starts_with(nspname, 'ck_pool_')"
+            ).all(decoding: NamespaceRow.self)
+        else { return }
+        for name in Self.strandedSchemaNames(in: rows.map(\.nspname), now: now) {
+            try? await sql.raw(
+                "DROP SCHEMA IF EXISTS \(unsafeRaw: quotedIdentifier(name)) CASCADE"
+            ).run()
+        }
     }
 
     // MARK: Pool bookkeeping
@@ -347,6 +454,7 @@ actor MigratedPostgresSchemaPool {
         try await sql.raw("CREATE SCHEMA \(unsafeRaw: quotedIdentifier(name))").run()
         do {
             try await migrate(schemaNamed: name, settings: settings)
+            try await sql.raw("\(unsafeRaw: Self.autovacuumOffStatement(for: name))").run()
             return PreparedSchema(name: name, sweep: try await sweepStatement(for: name, on: sql))
         } catch {
             try? await dropSchema(named: name)
@@ -367,7 +475,7 @@ actor MigratedPostgresSchemaPool {
             // migration) — except now it happens `capacity` times per process
             // instead of ~1,100.
             app.logger.logLevel = logLevel
-            try configureDatabase(app, settings: try postgresSettings(settings, searchPath: [name]))
+            configureDatabase(app, settings: postgresSettings(settings, searchPath: [name]))
             registerMigrations(on: app)
             try await app.autoMigrate()
             try await app.asyncShutdown()
@@ -375,6 +483,28 @@ actor MigratedPostgresSchemaPool {
             try? await app.asyncShutdown()
             throw error
         }
+    }
+
+    /// Turns autovacuum off on every table of `schema`, so that nothing
+    /// ANALYZEs a table that the sweep has just emptied (see the type comment).
+    ///
+    /// The loop runs in the database, so the table list is the catalog's own
+    /// and cannot miss a table that a later migration adds.
+    static func autovacuumOffStatement(for schema: String) -> String {
+        """
+        DO $chickadee_pool$
+        DECLARE
+            ck_pool_table regclass;
+        BEGIN
+            FOR ck_pool_table IN
+                SELECT c.oid::regclass FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = \(quotedLiteral(schema)) AND c.relkind = 'r'
+            LOOP
+                EXECUTE format('ALTER TABLE %s SET (autovacuum_enabled = false)', ck_pool_table);
+            END LOOP;
+        END
+        $chickadee_pool$
+        """
     }
 
     private func sweep(_ schema: PreparedSchema) async throws {
@@ -395,7 +525,8 @@ actor MigratedPostgresSchemaPool {
     /// the schema's relations plus its migration-log rows, taken the moment the
     /// schema was migrated. Anything that would make a recycled schema
     /// different from a freshly migrated one — a dropped or added table, a new
-    /// sequence, a rewritten or deleted migration-log row — changes it, and
+    /// sequence, a rewritten or deleted migration-log row, a table whose
+    /// storage options (the autovacuum setting) were reset — changes it, and
     /// `checkIn` then drops the schema, builds a replacement and rethrows so
     /// the test that did it fails. A suite nobody anticipated therefore cannot
     /// quietly poison the pool for everything scheduled after it.
@@ -461,6 +592,12 @@ actor MigratedPostgresSchemaPool {
             .map { "sweep\($0.offset) AS (DELETE FROM \(qualifiedIdentifier(schema, $0.element)))" }
             .joined(separator: ", ")
         let sweepSQL = tables.isEmpty ? "SELECT 1" : "WITH \(sweepDeletes) SELECT 1"
+        // One TRUNCATE names every table, so the foreign keys between them
+        // need no order, for the same reason as the single DELETE above.
+        let truncateSQL =
+            tables.isEmpty
+            ? "SELECT 1"
+            : "TRUNCATE " + tables.map { qualifiedIdentifier(schema, $0) }.joined(separator: ", ")
 
         return """
             DO $chickadee_pool$
@@ -479,7 +616,19 @@ actor MigratedPostgresSchemaPool {
             listed in SchemaMutatingSuites in Tests/APITests/SchemaMutatingSuites.swift so it gets a \
             freshly migrated schema of its own.', \(quotedLiteral(schema));
                 END IF;
-                EXECUTE \(quotedLiteral(sweepSQL));
+                -- A table past the bound is TRUNCATEd, with all the others:
+                -- that frees the dead rows that a DELETE leaves (autovacuum is
+                -- off here) and resets each table to "never analyzed".
+                IF EXISTS (
+                    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = \(quotedLiteral(schema)) AND c.relkind = 'r'
+                       AND c.relname <> \(quotedLiteral(fluentMigrationsTable))
+                       AND pg_total_relation_size(c.oid) > \(Self.truncateThresholdBytes)
+                ) THEN
+                    EXECUTE \(quotedLiteral(truncateSQL));
+                ELSE
+                    EXECUTE \(quotedLiteral(sweepSQL));
+                END IF;
             END
             $chickadee_pool$
             """
@@ -492,7 +641,8 @@ actor MigratedPostgresSchemaPool {
     private static func fingerprintQuery(for schema: String) -> String {
         """
         SELECT md5(coalesce(string_agg(shape, chr(10) ORDER BY shape), '')) AS fingerprint
-          FROM (SELECT c.relkind::text || ' ' || c.relname AS shape
+          FROM (SELECT c.relkind::text || ' ' || c.relname || ' '
+                       || coalesce(array_to_string(c.reloptions, ','), '') AS shape
                   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                  WHERE n.nspname = \(quotedLiteral(schema))
                    AND c.relkind IN ('r', 'p', 'S', 'v', 'm')
@@ -523,9 +673,9 @@ actor MigratedPostgresSchemaPool {
         if let maintenanceTask { return try await maintenanceTask.value }
         guard let settings else { throw PostgresSchemaPoolError.notConfigured }
         let level = logLevel
-        // A `Task`, not an `Application?`, for the reentrancy reason spelled
-        // out on `MigratedSQLiteTemplate.buildTask`: an `if let` followed by an
-        // async build is a window every concurrent first-caller walks through.
+        // A `Task`, not an `Application?`, for reentrancy: an `if let`
+        // followed by an async build is a window every concurrent
+        // first-caller walks through.
         let task = Task { try await Self.makeMaintenanceApplication(settings: settings, logLevel: level) }
         maintenanceTask = task
         do {
@@ -540,19 +690,14 @@ actor MigratedPostgresSchemaPool {
         settings: DatabaseSettings, logLevel: Logger.Level
     ) async throws -> Application {
         let app = try await Application.make(.testing)
-        do {
-            app.logger.logLevel = logLevel
-            // One connection per event loop, against the default of 4. This
-            // pool issues one short statement at a time and the lane already
-            // runs close enough to Postgres's 100-connection cap that the
-            // workflow comment explains the parallelization width by it.
-            try configureDatabase(
-                app, settings: try postgresSettings(settings, searchPath: nil, maxConnectionsPerEventLoop: 1))
-            return app
-        } catch {
-            try? await app.asyncShutdown()
-            throw error
-        }
+        app.logger.logLevel = logLevel
+        // One connection per event loop, against the default of 4. This
+        // pool issues one short statement at a time and the lane already
+        // runs close enough to Postgres's 100-connection cap that the
+        // workflow comment explains the parallelization width by it.
+        configureDatabase(
+            app, settings: postgresSettings(settings, searchPath: nil, maxConnectionsPerEventLoop: 1))
+        return app
     }
 }
 
@@ -563,19 +708,17 @@ actor MigratedPostgresSchemaPool {
 /// exists to catch and that issue #1298 has already cost this project once.
 ///
 /// `atexit` does not run when the process is killed or aborts — a SIGILL from a
-/// leaked `Application`, or the CI job-level timeout, both strand the schemas.
-/// That is accepted rather than solved, for the same reason the SQLite template
-/// accepts it: the CI database lives in a service container that is discarded
-/// with the job. The `ck_pool_<tag>` naming is what makes a stranded set
-/// identifiable in a developer's long-lived database.
+/// leaked `Application`, a Muter mutant cut off at its timeout, or the CI
+/// job-level timeout all strand the schemas. The next pool to start reclaims
+/// them once they are older than `MigratedPostgresSchemaPool.strandedSchemaAge`
+/// (`reapStrandedSchemas`). Schemas named before the name held a time
+/// (`ck_pool_<hex>_<index>`) are never reclaimed by code; drop those by hand.
 private enum PostgresSchemaPoolCleanup {
     /// A list, not just the shared pool. `MigratedPostgresSchemaPool` is
     /// constructible, so a second one exists the moment a test wants to drive
     /// the mechanism without draining the shared pool — and a cleanup that
-    /// knew only about `shared` would leak that one's schemas. The SQLite
-    /// template's cleanup keeps a list for the same reason and learned it the
-    /// same way: make the cleanup correct independently of how many things
-    /// there turn out to be.
+    /// knew only about `shared` would leak that one's schemas. Make the
+    /// cleanup correct independently of how many things there turn out to be.
     private static let registered = Mutex<[MigratedPostgresSchemaPool]>([])
 
     static func register(_ pool: MigratedPostgresSchemaPool) {

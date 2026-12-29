@@ -112,4 +112,27 @@ import Testing
             try AvatarIconRenderer(sprite: Self.sprite, stylesheet: "")
         }
     }
+
+    // The renderer collects the layers of every bird it can draw at startup.
+    // The first loop draws each bird with the `bright` face only, so a second
+    // loop adds each other expression. A mutation that removed that loop's
+    // `formUnion` left every other face out of the layers: the icon drew no
+    // face for them, and a missing face symbol did not stop the boot.
+    @Test func everyExpressionDrawsItsOwnFace() throws {
+        let renderer = try renderer()
+        let icons = AvatarExpression.allCases.map { expression in
+            var spec = AvatarIconKey.houseSpec
+            spec.expression = expression
+            return renderer.svg(for: spec)
+        }
+        #expect(Set(icons).count == AvatarExpression.allCases.count)
+    }
+
+    @Test func aMissingFaceSymbolIsAStartupError() {
+        let sprite = Self.sprite.replacing(
+            #"<symbol id="av-expression-dreamy""#, with: #"<symbol id="av-expression-gone""#)
+        #expect(throws: AvatarIconRendererError.missingSymbol("av-expression-dreamy")) {
+            try AvatarIconRenderer(sprite: sprite, stylesheet: Self.stylesheet)
+        }
+    }
 }

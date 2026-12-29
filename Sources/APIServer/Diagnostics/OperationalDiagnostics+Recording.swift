@@ -20,7 +20,7 @@ extension OperationalDiagnosticsService {
         guard configuration.enabled, let submissionID = submission.id else { return }
         do {
             let context = try await loadSubmissionContext(for: submission, on: db)
-            let diagnostics = try await findOrCreateSubmissionDiagnostics(
+            let diagnostics = try await findOrMakeSubmissionDiagnostics(
                 submission: submission,
                 context: context,
                 on: db
@@ -28,7 +28,7 @@ extension OperationalDiagnosticsService {
             diagnostics.submittedAt = submission.submittedAt ?? diagnostics.submittedAt
             try await diagnostics.save(on: db)
 
-            let metric = try await findOrCreateJobExecutionMetric(
+            let metric = try await findOrMakeJobExecutionMetric(
                 submission: submission,
                 context: context,
                 on: db
@@ -36,7 +36,7 @@ extension OperationalDiagnosticsService {
             metric.enqueuedAt = submission.submittedAt ?? metric.enqueuedAt
             try await metric.save(on: db)
 
-            let queueDepth = try await pendingQueueDepth(on: db)
+            let queueDepth = try await queueDepthForLog(on: db, logger: logger)
             logger.info(
                 "observability",
                 metadata: logMetadata(
@@ -54,7 +54,7 @@ extension OperationalDiagnosticsService {
                     context: context,
                     extra: [
                         "status": .string(SubmissionStatus.pending.rawValue),
-                        "queue_depth": .stringConvertible(queueDepth),
+                        "queue_depth": queueDepth.map { .stringConvertible($0) } ?? .string(""),
                     ]
                 )
             )
@@ -252,16 +252,25 @@ extension OperationalDiagnosticsService {
         )
     }
 
+    /// `context` is the course and assignment when the caller already
+    /// holds them (the claim path resolved both while it chose the job);
+    /// nil loads them.
     func recordJobAssigned(
         submission: APISubmission,
         runnerVersion: String? = nil,
+        context knownContext: SubmissionDiagnosticsContext? = nil,
         on db: any Database,
         logger: Logger
     ) async {
         guard configuration.enabled, let submissionID = submission.id else { return }
         do {
-            let context = try await loadSubmissionContext(for: submission, on: db)
-            let diagnostics = try await findOrCreateSubmissionDiagnostics(
+            let context: SubmissionDiagnosticsContext
+            if let knownContext {
+                context = knownContext
+            } else {
+                context = try await loadSubmissionContext(for: submission, on: db)
+            }
+            let diagnostics = try await findOrMakeSubmissionDiagnostics(
                 submission: submission,
                 context: context,
                 on: db
@@ -274,7 +283,7 @@ extension OperationalDiagnosticsService {
             diagnostics.runnerVersion = runnerVersion ?? diagnostics.runnerVersion
             try await diagnostics.save(on: db)
 
-            let metric = try await findOrCreateJobExecutionMetric(
+            let metric = try await findOrMakeJobExecutionMetric(
                 submission: submission,
                 context: context,
                 on: db
@@ -324,7 +333,7 @@ extension OperationalDiagnosticsService {
             metric.queueWaitMs = millisecondsBetween(metric.enqueuedAt, metric.assignedAt)
             try await metric.save(on: db)
 
-            let queueDepth = try await pendingQueueDepth(on: db)
+            let queueDepth = try await queueDepthForLog(on: db, logger: logger)
             logger.info(
                 "observability",
                 metadata: logMetadata(
@@ -334,7 +343,7 @@ extension OperationalDiagnosticsService {
                     extra: [
                         "status": .string(SubmissionStatus.assigned.rawValue),
                         "queue_wait_ms": metric.queueWaitMs.map { .stringConvertible($0) } ?? .string(""),
-                        "queue_depth": .stringConvertible(queueDepth),
+                        "queue_depth": queueDepth.map { .stringConvertible($0) } ?? .string(""),
                     ]
                 )
             )
@@ -348,15 +357,24 @@ extension OperationalDiagnosticsService {
         }
     }
 
+    /// `submission` is the row when the caller has just loaded and saved it
+    /// (result ingest); nil finds it by the collection's id.
     func recordWorkerExecutionReport(
         collection: TestOutcomeCollection,
         diagnostics workerDiagnostics: WorkerExecutionDiagnostics?,
+        submission knownSubmission: APISubmission? = nil,
         on db: any Database,
         logger: Logger
     ) async {
         guard configuration.enabled else { return }
         do {
-            guard let submission = try await APISubmission.find(collection.submissionID, on: db) else {
+            let found: APISubmission?
+            if let knownSubmission {
+                found = knownSubmission
+            } else {
+                found = try await APISubmission.find(collection.submissionID, on: db)
+            }
+            guard let submission = found else {
                 logger.warning(
                     "diagnostics_missing_submission",
                     metadata: [
@@ -365,7 +383,7 @@ extension OperationalDiagnosticsService {
                 return
             }
             let context = try await loadSubmissionContext(for: submission, on: db)
-            let diagnostics = try await findOrCreateSubmissionDiagnostics(
+            let diagnostics = try await findOrMakeSubmissionDiagnostics(
                 submission: submission,
                 context: context,
                 on: db
@@ -495,7 +513,7 @@ extension OperationalDiagnosticsService {
     ) async throws -> JobExecutionMetric {
         let collection = inputs.collection
         let workerDiagnostics = inputs.workerDiagnostics
-        let metric = try await findOrCreateJobExecutionMetric(
+        let metric = try await findOrMakeJobExecutionMetric(
             submission: submission,
             context: context,
             on: db

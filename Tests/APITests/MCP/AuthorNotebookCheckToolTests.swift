@@ -1,6 +1,7 @@
 // Tests for AuthorNotebookCheckTool (create/replace a notebook check), backed by
 // a real test database.
 
+import ChickadeeTestSupport
 import Core
 import Fluent
 import Foundation
@@ -29,8 +30,7 @@ import Vapor
     }
 
     @Test func createsADataFrameShapeCheckAndCloses() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             #expect(assignment.visibility == .open)
 
@@ -54,8 +54,7 @@ import Vapor
     }
 
     @Test func replacesAnExistingCheckByID() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await AuthorNotebookCheckTool().execute(
                 .init(
@@ -81,8 +80,7 @@ import Vapor
     }
 
     @Test func figureCountCheck() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let out = try await AuthorNotebookCheckTool().execute(
                 .init(assignmentPublicID: assignment.publicID, id: "figs", kind: "figure_count", minFigures: 2),
@@ -94,8 +92,7 @@ import Vapor
     }
 
     @Test func setsCheckTimeLimitAndSurfacesInGetSuite() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await AuthorNotebookCheckTool().execute(
                 .init(
@@ -106,9 +103,7 @@ import Vapor
             #expect(check.timeLimitSeconds == 45)
 
             // get_suite returns the value on the check spec.
-            let readCtx = ToolContext(
-                request: makeTestRequest(on: app),
-                subject: "tester", grantedScopes: [.read])
+            let readCtx = mcpContext(app, scopes: [.read])
             let suite = try await GetSuiteTool().execute(
                 GetSuiteTool.Input(assignmentPublicID: assignment.publicID), readCtx)
             let row = try #require(suite.items.compactMap(\.check).first { $0.id == "figs" })
@@ -117,8 +112,7 @@ import Vapor
     }
 
     @Test func rejectsOutOfRangeCheckTimeLimit() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await AuthorNotebookCheckTool().execute(
@@ -131,8 +125,7 @@ import Vapor
     }
 
     @Test func rejectsUnknownKind() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await AuthorNotebookCheckTool().execute(
@@ -143,8 +136,7 @@ import Vapor
     }
 
     @Test func rejectsMalformedSpec() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             // data_frame_shape requires variable + expectedRows + expectedCols; omit them.
             await #expect(throws: MCPToolError.self) {
@@ -155,9 +147,94 @@ import Vapor
         }
     }
 
+    private func invalidArgumentsDetail(
+        _ input: AuthorNotebookCheckTool.Input, on app: Application
+    ) async throws -> String {
+        let error = await #expect(throws: MCPToolError.self) {
+            _ = try await AuthorNotebookCheckTool().execute(input, mcpContext(app))
+        }
+        guard case .invalidArguments(let detail) = error else {
+            throw IssueRecorded("expected invalidArguments, got \(String(describing: error))")
+        }
+        return detail
+    }
+
+    /// An id of only spaces is refused before anything is saved.
+    @Test func rejectsABlankCheckID() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let detail = try await invalidArgumentsDetail(
+                .init(assignmentPublicID: assignment.publicID, id: "   ", kind: "figure_count", minFigures: 1),
+                on: app)
+            #expect(detail == "Check id must not be empty.")
+        }
+    }
+
+    /// A section must exist before a check is placed in it.
+    @Test func rejectsAnUnknownSection() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let detail = try await invalidArgumentsDetail(
+                .init(
+                    assignmentPublicID: assignment.publicID, id: "figs", kind: "figure_count",
+                    sectionID: "no-such-section", minFigures: 1),
+                on: app)
+            #expect(detail.hasPrefix("No section with id \"no-such-section\"."))
+            let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+            #expect(await buildSuitePayload(fromManifest: setup.manifest).items.isEmpty, "nothing was saved")
+        }
+    }
+
+    /// A new check goes directly after the last row of its section, so the
+    /// section stays one block, and it keeps the tier and column match it
+    /// was given.
+    @Test func aNewCheckJoinsTheEndOfItsSection() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let section = try await CreateSuiteSectionTool().execute(
+                .init(assignmentPublicID: assignment.publicID, name: "Question 1"), mcpContext(app))
+            _ = try await AuthorNotebookCheckTool().execute(
+                .init(
+                    assignmentPublicID: assignment.publicID, id: "first", kind: "figure_count",
+                    sectionID: section.sectionID, minFigures: 1),
+                mcpContext(app))
+            _ = try await AuthorNotebookCheckTool().execute(
+                .init(assignmentPublicID: assignment.publicID, id: "loose", kind: "figure_count", minFigures: 1),
+                mcpContext(app))
+            _ = try await AuthorNotebookCheckTool().execute(
+                .init(
+                    assignmentPublicID: assignment.publicID, id: "cols", kind: "data_frame_columns",
+                    tier: "release", sectionID: section.sectionID, variable: "df",
+                    expectedColumns: ["a", "b"], columnMatch: "superset"),
+                mcpContext(app))
+
+            let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+            let checks = await buildSuitePayload(fromManifest: setup.manifest).items.compactMap(\.check)
+            #expect(checks.map(\.id) == ["first", "cols", "loose"])
+            let cols = try #require(checks.first { $0.id == "cols" })
+            #expect(cols.sectionID == section.sectionID)
+            #expect(cols.tier == .release)
+            #expect(cols.columnMatch == .superset)
+        }
+    }
+
+    /// A tier or a column match that is not a known value is refused.
+    @Test(arguments: [("secretive", nil), (nil, "loose")] as [(String?, String?)])
+    func rejectsAnUnknownTierOrColumnMatch(tier: String?, columnMatch: String?) async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            await #expect(throws: MCPToolError.self) {
+                _ = try await AuthorNotebookCheckTool().execute(
+                    .init(
+                        assignmentPublicID: assignment.publicID, id: "cols", kind: "data_frame_columns",
+                        tier: tier, variable: "df", expectedColumns: ["a"], columnMatch: columnMatch),
+                    mcpContext(app))
+            }
+        }
+    }
+
     @Test func setsCheckFailureDetailAndSurfacesInGetSuite() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await AuthorNotebookCheckTool().execute(
                 .init(
@@ -167,9 +244,7 @@ import Vapor
             let check = try await reloadCheck(assignment, id: "figs", on: app.db)
             #expect(check.failureDetail == .verdictOnly)
 
-            let readCtx = ToolContext(
-                request: makeTestRequest(on: app),
-                subject: "tester", grantedScopes: [.read])
+            let readCtx = mcpContext(app, scopes: [.read])
             let suite = try await GetSuiteTool().execute(
                 GetSuiteTool.Input(assignmentPublicID: assignment.publicID), readCtx)
             let row = try #require(suite.items.first { $0.check?.id == "figs" })

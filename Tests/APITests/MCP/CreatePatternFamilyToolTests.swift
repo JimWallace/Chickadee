@@ -1,6 +1,7 @@
 // Tests for CreatePatternFamilyTool (creating a brand-new pattern family),
 // backed by a real test database.
 
+import ChickadeeTestSupport
 import Core
 import Fluent
 import Foundation
@@ -42,8 +43,7 @@ import Vapor
     }
 
     @Test func createsANewBoundaryFamily() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let output = try await CreatePatternFamilyTool().execute(
                 CreatePatternFamilyTool.Input(
@@ -73,8 +73,7 @@ import Vapor
     /// Adding a family with graded cases closes a currently-open assignment so
     /// students can't submit against the not-yet-revalidated suite, and reports it.
     @Test func closesAnOpenAssignment() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             #expect(assignment.visibility == .open)  // makeTestAssignment defaults isOpen: true
 
@@ -97,8 +96,7 @@ import Vapor
     /// Adding a family auto-re-grades existing student submissions against the
     /// new suite (the automatic equivalent of the "Retest all" button).
     @Test func reGradesExistingSubmissions() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let student = try await makeTestUser(on: app, username: "stu", role: "student")
             try await makeTestSubmission(
@@ -121,8 +119,7 @@ import Vapor
     }
 
     @Test func createsPersonalizedBoundaryFamily() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(
                 on: app,
                 expressions: [PersonalizationExpression(name: "exp_val", expression: "seed % 5")])
@@ -145,8 +142,7 @@ import Vapor
     }
 
     @Test func createsFamilyWithDefaultAndPerCaseHints() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await CreatePatternFamilyTool().execute(
                 CreatePatternFamilyTool.Input(
@@ -175,8 +171,7 @@ import Vapor
     }
 
     @Test func createsFamilyWithDefaultAndPerCaseTimeLimits() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await CreatePatternFamilyTool().execute(
                 CreatePatternFamilyTool.Input(
@@ -201,9 +196,7 @@ import Vapor
             #expect(c2.resolvedTimeLimit(defaults: family.defaults) == 30)
 
             // get_suite surfaces the values on the returned family spec.
-            let readCtx = ToolContext(
-                request: makeTestRequest(on: app),
-                subject: "tester", grantedScopes: [.read])
+            let readCtx = mcpContext(app, scopes: [.read])
             let suite = try await GetSuiteTool().execute(
                 GetSuiteTool.Input(assignmentPublicID: assignment.publicID), readCtx)
             let famRow = try #require(suite.items.compactMap(\.family).first { $0.id == "timed" })
@@ -213,8 +206,7 @@ import Vapor
     }
 
     @Test func rejectsOutOfRangeTimeLimitOnCreate() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await CreatePatternFamilyTool().execute(
@@ -232,8 +224,7 @@ import Vapor
     }
 
     @Test func blankPerCaseHintIsStoredAsNil() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await CreatePatternFamilyTool().execute(
                 CreatePatternFamilyTool.Input(
@@ -253,8 +244,7 @@ import Vapor
     }
 
     @Test func rejectsDuplicateFamilyID() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let make = {
                 try await CreatePatternFamilyTool().execute(
@@ -277,8 +267,7 @@ import Vapor
     }
 
     @Test func duplicateCaseKeyThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await CreatePatternFamilyTool().execute(
@@ -303,8 +292,7 @@ import Vapor
     }
 
     @Test func wrongArgCountThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             // Declares one param but the case passes two args — rejected by the
             // per-kind validation that runs on save (mapped from Vapor Abort).
@@ -326,9 +314,96 @@ import Vapor
         }
     }
 
+    /// `argsProvided` and `argVarRefs` run parallel to `args`, one entry per
+    /// argument. An array of another length is refused with the field named,
+    /// before anything is saved.
+    @Test(
+        arguments: [
+            ([false], nil, "argsProvided length (1) must match args length (2)"),
+            (nil, ["n", nil, nil], "argVarRefs length (3) must match args length (2)"),
+        ] as [([Bool]?, [String?]?, String)])
+    func aParallelArrayOfAnotherLengthThrows(
+        argsProvided: [Bool]?, argVarRefs: [String?]?, detail expected: String
+    ) async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await CreatePatternFamilyTool().execute(
+                    CreatePatternFamilyTool.Input(
+                        assignmentPublicID: assignment.publicID, id: "par", name: "Par",
+                        kind: "boundary_equality", function: "f", paramNames: ["x", "y"],
+                        defaultTier: nil, defaultPoints: nil, tolerance: nil, sectionID: nil,
+                        dependsOn: nil, variables: nil,
+                        cases: [
+                            CreatePatternFamilyTool.CaseInput(
+                                key: "01", label: nil, args: [.int(1), .int(2)], expected: .int(3),
+                                argVarRefs: argVarRefs, argsProvided: argsProvided, expectedVarRef: nil,
+                                points: nil, tier: nil, enabled: nil)
+                        ]),
+                    mcpContext(app))
+            }
+            guard case .invalidArguments(let detail) = error else {
+                Issue.record("expected invalidArguments, got \(String(describing: error))")
+                return
+            }
+            #expect(detail == "case '01': \(expected).")
+            let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+            #expect(await buildSuitePayload(fromManifest: setup.manifest).items.isEmpty, "nothing was saved")
+        }
+    }
+
+    /// Arrays of the right length are kept, entry for entry.
+    @Test func parallelArraysOfTheRightLengthAreStored() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            _ = try await CreatePatternFamilyTool().execute(
+                CreatePatternFamilyTool.Input(
+                    assignmentPublicID: assignment.publicID, id: "par", name: "Par",
+                    kind: "boundary_equality", function: "f", paramNames: ["x", "y"],
+                    cases: [
+                        CreatePatternFamilyTool.CaseInput(
+                            key: "01", args: [.int(1), .int(2)], expected: .int(3),
+                            argsProvided: [true, true])
+                    ]),
+                mcpContext(app))
+            let family = try await reloadFamily(assignment, id: "par", on: app.db)
+            let only = try #require(family.cases.first)
+            #expect(only.argsProvided == [true, true])
+            #expect(only.argVarRefs == [nil, nil])
+        }
+    }
+
+    /// The input checks that run before the assignment is read: a blank
+    /// family id, no cases, and a blank or repeated case key.
+    @Test(
+        arguments: [
+            ("  ", ["01"], "Family id must not be empty."),
+            ("fam", [], "Provide at least one case."),
+            ("fam", ["01", " "], "A case key must not be empty."),
+            ("fam", ["01", "01 "], "Duplicate case key \"01\"."),
+        ] as [(String, [String], String)])
+    func malformedInputIsRefusedByName(id: String, keys: [String], detail expected: String) async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await CreatePatternFamilyTool().execute(
+                    CreatePatternFamilyTool.Input(
+                        assignmentPublicID: assignment.publicID, id: id, name: "Fam",
+                        kind: "boundary_equality", function: "f", paramNames: ["x"],
+                        cases: keys.map {
+                            CreatePatternFamilyTool.CaseInput(key: $0, args: [.int(1)], expected: .int(1))
+                        }),
+                    mcpContext(app))
+            }
+            guard case .invalidArguments(let detail) = error else {
+                throw IssueRecorded("expected invalidArguments, got \(String(describing: error))")
+            }
+            #expect(detail == expected)
+        }
+    }
+
     @Test func unknownKindThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await CreatePatternFamilyTool().execute(
@@ -349,8 +424,7 @@ import Vapor
     }
 
     @Test func createsFamilyWithDefaultAndPerCaseFailureDetail() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await CreatePatternFamilyTool().execute(
                 CreatePatternFamilyTool.Input(
@@ -379,8 +453,7 @@ import Vapor
     /// A `program_io` family calls no function: it stores the comparison, one
     /// string arg per case (the stdin text) and a string expected.
     @Test func createsAProgramIOFamilyWithItsComparison() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let output = try await CreatePatternFamilyTool().execute(
                 CreatePatternFamilyTool.Input(
@@ -404,8 +477,7 @@ import Vapor
     }
 
     @Test func rejectsAnUnknownIOComparison() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: (any Error).self) {
                 try await CreatePatternFamilyTool().execute(

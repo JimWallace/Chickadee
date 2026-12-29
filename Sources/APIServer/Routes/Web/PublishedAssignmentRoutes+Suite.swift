@@ -29,7 +29,9 @@ extension PublishedAssignmentRoutes {
     @Sendable
     func getSuite(req: Request) async throws -> Response {
         let (_, setup) = try await loadAssignmentAndSetupForStaffRead(req)
-        let payload = await buildSuitePayload(fromManifest: setup.manifest, zipPath: setup.zipPath)
+        let payload = await buildSuitePayload(
+            fromManifest: setup.manifest, zipPath: setup.zipPath,
+            scriptTexts: req.application.zipScriptTextCache)
         return try await payload.encodeResponse(for: req)
     }
 
@@ -45,9 +47,9 @@ extension PublishedAssignmentRoutes {
 
         let body: SuitePayload
         do { body = try await req.decodeContent(SuitePayload.self) } catch {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "request body",
-                reason: "Invalid suite payload: \(error.localizedDescription)")
+                reason: unreadableEditorPayload(req, error))
         }
 
         try await applySuiteEdit(
@@ -62,7 +64,9 @@ extension PublishedAssignmentRoutes {
             .gradeAffecting, assignment: assignment, setup: setup,
             actingUserID: req.auth.get(APIUser.self)?.id, context: req)
 
-        let payload = await buildSuitePayload(fromManifest: setup.manifest, zipPath: setup.zipPath)
+        let payload = await buildSuitePayload(
+            fromManifest: setup.manifest, zipPath: setup.zipPath,
+            scriptTexts: req.application.zipScriptTextCache)
         return try await payload.encodeResponse(for: req)
     }
 
@@ -81,12 +85,12 @@ extension PublishedAssignmentRoutes {
 
         let body: TimeLimitPayload
         do { body = try await req.decodeContent(TimeLimitPayload.self) } catch {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "request body",
-                reason: "Invalid time-limit payload: \(error.localizedDescription)")
+                reason: unreadableEditorPayload(req, error))
         }
         guard mcpTimeLimitRange.contains(body.seconds) else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "seconds",
                 reason:
                     "seconds must be an integer between \(mcpTimeLimitRange.lowerBound) and "

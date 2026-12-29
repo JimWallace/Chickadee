@@ -1,3 +1,4 @@
+// @ts-check
 // Page wiring for the instructor assignments dashboard (Views/Pages/AssignmentsPage.swift):
 // the diagnostic cards, section drag-reorder, section header edit mode,
 // section delete, per-row copy-student-link buttons, and the publish form's
@@ -12,14 +13,13 @@
     //   reuses the shared sparkline renderer + global card styles.
     (function initInstructorCards() {
         var cards = [
-            { key: 'submissions', name: 'Submissions', valueEl: document.getElementById('idash-submissions'), unit: 'submission' },
-            { key: 'activeStudents', name: 'Active students', valueEl: document.getElementById('idash-active-students') },
-            { key: 'activeAssignments', name: 'Active assignments', valueEl: document.getElementById('idash-active-assignments') },
-            { key: 'browserErrors', name: 'Browser errors', valueEl: document.getElementById('idash-browser-errors'), unit: 'error' }
+            { key: 'submissions', valueEl: document.getElementById('idash-submissions'), unit: 'submission' },
+            { key: 'activeStudents', valueEl: document.getElementById('idash-active-students') },
+            { key: 'activeAssignments', valueEl: document.getElementById('idash-active-assignments') },
+            { key: 'browserErrors', valueEl: document.getElementById('idash-browser-errors'), unit: 'error' }
         ].filter(function (c) { return c.valueEl; });
         if (!cards.length) return;
 
-        var windowNouns = { '24h': 'last 24 hours', '1w': 'last 7 days', '1m': 'last 30 days' };
         var payload = null;
         var windowIndex = {};
 
@@ -34,15 +34,11 @@
             var data = win && win[card.key];
             if (!data) return;
             card.valueEl.textContent = data.headline == null ? '—' : String(data.headline);
-            var chip = card.cardEl.querySelector('.diagnostic-window-chip');
-            if (chip) chip.textContent = win.label;
+            ChickadeeSparkline.setWindow(card.cardEl, win.label);
             ChickadeeSparkline.render(
                 card.cardEl.querySelector('.diagnostic-spark'),
                 data.series, win.bucketLabels || [],
                 card.unit ? unitLabel(card.unit) : function (v) { return String(v); });
-            card.cardEl.setAttribute(
-                'aria-label',
-                card.name + ', ' + (windowNouns[win.window] || win.label) + '. Press to change time window.');
         }
 
         cards.forEach(function (card) {
@@ -119,7 +115,7 @@
         // row-drag handler, and row-drag events NEVER trigger section logic.
         sectionsContainer.querySelectorAll('.section-header').forEach(function (header) {
             header.setAttribute('draggable', 'true');
-            header.addEventListener('dragstart', function (event) {
+            header.addEventListener('dragstart', function (/** @type {DragEvent} */ event) {
                 if (!sectionDragHandleDown) { event.preventDefault(); return; }
                 event.stopPropagation(); // prevent reaching document.dragstart
                 var block = header.closest('.section-block[data-section-id]');
@@ -164,10 +160,10 @@
         btn.addEventListener('click', function () {
             var header = btn.closest('.section-header');
             if (!header) return;
-            header.querySelector('.section-view').style.display = 'none';
-            var editDiv = header.querySelector('.section-edit');
+            /** @type {HTMLElement} */ (header.querySelector('.section-view')).style.display = 'none';
+            var editDiv = /** @type {HTMLElement} */ (header.querySelector('.section-edit'));
             editDiv.style.display = 'flex';
-            var input = editDiv.querySelector('.section-name-input');
+            var input = /** @type {HTMLInputElement} */ (editDiv.querySelector('.section-name-input'));
             if (input) { input.focus(); input.select(); }
         });
     });
@@ -176,27 +172,22 @@
         btn.addEventListener('click', function () {
             var header = btn.closest('.section-header');
             if (!header) return;
-            header.querySelector('.section-view').style.display = 'flex';
-            header.querySelector('.section-edit').style.display = 'none';
+            /** @type {HTMLElement} */ (header.querySelector('.section-view')).style.display = 'flex';
+            /** @type {HTMLElement} */ (header.querySelector('.section-edit')).style.display = 'none';
         });
     });
 
-    // data-action is server-rendered and always an in-app path; resolve it
-    // against the origin and require same-origin before it becomes a form
-    // target, so a DOM-injected value cannot redirect the POST off-site or to
-    // a javascript: URL (CodeQL, js/xss-through-dom).
+    // Same-origin check before data-action becomes a form target
+    // (ChickadeeUI.sameOriginURL; CodeQL js/xss-through-dom).
     document.querySelectorAll('.js-section-delete-btn').forEach(function (btn) {
         btn.addEventListener('click', async function () {
             var name = btn.getAttribute('data-name');
-            var action = btn.getAttribute('data-action');
-            if (!action) return;
-            var url;
-            try { url = new URL(action, window.location.origin); } catch (_) { return; }
-            if (url.origin !== window.location.origin) return;
+            var actionURL = ChickadeeUI.sameOriginURL(btn.getAttribute('data-action'));
+            if (!actionURL) return;
             if (!await ChickadeeUI.confirmAction('Delete section “' + name + '”? Its assignments will become ungrouped.')) return;
             var form = document.createElement('form');
             form.method = 'post';
-            form.action = url.href;
+            form.action = actionURL;
             var token = document.createElement('input');
             token.type = 'hidden';
             token.name = '_csrf';
@@ -210,7 +201,7 @@
     // ── UWaterloo important-date proximity warning ────────────────────────────
     // Shared implementation (Public/chickadee-ui.js, loaded by the layout).
     // The compact publish form keeps its shorter label.
-    document.querySelectorAll('.js-publish-due-date').forEach(function (input) {
+    document.querySelectorAll('.js-publish-due-date').forEach(function (/** @type {HTMLInputElement} */ input) {
         var warning = input.closest('form')?.querySelector('.publish-uw-warning');
         if (!warning) return;
         input.addEventListener('change', function () {

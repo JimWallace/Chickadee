@@ -289,9 +289,9 @@ As built (slice 3):
   found that way, and the login stored on their link is updated (#2206).
   Only when neither finds an installation on the linked account is the result
   "not installed".
-- The save goes through `recordStudentSubmission`, the helper the upload form
-  now uses too, so attempt numbers, diagnostics, the first-to-submit award and
-  the local-runner start cannot drift between the two.
+- The save goes through `SubmissionIntake`, which every submission door uses
+  (#2768), so attempt numbers, diagnostics, the first-to-submit award and the
+  local-runner start cannot drift between the doors.
 - Each GitHub submission is logged with the submission ID, the repository ID
   and the SHA. Tokens are never logged.
 - The GitHub calls are closures on the Application (`GitHubRepoClient`), so
@@ -353,11 +353,11 @@ An assignment turns GitHub submission on with a manifest field, beside
 
 The manifest field must reach the worker manifest through
 `makeWorkerManifestJSON` or be excluded from it on purpose. The runner does not
-need it, so `runnerSanitized` should strip it.
+need it, so `runnerManifest()` should strip it.
 
 As built (slice 3): the field is `githubSubmission: true`, written only when
 on, so every other manifest keeps its bytes. `makeWorkerManifestJSON` threads
-it, so a suite edit does not turn it off, and `runnerSanitized` drops it. An
+it, so a suite edit does not turn it off, and `runnerManifest()` drops it. An
 instructor turns it on with a checkbox in the edit page's *Student Options*,
 which has its own endpoint (`POST /instructor/:id/github-submission`, audited
 as `github.submission_toggled`) so a change during term does not close or
@@ -368,6 +368,12 @@ grading, and a registered App. The upload form's link and every GitHub route
 ask it, and every GitHub route is 404 while it is false. The results page, for
 the student and for staff, shows "From GitHub: owner/name at abc1234" with a
 link to the commit.
+
+MCP `get_assignment` reports the three fields as `githubSubmission`
+(`enabled`, `statusChecks`, `starterRepository`), and no MCP tool writes them.
+Turning the setting on sends students' code and logins to GitHub, which waits
+on the privacy review below, so an instructor makes that choice on the edit
+page, not an agent.
 
 ## Starter repositories (a slice-3 follow-up)
 
@@ -400,7 +406,7 @@ course that wants the copies in an organization it controls.
   saved only with GitHub submission on, and turning submission off clears it.
   Text that is not a repository name is refused with an error, and nothing is
   saved. `makeWorkerManifestJSON(preserving:)` keeps the field, and
-  `runnerSanitized` drops it. The audit entry `github.submission_toggled`
+  `runnerManifest()` drops it. The audit entry `github.submission_toggled`
   records the value.
 - **The submit page** shows a *Starter repository* section with a link to the
   template and the steps. It is not shown in course-repository mode, where
@@ -592,7 +598,7 @@ As built (slice 6):
   commit*. The server saves it only with GitHub submission on, and turning
   submission off turns it off. The flag is `githubStatusChecks` in the
   manifest, written only when on, threaded through `makeWorkerManifestJSON`
-  and dropped by `runnerSanitized`.
+  and dropped by `runnerManifest()`.
 - **When.** After the worker's result for a GitHub submission is saved. Only
   worker grading reaches it, because GitHub submission is offered only on
   worker-graded assignments. An upload never posts.

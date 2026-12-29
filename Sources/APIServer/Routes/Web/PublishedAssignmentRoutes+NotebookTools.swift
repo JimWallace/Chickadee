@@ -49,11 +49,11 @@ extension PublishedAssignmentRoutes {
     @Sendable
     func scanNotebook(req: Request) async throws -> Response {
         guard let buffer = req.body.data else {
-            throw WebAssignmentError.invalidParameter(name: "request body", reason: "Request body is empty")
+            throw AppError.invalidParameter(name: "request body", reason: "Request body is empty")
         }
         let notebookData = Data(buffer.readableBytesView)
         guard !notebookData.isEmpty else {
-            throw WebAssignmentError.invalidParameter(name: "request body", reason: "Notebook data is empty")
+            throw AppError.invalidParameter(name: "request body", reason: "Notebook data is empty")
         }
 
         // v0.4.111: switched from `scanNotebookForFunctions` to the
@@ -163,7 +163,7 @@ extension PublishedAssignmentRoutes {
     func createSolutionFromAssignment(req: Request) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
         guard let userID = user.id else {
-            throw WebAssignmentError.internalFailure(reason: "Authenticated user has no ID")
+            throw AppError.internalFailure(reason: "Authenticated user has no ID")
         }
 
         let (assignment, setup) = try await loadAssignmentAndSetupForWrite(req, atLeast: .ta)
@@ -180,7 +180,7 @@ extension PublishedAssignmentRoutes {
             let sourceData = await (try? notebookData(for: setup))
                 ?? defaultNotebookData(title: "\(assignment.title) Solution", language: language)
         else {
-            throw WebAssignmentError.unprocessable(reason: uploadOnlyNotebookScaffoldMessage)
+            throw AppError.unprocessable(reason: uploadOnlyNotebookScaffoldMessage)
         }
         let normalized = normalizeNotebookForJupyterLite(sourceData)
 
@@ -190,11 +190,24 @@ extension PublishedAssignmentRoutes {
             testSetupsDirectory: req.application.testSetupsDirectory, setupID: assignment.testSetupID)
         try await req.fileio.writeFile(.init(data: normalized), at: draftPath)
 
+        let solutionDraftPath = userNotebookWorkingCopyRelativePath(
+            setupID: assignment.testSetupID, userID: userID, fileKind: .solution)
         _ = try await ensureUserNotebookWorkingCopy(
             setupID: assignment.testSetupID, userID: userID, fallbackSetup: setup,
-            relativePath: userNotebookWorkingCopyRelativePath(
-                setupID: assignment.testSetupID, userID: userID, fileKind: .solution),
+            relativePath: solutionDraftPath,
             overwriteWith: normalized, on: req.db, application: req.application, logger: req.logger)
+        // On the server drive the solution copy is a draft (#2925): record that
+        // it is in sync with the stored solution as it is now, so its next load
+        // keeps this new draft rather than backing it up as unpublished edits.
+        if JupyterLiteConfigFlagMiddleware.serverDriveEnabled(req) {
+            let seed = try await WebRoutes().workingCopySeed(
+                req: req, setup: setup, assignment: assignment, fileKind: .solution, isStaff: true)
+            try await recordAuthoringDraftBase(
+                WorkingCopySeedSource(
+                    setupID: assignment.testSetupID, userID: userID, setup: setup, defaultData: seed.data,
+                    viewMode: .personalized),
+                relativePath: solutionDraftPath, on: req.db, application: req.application, logger: req.logger)
+        }
 
         return req.redirect(
             to:

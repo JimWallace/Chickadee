@@ -128,7 +128,7 @@ enum CompositeSpares {
         let filled = Set(
             try await APICompositeContribution.query(on: db)
                 .filter(\.$assignmentID == pool.assignmentID).filter(\.$groupID == pool.groupID)
-                .filter(\.$passed == true).all().map(\.slot))
+                .filter(\.$passed == true).all(\.$slot))
         let taken = Set(
             try await pool.spares(on: db)
                 .filter { $0.passed || !$0.finished || ($0.userID == userID && $0.finished) }.map(\.slot))
@@ -173,7 +173,7 @@ enum CompositeSpares {
         // template to substitute, only the seed and the inputs to pin.
         let materialized = await materializeValidationGrading(
             submission: submission, setupID: job.setupID, templateNotebookData: Data(),
-            testSetupsDirectory: app.testSetupsDirectory, app: app, on: db, variantSeedHex: job.seed,
+            testSetupsDirectory: app.testSetupsDirectory, on: db, variantSeedHex: job.seed,
             variantCourseSeedHex: job.courseSeed, variantDealNumber: job.dealNumber)
         do {
             // With no materialization the job would grade with no seed.

@@ -53,6 +53,38 @@ private struct StampedRow: Encodable, Sendable, Equatable {
     @Test func noRowsMeansNoGroups() {
         #expect(DayGrouper.group([StampedRow](), occurredAt: \.at).isEmpty)
     }
+
+    @Test func theDisplayZoneIsToronto() {
+        #expect(DayGrouper.displayTimeZone.identifier == "America/Toronto")
+    }
+
+    @Test func groupsAndLabelsDaysInTheGivenZoneNotTheHostZone() throws {
+        // Kiritimati is 14 hours ahead of UTC, so its days differ from those
+        // of UTC and of Toronto. At 18:00 UTC on Sep 30 it is 08:00 on Oct 1
+        // there. 12:00 UTC is 02:00 on Oct 1 (today), 08:00 UTC is 22:00 on
+        // Sep 30 (yesterday), and 09:00 UTC on Sep 5 is 23:00 on Sep 5.
+        let kiritimati = try #require(TimeZone(identifier: "Pacific/Kiritimati"))
+        let now = try date("2026-09-30T18:00:00Z")
+        let rows = [
+            StampedRow(id: 1, at: try date("2026-09-30T12:00:00Z")),
+            StampedRow(id: 2, at: try date("2026-09-30T08:00:00Z")),
+            StampedRow(id: 3, at: try date("2026-09-05T09:00:00Z")),
+        ]
+        let groups = DayGrouper.group(rows, occurredAt: \.at, now: now, timeZone: kiritimati)
+        #expect(groups.map { $0.rows.map(\.id) } == [[1], [2], [3]])
+        #expect(groups.map(\.label) == ["Today", "Yesterday", "Sep 5"])
+    }
+
+    @Test func theDayKeyIsTheCalendarDayInTheGivenZone() throws {
+        let kiritimati = try #require(TimeZone(identifier: "Pacific/Kiritimati"))
+        // 12:00 UTC on Dec 31 is 02:00 on Jan 1 in Kiritimati.
+        let newYear = try date("2026-12-31T12:00:00Z")
+        #expect(DayGrouper.dayKeyFormatter(timeZone: kiritimati).string(from: newYear) == "2027-01-01")
+        // Dec 30, 2026 is in the first week of 2027, so a week-based year
+        // would give "2027-12-30".
+        let lastWeek = try date("2026-12-30T17:00:00Z")
+        #expect(DayGrouper.dayKeyFormatter(timeZone: zone).string(from: lastWeek) == "2026-12-30")
+    }
 }
 
 @Suite struct AdminAlertsPresentationTests {
@@ -129,11 +161,28 @@ private struct StampedRow: Encodable, Sendable, Equatable {
         #expect(last?.result == "Delivered")
         #expect(AdminAlertsPresentation.lastDelivery([], records: []) == nil)
     }
+
+    /// Of two paged firings, the later one is the last delivery, whatever
+    /// the order of the list.
+    @Test func lastDeliveryIsTheLatestPagedFiring() {
+        let earlier = AlertFiringRecord(
+            rule: "runnerOffline", resolved: true, summary: "e", firedAt: "2026-09-30T12:00:00Z",
+            paged: true, delivered: true, deliveryError: nil)
+        let later = AlertFiringRecord(
+            rule: "runnerOffline", resolved: false, summary: "l", firedAt: "2026-09-30T14:00:00Z",
+            paged: true, delivered: false, deliveryError: "timed out")
+        for records in [[earlier, later], [later, earlier]] {
+            let rows = records.map(AdminAlertFiringRow.init)
+            let last = AdminAlertsPresentation.lastDelivery(rows, records: records)
+            #expect(last?.iso == "2026-09-30T14:00:00Z")
+            #expect(last?.result == "Failed")
+        }
+    }
 }
 
 @Suite struct AuditCategoryTileTests {
     @Test func auditCategoriesPickTheirTile() {
-        #expect(AuditCategoryTile.tile(forCategory: AuditCategory.authentication.rawValue).icon == "#i-key")
+        #expect(AuditCategoryTile.tile(forCategory: AuditCategory.authentication.rawValue).icon == "#i-log-in")
         #expect(AuditCategoryTile.tile(forCategory: AuditCategory.mcp.rawValue).icon == "#i-cpu")
         #expect(AuditCategoryTile.tile(forCategory: AuditCategory.users.rawValue).icon == "#i-shield")
         #expect(AuditCategoryTile.tile(forCategory: "Other").key == "other")
@@ -190,7 +239,7 @@ private struct StampedRow: Encodable, Sendable, Equatable {
             }
             #expect(html.contains("10.0.0.9"))
             #expect(html.contains("<code>auth.login_success</code>"))
-            #expect(html.contains("#i-key"))
+            #expect(html.contains("#i-log-in"))
             // A log stays unsortable, and the old Filter button is gone.
             #expect(!html.contains("sortable-table.js"))
             #expect(!html.contains("sortable-table\""))

@@ -36,6 +36,11 @@ struct ResultIngestEffects {
     /// Encodes `collection`, builds its result row and marks the row for grade
     /// sync, on `db`.
     ///
+    /// `encodedJSON`, when given, must be the encoding of exactly `collection`
+    /// by the stored-collection encoder (`.iso8601` dates, default formatting),
+    /// as `TestOutcomeCollection.boundedForStorage` returns it. It saves
+    /// encoding the collection a second time. Nil encodes it here.
+    ///
     /// Both ingest paths call this (#2259, item 5). The browser copy once
     /// skipped the grade-sync flag, so notebook labs never reached LEARN on
     /// their own. Each caller saves the row inside its own transaction or
@@ -47,12 +52,19 @@ struct ResultIngestEffects {
         _ collection: TestOutcomeCollection,
         source: String,
         testSetupID: String,
+        encodedJSON: Data? = nil,
         application: Application,
         on db: any Database
     ) async throws -> PreparedResult {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        let json = try String(data: encoder.encode(collection), encoding: .utf8) ?? "{}"
+        let data: Data
+        if let encodedJSON {
+            data = encodedJSON
+        } else {
+            let encoder = JSONEncoder()
+            encoder.dateEncodingStrategy = .iso8601
+            data = try encoder.encode(collection)
+        }
+        let json = String(data: data, encoding: .utf8) ?? "{}"
         let row = APIResult(
             id: freshShortID(prefix: "res"), submissionID: collection.submissionID, source: source)
         try await requestGradePush(.result(row, application: application), testSetupID: testSetupID, on: db)
@@ -94,8 +106,7 @@ struct ResultIngestEffects {
 
     // MARK: - After the result save: best effort
 
-    /// Runs one side effect, retrying the transient database race and logging
-    /// anything that survives the retries.
+    /// Runs one side effect and logs anything it throws.
     ///
     /// None of these may fail the request. The grade is already stored when
     /// they run, so a throw turns a submission that graded perfectly into a
@@ -104,21 +115,19 @@ struct ResultIngestEffects {
     /// docs/ci-flakiness.md), and a runner retries a report the server already
     /// holds.
     ///
-    /// Why they throw at all, when SQLite is meant to wait: sqlite-nio's busy
-    /// handler retries forever, so ordinary contention never surfaces. What it
-    /// cannot cover is `SQLITE_BUSY_SNAPSHOT`, a WAL read snapshot gone stale
-    /// because another connection committed in between, which SQLite returns
-    /// at once because waiting cannot help. Only starting again can, which is
-    /// what `withTransientDatabaseLockRetry` does. Every effect here is
-    /// read-then-write, the exact shape that hits it.
-    ///
     /// A class badge is worth an ordinary amount; a student's grade is not
     /// worth losing for one.
-    func bestEffort(_ what: String, submissionID: String, _ work: () async throws -> Void) async {
+    ///
+    /// Returns whether `work` succeeded, for an effect that has a way to make
+    /// up for a failure (the leaderboard's repair).
+    @discardableResult
+    func bestEffort(_ what: String, submissionID: String, _ work: () async throws -> Void) async -> Bool {
         do {
-            try await withTransientDatabaseLockRetry(on: db) { try await work() }
+            try await work()
+            return true
         } catch {
             logger.warning("result_side_effect_failed \(what) for \(submissionID): \(error)")
+            return false
         }
     }
 
@@ -165,14 +174,34 @@ struct ResultIngestEffects {
         }
         guard collection.buildStatus == .passed else { return }
 
+        // Class composite: the student's part of the shared image, and the
+        // slot's coverage row when it passed (docs/class-composite.md).
+        // It reads the setup only for a composite outcome, so it runs ahead
+        // of the shared read below and does not depend on it.
+        await bestEffort("composite_contribution", submissionID: submissionID) {
+            try await CompositeContributions.record(submission: submission, collection: collection, on: db)
+        }
+
+        // Every effect below reads the same setup row, manifest included.
+        // Read once here: each helper used to find it again, five reads of
+        // the row per report.
+        let setup: APITestSetup
+        do {
+            guard let found = try await APITestSetup.find(testSetupID, on: db) else { return }
+            setup = found
+        } catch {
+            logger.warning("result_side_effect_failed setup_read for \(submissionID): \(error)")
+            return
+        }
+
         // Only contribution assignments accumulate a union, so the slot count
         // comes from the instructor's starter notebook, read through
         // `notebookBytesCache` (#1171). No notebook is 0 slots: "not a
         // contribution assignment", the right answer for every ordinary one.
-        let slotCount = await declaredContributionSlotCount(testSetupID: testSetupID, app: application, on: db)
+        let slotCount = await declaredContributionSlotCount(setup: setup, app: application)
         await bestEffort("class_item_coverage", submissionID: submissionID) {
             try await recordClassItemCoverage(
-                testSetupID: testSetupID, userID: userID, submissionID: submissionID,
+                setup: setup, userID: userID, submissionID: submissionID,
                 outcomes: collection.outcomes, declaredSlotCount: slotCount, on: db)
             // A new contribution changes what the class's combined corpus
             // covers, so the corpus is re-graded: the class's, or the lab's
@@ -188,33 +217,36 @@ struct ResultIngestEffects {
         // A ranking metric is whatever the script measured, and the script
         // decides whether a failing run reports one, so this is outside the
         // 100% gate too.
-        await bestEffort("leaderboard_entry", submissionID: submissionID) {
+        //
+        // A failed write is not left lost: it schedules a repair of the
+        // assignment's board from the stored results
+        // (`LeaderboardRepairQueue`), on the application's database because
+        // it runs after this request has finished.
+        let ranked = await bestEffort("leaderboard_entry", submissionID: submissionID) {
             try await recordLeaderboardEntry(
-                testSetupID: testSetupID, userID: userID, submissionID: submissionID,
-                outcomes: collection.outcomes, on: db)
+                setup: setup, userID: userID, submissionID: submissionID,
+                outcomes: collection.outcomes, reachedAt: Date(), on: db)
+        }
+        if !ranked {
+            let appDB = application.db
+            await application.leaderboardRepairQueue.schedule(testSetupID, logger: logger) {
+                try await repairLeaderboardEntries(testSetupID: testSetupID, on: appDB)
+            }
         }
 
         // King of the hill and the round robin: complete the match this job
         // played (docs/class-activities.md).
         await bestEffort("activity_match", submissionID: submissionID) {
             try await recordActivityMatch(
-                testSetupID: testSetupID, userID: userID, submissionID: submissionID,
+                setup: setup, userID: userID, submissionID: submissionID,
                 outcomes: collection.outcomes, matches: matches, on: db)
         }
 
-        // Class composite: the student's part of the shared image, and the
-        // slot's coverage row when it passed (docs/class-composite.md).
-        await bestEffort("composite_contribution", submissionID: submissionID) {
-            try await CompositeContributions.record(submission: submission, collection: collection, on: db)
-        }
-
         guard !isRetest, gradePercent(from: collection) == 100 else { return }
-        let disabled =
-            (try? await APITestSetup.find(testSetupID, on: db))
-            .map { BuiltInAchievements.disabled(in: $0) } ?? []
+        let disabled = BuiltInAchievements.disabled(in: setup)
         await bestEffort("class_badges", submissionID: submissionID) {
             try await awardClassBadgesFor100Percent(
-                testSetupID: testSetupID, userID: userID, submissionID: submissionID,
+                setup: setup, userID: userID, submissionID: submissionID,
                 executionTimeMs: collection.executionTimeMs,
                 attemptNumber: submission.attemptNumber ?? 1,
                 disabled: disabled, on: db)

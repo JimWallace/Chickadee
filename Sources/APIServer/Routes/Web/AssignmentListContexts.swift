@@ -33,6 +33,19 @@ struct AssignmentRow: Encodable {
     let submittedStudentCount: Int?  // nil if unpublished; unique enrolled students who submitted at least once
     let vanityURL: String?  // e.g. "/CS101/lab-1-intro"; nil if unpublished or no active course
     let leaderboardURL: String?  // the class activity's board; nil when not an activity
+    /// The declared type, which picks the row tile (docs/assignment-types.md).
+    /// Ignored for an unpublished setup, which has no assignment row.
+    var assignmentType: AssignmentType = .assignment
+    /// The content items attached to this assignment (a lab's slides), in lane
+    /// order. They render inside this row, not as rows of their own.
+    var attachedMaterials: [ContentItemRow] = []
+}
+
+/// One assignment a content item can be attached to, for the material edit
+/// form's "Show on" select. `publicID` is what the form posts.
+struct AssignmentAttachTarget: Encodable {
+    let publicID: String
+    let title: String
 }
 
 /// Aggregate of one setup's current validation-variant batch (multi-variant
@@ -68,7 +81,6 @@ struct ValidationVariantSummary {
 struct CourseSectionRow: Encodable {
     let sectionID: String  // UUID as string
     let name: String
-    let defaultGradingMode: String  // "browser" | "worker"
     let sortOrder: Int
     /// Assignments and content items in this section, interleaved and sorted.
     let items: [InstructorSectionItem]
@@ -162,7 +174,8 @@ struct EnrolledStudentRow: Content {
     /// For a pending row: "Awaiting first login · added from CSV Sep 3".
     var pendingNote: String = ""
     /// The student's group in the course's group set (docs/lab-groups.md).
-    /// Nil for staff, a pending row, or a student in no group.
+    /// For a pending row, the LEARN lab the sync recorded ("Pending
+    /// students"). Nil for staff, or a student in no group.
     var groupName: String?
     /// The group select for a student row when the set is edited in
     /// Chickadee; nil otherwise. The view shows it only to an instructor.
@@ -311,6 +324,10 @@ struct AssignmentStudentRow: Encodable {
     /// True iff `passingLabel == "passing"`; the page picks the badge
     /// colour from this rather than comparing strings.
     let isPassing: Bool
+    /// True when one of this student's submissions has a browser grade and a
+    /// native grade that differ (`studentsWithGradeSourceDisagreement`). A
+    /// staff signal, not an accusation: it changes no grade.
+    var gradeSourceDisagrees = false
 }
 
 /// The advisory pass/fail label for one student's effective best grade.

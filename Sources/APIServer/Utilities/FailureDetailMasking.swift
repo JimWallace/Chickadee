@@ -53,18 +53,20 @@ private func verdictText(_ status: TestStatus) -> String {
 /// carry the whole multi-line message in the footer's `shortResult`; Python
 /// prints it to stdout so it lands in `longResult` under a `stdout:` section.
 /// Read both, `longResult` first (it is the fuller copy when both exist),
-/// with the section labels RunnerCore adds stripped.
+/// with the section labels RunnerCore adds stripped. `textLines` splits CRLF
+/// too: student code can print it, and a "\r" left in a line would join the
+/// `got:` and `expected:` lines, so the mask would show the expected value.
 private func fullFailureText(shortResult: String, longResult: String?) -> [String] {
     var lines: [String] = []
     if let longResult {
-        for raw in longResult.components(separatedBy: "\n") {
+        for raw in textLines(longResult) {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
             if trimmed == "stdout:" || trimmed == "stderr:" { continue }
             lines.append(raw)
         }
     }
     if lines.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).isEmpty }) {
-        lines = shortResult.components(separatedBy: "\n")
+        lines = textLines(shortResult)
     }
     return lines
 }
@@ -115,4 +117,40 @@ private func fieldLabel(of line: String) -> String? {
         head.allSatisfy({ $0.isLetter || $0 == " " || $0 == "(" || $0 == ")" })
     else { return nil }
     return String(head.split(separator: " ").first ?? head)
+}
+
+/// Applies each suite entry's `FailureDetail` to the raw outcomes a student
+/// reads outside the results page: the JSON results API and the personal
+/// data export (#2662). The rule is the one `renderOutcomeRow` applies — a
+/// failing, non-skipped outcome whose entry is not `.full` — so the same
+/// student cannot read through one door what another door withholds. Staff
+/// callers must not call this: they always read the full text.
+func maskingFailureDetail(
+    of outcomes: [TestOutcome], failureDetailByFilename: [String: FailureDetail]
+) -> [TestOutcome] {
+    guard !failureDetailByFilename.isEmpty else { return outcomes }
+    return outcomes.map { outcome in
+        guard outcome.status != .pass,
+            !parseSkip(shortResult: outcome.shortResult).isSkipped,
+            let detail = failureDetailByFilename[outcome.testName], detail != .full
+        else { return outcome }
+        let masked = maskFailureOutput(
+            shortResult: outcome.shortResult, longResult: outcome.longResult,
+            status: outcome.status, detail: detail)
+        return TestOutcome(
+            testName: outcome.testName, testClass: outcome.testClass, tier: outcome.tier,
+            status: outcome.status, shortResult: masked.shortResult,
+            longResult: masked.longResult, score: outcome.score, points: outcome.points,
+            metric: outcome.metric, composite: outcome.composite,
+            executionTimeMs: outcome.executionTimeMs,
+            memoryUsageBytes: outcome.memoryUsageBytes, attemptNumber: outcome.attemptNumber,
+            isFirstPassSuccess: outcome.isFirstPassSuccess)
+    }
+}
+
+/// A stable fingerprint of a `failureDetailByFilename` map, for a cache key:
+/// relaxing or tightening a setting changes what a student is served, so
+/// it must change the key too.
+func failureDetailFingerprint(_ map: [String: FailureDetail]) -> String {
+    map.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value.rawValue)" }.joined(separator: ";")
 }

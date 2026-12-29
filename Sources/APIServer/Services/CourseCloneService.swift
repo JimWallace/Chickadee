@@ -103,14 +103,14 @@ enum CourseCloneService {
         var sectionIDMap: [UUID: UUID] = [:]
         for section in sections {
             guard let oldID = section.id else { continue }
-            let copy = APICourseSection(
-                name: section.name, defaultGradingMode: section.defaultGradingMode,
-                sortOrder: section.sortOrder, courseID: newCourseID)
+            let copy = APICourseSection(name: section.name, sortOrder: section.sortOrder, courseID: newCourseID)
             try await copy.save(on: db)
             sectionIDMap[oldID] = try copy.requireID()
         }
 
         var assignmentCount = 0
+        // Old assignment id → its copy's, so an attached content item follows.
+        var assignmentIDMap: [UUID: UUID] = [:]
         // The caller runs the clone inside a transaction, so a failure at the
         // k-th copy rolls back the rows of the first k-1. Their files would
         // stay on disk; this removes them before the error leaves (#1743).
@@ -127,14 +127,18 @@ enum CourseCloneService {
                 copy.sortOrder = assignment.sortOrder ?? index
                 copy.sectionID = assignment.sectionID.flatMap { sectionIDMap[$0] }
                 try await copy.save(on: db)
+                if let oldID = assignment.id { assignmentIDMap[oldID] = try copy.requireID() }
                 assignmentCount += 1
             }
 
             for item in contentItems {
                 try await copyContentItem(
                     item, toCourse: newCourseID,
-                    sectionID: item.sectionID.flatMap { sectionIDMap[$0] },
-                    contentFilesDirectory: contentFilesDirectory,
+                    parents: (
+                        section: item.sectionID.flatMap { sectionIDMap[$0] },
+                        assignment: item.assignmentID.flatMap { assignmentIDMap[$0] }
+                    ),
+                    directories: (contentFiles: contentFilesDirectory, setups: directories.setups),
                     createdPaths: &createdPaths, on: db)
             }
         } catch {
@@ -151,16 +155,30 @@ enum CourseCloneService {
     /// the new item id needs no rewrite of the metadata. The copied
     /// directory is appended to `createdPaths` before the copy, so a failure
     /// in the copy or in the row save leaves it for the caller's cleanup
-    /// (#2168).
+    /// (#2168). `parents` holds the new course's section and assignment ids
+    /// for the item, already remapped from the source course.
     private static func copyContentItem(
-        _ item: APICourseContentItem, toCourse courseID: UUID, sectionID: UUID?,
-        contentFilesDirectory: String, createdPaths: inout [String], on db: any Database
+        _ item: APICourseContentItem, toCourse courseID: UUID,
+        parents: (section: UUID?, assignment: UUID?),
+        directories: (contentFiles: String, setups: String),
+        createdPaths: inout [String], on db: any Database
     ) async throws {
+        let contentFilesDirectory = directories.contentFiles
         let copy = APICourseContentItem(
-            id: UUID(), courseID: courseID, sectionID: sectionID, sortOrder: item.sortOrder,
+            id: UUID(), courseID: courseID, sectionID: parents.section, sortOrder: item.sortOrder,
             title: item.title, kind: item.kind, itemDescription: item.itemDescription,
             links: item.links, attachments: item.attachments, updatedLabel: item.updatedLabel,
-            isPublished: item.isPublished)
+            isPublished: item.isPublished, assignmentID: parents.assignment)
+        // A lecture notebook takes a copy of its setup (docs/lecture-notebooks.md).
+        // An item whose setup is gone is skipped: a row with no notebook to
+        // open would only be a broken link.
+        if item.isLectureNotebook {
+            guard let lectureSetup = try await LectureNotebookService.setup(of: item, on: db) else { return }
+            let copied = try await LectureNotebookService.copySetup(
+                lectureSetup, toCourse: courseID, setupsDirectory: directories.setups, on: db)
+            createdPaths += copied.createdPaths
+            copy.lectureTestSetupID = copied.setupID
+        }
         let fm = FileManager.default
         if let oldID = item.id, let newID = copy.id, !item.attachments.isEmpty {
             let sourceDir = contentFilesDirectory + oldID.uuidString

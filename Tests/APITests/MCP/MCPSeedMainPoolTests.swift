@@ -13,7 +13,6 @@
 
 import Core
 import Fluent
-import FluentSQLiteDriver
 import Foundation
 import Testing
 import Vapor
@@ -24,13 +23,19 @@ import Vapor
 
     private let manifestWithRoom = TestManifests.emptySuite
 
-    /// A second, unmigrated in-memory database with NO
+    /// A Python manifest with the section `sec1`, so a section save gets past
+    /// the language and section checks and reaches the seed step.
+    private let manifestWithSection = #"""
+        {"schemaVersion":1,"language":"python","languageDeclared":true,"testSuites":[],"timeLimitSeconds":10,"sections":[{"id":"sec1","name":"Part A"}]}
+        """#
+
+    /// A second, unmigrated database (an empty schema) with NO
     /// `assignment_personalization_seeds` table — stands in for the
     /// least-privilege `.mcp` pool, where that table is unreachable. Caller owns
     /// shutdown.
     private func makeSeedlessPool() async throws -> Application {
         try await makeTestingApplication { app in
-            try configureDatabase(app, settings: .sqliteInMemory())
+            try await configureEmptyPostgresTestSchema(app)
         }
     }
 
@@ -44,20 +49,20 @@ import Vapor
     /// the seed step would not fail here and a row would land on the content
     /// pool — exactly the wall breach this guards.)
     @Test func globalInputsApplyRoutesSeedWriteToSeedDBNotContentPool() async throws {
-        let contentApp = try await makeTestApp()
-        let seedlessApp = try await makeSeedlessPool()
-        do {
-            try await withApp(contentApp) { app in
+        try await withApp(try await makeSeedlessPool()) { seedlessApp in
+            try await withTestApp { app in
                 let course = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
                 let courseID = try course.requireID()
                 let tester = try await makeTestUser(on: app, username: "tester", role: "instructor")
+                // A declared language, so the save gets past the language
+                // check and reaches the seed step.
                 try await makeTestSetup(
-                    on: app, id: "setup_seed", courseID: courseID, manifest: manifestWithRoom)
+                    on: app, id: "setup_seed", courseID: courseID, manifest: TestManifests.pythonDeclaredEmpty)
                 let assignment = try await makeTestAssignment(
                     on: app, testSetupID: "setup_seed", courseID: courseID, title: "Lab")
                 let setup = try #require(try await APITestSetup.find("setup_seed", on: app.db))
 
-                await #expect(throws: (any Error).self) {
+                await #expect {
                     _ = try await GlobalInputsService.apply(
                         setup: setup,
                         assignment: assignment,
@@ -67,15 +72,16 @@ import Vapor
                             expressions: [PersonalizationExpression(name: "x", expression: "seed % 2")]),
                         testSetupsDirectory: app.testSetupsDirectory,
                         pools: .init(content: app.db, seed: seedlessApp.db))
+                } throws: { error in
+                    // The seed step must be what failed, not an earlier
+                    // validation refusal that never reaches the seed.
+                    guard case AppError.unprocessable = error else { return true }
+                    return false
                 }
 
                 let leaked = try await APIAssignmentPersonalizationSeed.query(on: app.db).count()
                 #expect(leaked == 0, "seed bookkeeping must not touch the content (.mcp) pool")
             }
-            try await seedlessApp.tearDownTestApp()
-        } catch {
-            try? await seedlessApp.tearDownTestApp()
-            throw error
         }
     }
 
@@ -84,20 +90,18 @@ import Vapor
     /// Same guarantee for the section-scoped path: the seed bookkeeping goes to
     /// `seedDB`, not the content `db`.
     @Test func sectionInputsApplyRoutesSeedWriteToSeedDBNotContentPool() async throws {
-        let contentApp = try await makeTestApp()
-        let seedlessApp = try await makeSeedlessPool()
-        do {
-            try await withApp(contentApp) { app in
+        try await withApp(try await makeSeedlessPool()) { seedlessApp in
+            try await withTestApp { app in
                 let course = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
                 let courseID = try course.requireID()
                 let tester = try await makeTestUser(on: app, username: "tester", role: "instructor")
                 try await makeTestSetup(
-                    on: app, id: "setup_seed", courseID: courseID, manifest: manifestWithRoom)
+                    on: app, id: "setup_seed", courseID: courseID, manifest: manifestWithSection)
                 let assignment = try await makeTestAssignment(
                     on: app, testSetupID: "setup_seed", courseID: courseID, title: "Lab")
                 let setup = try #require(try await APITestSetup.find("setup_seed", on: app.db))
 
-                await #expect(throws: (any Error).self) {
+                await #expect {
                     try await SectionInputsService.apply(
                         setup: setup,
                         sectionID: "sec1",
@@ -111,15 +115,16 @@ import Vapor
                             testSetupsDirectory: app.testSetupsDirectory),
                         on: app.db,
                         seedDB: seedlessApp.db)
+                } throws: { error in
+                    // The seed step must be what failed, not an earlier
+                    // validation refusal that never reaches the seed.
+                    guard case AppError.unprocessable = error else { return true }
+                    return false
                 }
 
                 let leaked = try await APIAssignmentPersonalizationSeed.query(on: app.db).count()
                 #expect(leaked == 0, "seed bookkeeping must not touch the content (.mcp) pool")
             }
-            try await seedlessApp.tearDownTestApp()
-        } catch {
-            try? await seedlessApp.tearDownTestApp()
-            throw error
         }
     }
 
@@ -131,18 +136,14 @@ import Vapor
     /// `ensureSeed(on: context.mainDB)` call `preview_personalization` makes: it
     /// succeeds precisely because it does NOT require any grant on the mcp role.
     @Test func mainDBReachesSeedTableButLeastPrivilegeMCPPoolDoesNot() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             // Model production: a dedicated MCP pool that, like the chickadee_mcp
             // role, cannot see assignment_personalization_seeds. A fresh,
-            // unmigrated in-memory DB has no such table at all.
-            app.databases.use(.sqlite(SQLiteConfiguration(storage: .memory)), as: .mcp)
+            // unmigrated empty schema has no such table at all.
+            try await registerEmptyPostgresSchemaPool(on: app, as: .mcp)
             app.usesDedicatedMCPDatabase = true
 
-            let context = ToolContext(
-                request: makeTestRequest(on: app),
-                subject: "tester",
-                grantedScopes: [.write])
+            let context = mcpContext(app, scopes: [.write])
 
             // Owner-pool content the seed's FKs need.
             let course = try await makeTestCourse(on: app, code: "CS246", name: "OOP")

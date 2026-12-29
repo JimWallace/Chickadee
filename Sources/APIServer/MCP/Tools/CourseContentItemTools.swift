@@ -7,11 +7,13 @@
 // description and "updated" label, a published flag, and belongs to at most one
 // course section via its nullable `sectionID`.
 //
-// These mirror the web instructor handlers (`CourseAdminRoutes+ContentItems.swift`)
-// and sit beside the course-section tools (`CourseSectionTools.swift`). Content
+// These share their field rules and writes with the web instructor handlers
+// (`CourseAdminRoutes+ContentItems.swift`) through `CourseContentService`
+// (#2769), and sit beside the course-section tools (`CourseSectionTools.swift`). Content
 // authoring is TA+ (matching script / notebook editing), so the write tools use
-// `resolveCourseForWrite(atLeast: .ta)`. Content items own no test setup, so
-// editing them never closes an assignment, re-validates, or re-grades.
+// `resolveCourseForWrite(atLeast: CourseRoleFloor.manageContentItems)`.
+// Content items own no test setup, so editing them never closes an
+// assignment, re-validates, or re-grades.
 
 import Core
 import Fluent
@@ -47,12 +49,14 @@ struct ContentItemDTO: Encodable, Sendable {
     let updatedLabel: String?
     let isPublished: Bool
     let sortOrder: Int
-}
-
-/// One `{label, url}` link as accepted on input.
-struct ContentLinkInput: Decodable, Sendable {
-    let label: String?
-    let url: String
+    /// The public ID of the assignment the item is attached to: it shows on
+    /// that assignment's row, once the assignment opens, rather than as a row
+    /// of its own. Reported by list_content_items and attach_content_item (the
+    /// create and update outputs leave it out); absent for a standalone item.
+    var attachedAssignmentPublicID: String?
+    /// Present when the item is a lecture notebook (docs/lecture-notebooks.md):
+    /// its declared language and the editor paths.
+    var lectureNotebook: LectureNotebookDTO?
 }
 
 /// One attachment to fetch by URL and host, as accepted on input.
@@ -92,17 +96,36 @@ func attachmentFilename(fromURL urlString: String) -> String {
     return decoded.isEmpty ? "attachment" : decoded
 }
 
-/// Fetches each attachment's sourceUrl under the SSRF guard and stores it on the
-/// item, appending to any existing attachments. Order mirrors author_script's
-/// materialize: authz (already done by the caller) → cheap validate → fetch →
-/// store. A fetch or validation failure surfaces as an `invalidArguments`
-/// detail so the agent learns why.
-func fetchAndStoreContentAttachments(
-    _ inputs: [ContentAttachmentInput], for item: APICourseContentItem, context: ToolContext
-) async throws {
-    guard !inputs.isEmpty, let itemID = item.id else { return }
-    var attachments = item.attachments
-    var nextOrder = (attachments.map(\.sortOrder).max() ?? 0) + 1
+/// One attachment that was fetched and checked, ready to write.
+struct FetchedContentAttachment: Sendable {
+    let originalName: String
+    let label: String?
+    let bytes: Data
+}
+
+/// Fetches each attachment's sourceUrl under the SSRF guard and checks it,
+/// writing nothing. Order mirrors author_script's materialize: authz (already
+/// done by the caller) → cheap validate → fetch → validate the bytes. The
+/// cheap checks (the URL rule and the file name and type from the URL) run on
+/// every input before any fetch, so a refused input costs no network. A
+/// refusal surfaces as an `invalidArguments` detail so the agent learns why.
+func fetchContentAttachments(
+    _ inputs: [ContentAttachmentInput], context: ToolContext
+) async throws -> [FetchedContentAttachment] {
+    for input in inputs {
+        do {
+            _ = try SupportFileURLFetcher.validate(input.sourceUrl)
+        } catch let error as SupportFileFetchError {
+            throw MCPToolError.invalidArguments(detail: error.toolDetail)
+        }
+        do {
+            try ContentAttachmentStore.validate(
+                bytes: Data(), originalName: attachmentFilename(fromURL: input.sourceUrl))
+        } catch let error as ContentAttachmentStore.StoreError {
+            throw MCPToolError.invalidArguments(detail: error.reason)
+        }
+    }
+    var fetched: [FetchedContentAttachment] = []
     for input in inputs {
         let bytes: Data
         do {
@@ -111,45 +134,52 @@ func fetchAndStoreContentAttachments(
         } catch let error as SupportFileFetchError {
             throw MCPToolError.invalidArguments(detail: error.toolDetail)
         }
+        let name = attachmentFilename(fromURL: input.sourceUrl)
         do {
-            let attachment = try await ContentAttachmentStore.store(
-                bytes: bytes, originalName: attachmentFilename(fromURL: input.sourceUrl),
-                label: input.label, sortOrder: nextOrder, itemID: itemID, on: context.request)
-            attachments.append(attachment)
-            nextOrder += 1
+            try ContentAttachmentStore.validate(bytes: bytes, originalName: name)
         } catch let error as ContentAttachmentStore.StoreError {
             throw MCPToolError.invalidArguments(detail: error.reason)
         }
+        fetched.append(FetchedContentAttachment(originalName: name, label: input.label, bytes: bytes))
     }
-    item.attachments = attachments
-    try await item.save(on: context.db)
+    return fetched
 }
 
-/// http(s) or site-relative only — the URLs render as `href`s, so `javascript:`
-/// / `data:` are refused.
-private func isSafeContentLinkURL(_ url: String) -> Bool {
-    let lower = url.lowercased()
-    return lower.hasPrefix("http://") || lower.hasPrefix("https://") || url.hasPrefix("/")
+/// Writes already fetched and checked attachments on the item, appended to
+/// its existing attachments, and re-saves it. No-op when there are none. If
+/// a write fails, the files that this call wrote are removed.
+func storeContentAttachments(
+    _ fetched: [FetchedContentAttachment], for item: APICourseContentItem, context: ToolContext
+) async throws {
+    guard !fetched.isEmpty, let itemID = item.id else { return }
+    var attachments = item.attachments
+    var written: [UUID] = []
+    var nextOrder = (attachments.map(\.sortOrder).max() ?? 0) + 1
+    do {
+        for file in fetched {
+            let attachment = try await ContentAttachmentStore.store(
+                bytes: file.bytes, originalName: file.originalName,
+                label: file.label, sortOrder: nextOrder, itemID: itemID, on: context.request)
+            written.append(attachment.id)
+            attachments.append(attachment)
+            nextOrder += 1
+        }
+        item.attachments = attachments
+        try await item.save(on: context.db)
+    } catch {
+        for attachmentID in written {
+            ContentAttachmentStore.removeFile(context.request.application, itemID: itemID, attachmentID: attachmentID)
+        }
+        if let error = error as? ContentAttachmentStore.StoreError {
+            throw MCPToolError.invalidArguments(detail: error.reason)
+        }
+        throw error
+    }
 }
 
-/// Validates + maps input links to `[ContentLink]`, dropping fully-blank rows,
-/// defaulting a blank label to the URL, and rejecting unsafe schemes.
-func contentLinksFromInput(_ links: [ContentLinkInput]) throws -> [ContentLink] {
-    var out: [ContentLink] = []
-    for link in links {
-        let label = (link.label ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let url = link.url.trimmingCharacters(in: .whitespacesAndNewlines)
-        if label.isEmpty, url.isEmpty { continue }
-        guard !url.isEmpty else {
-            throw MCPToolError.invalidArguments(detail: "A link labelled \"\(label)\" is missing a url.")
-        }
-        guard isSafeContentLinkURL(url) else {
-            throw MCPToolError.invalidArguments(
-                detail: "Link url \"\(url)\" must be an http(s) or site-relative (/…) URL.")
-        }
-        out.append(ContentLink(label: label.isEmpty ? url : label, url: url))
-    }
-    return out
+/// The tool error for a refused content item.
+func mcpToolError(_ error: CourseContentError) -> MCPToolError {
+    .invalidArguments(detail: error.description)
 }
 
 /// Resolves a content item by id and authorizes the acting account for a write
@@ -237,6 +267,8 @@ private let contentItemObjectSchema: JSONValue = .object([
         "updatedLabel": MCPSchema.string,
         "isPublished": MCPSchema.boolean,
         "sortOrder": MCPSchema.integer,
+        "attachedAssignmentPublicID": MCPSchema.string,
+        "lectureNotebook": lectureNotebookOutputSchema,
     ]),
     "required": .array([
         .string("contentItemID"), .string("courseSectionID"), .string("title"),
@@ -296,8 +328,12 @@ struct ListContentItemsTool: ContentTool {
         "List a course's ungraded content items (reference material like lecture slides, notebooks, "
         + "or links shown inside a course section), by course code, in display order. Returns each "
         + "item's id, its course section (courseSectionID, \"\" when ungrouped), title, kind, links, "
-        + "description, updated label, published flag, and sort order. These are ungraded materials — "
-        + "not assignments (use list_assignments) and not test-suite sections (use get_suite)."
+        + "description, updated label, published flag, and sort order. An item attached to an "
+        + "assignment carries attachedAssignmentPublicID: it shows as extra buttons on that "
+        + "assignment's row once the assignment opens, is not a row of its own, and is left out of "
+        + "reorder_section_items. attach_content_item attaches and detaches. These are ungraded "
+        + "materials — not assignments (use list_assignments) and not test-suite sections (use "
+        + "get_suite)."
     static let inputSchema: JSONValue = .object([
         "type": .string("object"),
         "properties": .object([
@@ -328,9 +364,28 @@ struct ListContentItemsTool: ContentTool {
             .filter(\.$courseID == courseID)
             .sort(\.$sortOrder)
             .all()
+        let publicIDByID = Dictionary(
+            try await APIAssignment.query(on: context.db).filter(\.$courseID == courseID).all()
+                .compactMap { assignment in assignment.id.map { ($0, assignment.publicID) } },
+            uniquingKeysWith: { first, _ in first })
+        // One read for every lecture notebook's setup, for its language.
+        let lectureSetupIDs = items.compactMap(\.lectureTestSetupID)
+        let lectureSetups: [String: APITestSetup] =
+            lectureSetupIDs.isEmpty
+            ? [:]
+            : Dictionary(
+                try await APITestSetup.query(on: context.db).filter(\.$id ~~ lectureSetupIDs).all()
+                    .compactMap { setup in setup.id.map { ($0, setup) } },
+                uniquingKeysWith: { first, _ in first })
         return Output(
             courseCode: course.code, courseKey: course.urlKey, courseTerm: course.term?.displayName,
-            contentItems: items.map(contentItemDTO(from:)))
+            contentItems: items.map { item in
+                var dto = contentItemDTO(from: item)
+                dto.attachedAssignmentPublicID = item.assignmentID.flatMap { publicIDByID[$0] }
+                dto.lectureNotebook = lectureNotebookDTO(
+                    for: item, setup: item.lectureTestSetupID.flatMap { lectureSetups[$0] })
+                return dto
+            })
     }
 }
 
@@ -350,6 +405,8 @@ struct CreateContentItemTool: ContentTool {
         let courseSectionID: String?
         /// Defaults to true (visible to students).
         let isPublished: Bool?
+        /// Makes the item a lecture notebook (docs/lecture-notebooks.md).
+        let lectureNotebook: LectureNotebookInput?
 
         // Explicit init so the memberwise form keeps working with `attachments`
         // defaulted (the synthesized Decodable init handles the wire decode).
@@ -357,7 +414,7 @@ struct CreateContentItemTool: ContentTool {
             courseCode: String, title: String, kind: String? = nil,
             links: [ContentLinkInput]? = nil, attachments: [ContentAttachmentInput]? = nil,
             description: String? = nil, updatedLabel: String? = nil, courseSectionID: String? = nil,
-            isPublished: Bool? = nil
+            isPublished: Bool? = nil, lectureNotebook: LectureNotebookInput? = nil
         ) {
             self.courseCode = courseCode
             self.title = title
@@ -368,6 +425,7 @@ struct CreateContentItemTool: ContentTool {
             self.updatedLabel = updatedLabel
             self.courseSectionID = courseSectionID
             self.isPublished = isPublished
+            self.lectureNotebook = lectureNotebook
         }
     }
 
@@ -381,8 +439,10 @@ struct CreateContentItemTool: ContentTool {
         + "courseSectionID (from list_course_sections; omit to leave ungrouped), and isPublished "
         + "(default true — set false to hide it from students). attachments hosts files fetched from "
         + "https URLs (served to enrolled students through the gated /content-files route). Appended "
-        + "to the end of its section's content lane. This is ungraded material: it creates no test "
-        + "setup and triggers no grading."
+        + "to the end of its section's content lane. This is ungraded material: it triggers no "
+        + "grading. lectureNotebook makes it a lecture notebook that students run in the notebook "
+        + "editor; its kind is notebook, and it holds its notebook in a test setup of its own that "
+        + "nothing grades."
     static let inputSchema: JSONValue = .object([
         "type": .string("object"),
         "properties": .object([
@@ -410,6 +470,7 @@ struct CreateContentItemTool: ContentTool {
                 "type": .string("boolean"),
                 "description": .string("Visible to students. Default true; false hides it as a draft."),
             ]),
+            "lectureNotebook": lectureNotebookInputSchema,
         ]),
         "required": .array([.string("courseCode"), .string("title")]),
         "additionalProperties": .bool(false),
@@ -420,37 +481,81 @@ struct CreateContentItemTool: ContentTool {
     static let requiredScopes: Set<ContentScope> = [.write]
 
     func execute(_ input: Input, _ context: ToolContext) async throws -> Output {
-        let title = input.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else {
-            throw MCPToolError.invalidArguments(detail: "title must not be empty.")
-        }
-        let course = try await resolveCourseForWrite(
-            code: input.courseCode, context: context, atLeast: .ta)
-        let courseID = try course.requireID()
         // An absent kind is a link; an unknown one is refused, as update does,
         // rather than stored as a link without a word (#2337).
-        let kind = try MCPEnumProse<ContentItemKind>.parseOptional(input.kind, field: "kind") ?? .link
-        let links = try contentLinksFromInput(input.links ?? [])
+        let draft: ContentItemDraft
+        do {
+            draft = try ContentItemDraft(
+                title: input.title, kind: input.kind, links: input.links ?? [],
+                description: input.description, updatedLabel: input.updatedLabel,
+                isPublished: input.isPublished ?? true)
+        } catch {
+            throw mcpToolError(error)
+        }
+        let course = try await resolveCourseForWrite(
+            code: input.courseCode, context: context, atLeast: CourseRoleFloor.manageContentItems)
+        let courseID = try course.requireID()
         let sectionID = try await resolveContentItemSectionID(
             input.courseSectionID, courseID: courseID, context: context)
-        let sortOrder = try await nextSectionItemSortOrder(
-            courseID: courseID, sectionID: sectionID, db: context.db)
-
-        let item = APICourseContentItem(
-            courseID: courseID,
-            sectionID: sectionID,
-            sortOrder: sortOrder,
-            title: title,
-            kind: kind,
-            itemDescription: normalizedContentField(input.description),
-            links: links,
-            updatedLabel: normalizedContentField(input.updatedLabel),
-            isPublished: input.isPublished ?? true)
-        try await item.save(on: context.db)
-        try await fetchAndStoreContentAttachments(
-            input.attachments ?? [], for: item, context: context)
-        return contentItemDTO(from: item)
+        // Fetch and check every attachment before the item is saved, so a
+        // refused fetch or file leaves no item behind.
+        let fetched = try await fetchContentAttachments(input.attachments ?? [], context: context)
+        let item: APICourseContentItem
+        if let lecture = input.lectureNotebook {
+            item = try await createLectureNotebook(
+                lecture, draft: draft, kind: input.kind, courseID: courseID, sectionID: sectionID, context: context)
+        } else {
+            item = try await CourseContentService.create(
+                draft, courseID: courseID, sectionID: sectionID, on: context.db)
+        }
+        do {
+            try await storeContentAttachments(fetched, for: item, context: context)
+        } catch {
+            // A write that fails after the checks removes the new item and
+            // its files, so the create is all or nothing.
+            do {
+                try await CourseContentService.delete(
+                    item, application: context.request.application, on: context.db)
+            } catch let cleanupError {
+                context.logger.error(
+                    "mcp.create_content_item.cleanup_failed item=\(item.id?.uuidString ?? "?") error=\(cleanupError)")
+            }
+            throw error
+        }
+        return try await contentItemOutput(item, context: context)
     }
+
+    /// The lecture-notebook branch of create: a kind other than notebook is
+    /// refused, and the language and notebook are checked before anything is
+    /// written.
+    private func createLectureNotebook(
+        _ lecture: LectureNotebookInput, draft: ContentItemDraft, kind: String?, courseID: UUID, sectionID: UUID?,
+        context: ToolContext
+    ) async throws -> APICourseContentItem {
+        if let kind, kind != ContentItemKind.notebook.rawValue {
+            throw MCPToolError.invalidArguments(detail: "A lecture notebook's kind is notebook; omit kind.")
+        }
+        let notebook = try lecture.notebookData()
+        do {
+            let language = try LectureNotebookService.parseLanguage(lecture.language)
+            return try await LectureNotebookService.create(
+                draft, language: language, notebookData: notebook, in: (courseID, sectionID),
+                setupsDirectory: context.request.application.testSetupsDirectory, on: context.db)
+        } catch let error as CourseContentError {
+            throw mcpToolError(error)
+        }
+    }
+}
+
+/// A content item's output, with its lecture notebook's language read from
+/// its setup.
+func contentItemOutput(_ item: APICourseContentItem, context: ToolContext) async throws -> ContentItemDTO {
+    var dto = contentItemDTO(from: item)
+    if item.isLectureNotebook {
+        dto.lectureNotebook = lectureNotebookDTO(
+            for: item, setup: try await LectureNotebookService.setup(of: item, on: context.db))
+    }
+    return dto
 }
 
 // MARK: - update_content_item
@@ -472,6 +577,8 @@ struct UpdateContentItemTool: ContentTool {
         let isPublished: Bool?
         /// "" / "none" ungroups; omit to leave unchanged.
         let courseSectionID: String?
+        /// A lecture notebook's language and notebook; refused on any other item.
+        let lectureNotebook: LectureNotebookInput?
 
         // Explicit init so the memberwise form keeps working with `attachments`
         // defaulted (the synthesized Decodable init handles the wire decode).
@@ -479,7 +586,7 @@ struct UpdateContentItemTool: ContentTool {
             contentItemID: String, title: String? = nil, kind: String? = nil,
             links: [ContentLinkInput]? = nil, attachments: [ContentAttachmentInput]? = nil,
             description: String? = nil, updatedLabel: String? = nil, isPublished: Bool? = nil,
-            courseSectionID: String? = nil
+            courseSectionID: String? = nil, lectureNotebook: LectureNotebookInput? = nil
         ) {
             self.contentItemID = contentItemID
             self.title = title
@@ -490,6 +597,7 @@ struct UpdateContentItemTool: ContentTool {
             self.updatedLabel = updatedLabel
             self.isPublished = isPublished
             self.courseSectionID = courseSectionID
+            self.lectureNotebook = lectureNotebook
         }
     }
 
@@ -500,9 +608,12 @@ struct UpdateContentItemTool: ContentTool {
         "Update an ungraded content item by id (from list_content_items). Any provided field is "
         + "changed; omitted fields are left unchanged. title/kind replace; links (when given, even "
         + "empty) replaces the whole link list; description/updatedLabel accept \"\" to clear; "
-        + "isPublished toggles student visibility; courseSectionID moves it (\"\"/\"none\" ungroups); "
+        + "isPublished toggles student visibility; courseSectionID moves it (\"\"/\"none\" ungroups; refused for an "
+        + "item attached to an assignment, which follows that assignment's section: detach it first with "
+        + "attach_content_item); "
         + "attachments fetches more files by URL and appends them (to remove a hosted file, use the "
-        + "web editor). Ungraded material — no test setup, no re-validation, no re-grade."
+        + "web editor); lectureNotebook changes a lecture notebook's language or replaces its notebook "
+        + "(read it first with get_lecture_notebook). Ungraded material — no re-validation, no re-grade."
     static let inputSchema: JSONValue = .object([
         "type": .string("object"),
         "properties": .object([
@@ -534,6 +645,7 @@ struct UpdateContentItemTool: ContentTool {
                 "description": .string(
                     "Move to this course section; \"\" / \"none\" ungroups; omit to leave unchanged."),
             ]),
+            "lectureNotebook": lectureNotebookInputSchema,
         ]),
         "required": .array([.string("contentItemID")]),
         "additionalProperties": .bool(false),
@@ -544,51 +656,54 @@ struct UpdateContentItemTool: ContentTool {
     static let requiredScopes: Set<ContentScope> = [.write]
 
     func execute(_ input: Input, _ context: ToolContext) async throws -> Output {
-        guard
-            input.title != nil || input.kind != nil || input.links != nil
-                || input.attachments != nil || input.description != nil || input.updatedLabel != nil
-                || input.isPublished != nil || input.courseSectionID != nil
+        let edit = ContentItemEdit(
+            title: input.title, kind: input.kind, links: input.links, description: input.description,
+            updatedLabel: input.updatedLabel, isPublished: input.isPublished)
+        guard !edit.isEmpty || input.attachments != nil || input.courseSectionID != nil || input.lectureNotebook != nil
         else {
             throw MCPToolError.invalidArguments(detail: "Provide at least one field to change.")
         }
         let item = try await resolveContentItemForWrite(
             contentItemID: input.contentItemID, context: context)
+        // Checked before any write, so a refused notebook or language leaves
+        // the other fields unchanged too.
+        var lectureLanguage: AssignmentLanguage?
+        var lectureNotebook: Data?
+        if let lecture = input.lectureNotebook {
+            guard item.isLectureNotebook else { throw mcpToolError(.cannotConvertToLecture) }
+            guard lecture.language != nil || lecture.notebook != nil else {
+                throw MCPToolError.invalidArguments(detail: "lectureNotebook needs a language or a notebook to change.")
+            }
+            lectureNotebook = try lecture.notebookData()
+            do {
+                lectureLanguage = try lecture.language.map(LectureNotebookService.parseLanguage)
+            } catch {
+                throw mcpToolError(error)
+            }
+        }
 
-        if let title = input.title {
-            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else {
-                throw MCPToolError.invalidArguments(detail: "title must not be empty.")
-            }
-            item.title = trimmed
-        }
-        if let kind = input.kind {
-            item.kind = try MCPEnumProse<ContentItemKind>.parse(kind, field: "kind")
-        }
-        if let links = input.links {
-            item.links = try contentLinksFromInput(links)
-        }
-        if let description = input.description {
-            item.itemDescription = normalizedContentField(description)
-        }
-        if let updatedLabel = input.updatedLabel {
-            item.updatedLabel = normalizedContentField(updatedLabel)
-        }
-        if let isPublished = input.isPublished {
-            item.isPublished = isPublished
-        }
+        // An outer nil leaves the section unchanged; an inner nil ungroups.
+        var newSectionID: UUID??
         if let rawSection = input.courseSectionID {
-            let newSectionID = try await resolveContentItemSectionID(
-                rawSection, courseID: item.courseID, context: context)
-            if newSectionID != item.sectionID {
-                item.sectionID = newSectionID
-                item.sortOrder = try await nextSectionItemSortOrder(
-                    courseID: item.courseID, sectionID: newSectionID, db: context.db)
-            }
+            newSectionID = .some(
+                try await resolveContentItemSectionID(rawSection, courseID: item.courseID, context: context))
         }
-        try await item.save(on: context.db)
-        try await fetchAndStoreContentAttachments(
-            input.attachments ?? [], for: item, context: context)
-        return contentItemDTO(from: item)
+        do {
+            try await CourseContentService.update(item, with: edit, movingTo: newSectionID, on: context.db)
+            if let lectureLanguage {
+                try await LectureNotebookService.setLanguage(of: item, to: lectureLanguage, on: context.db)
+            }
+            if let lectureNotebook {
+                try await LectureNotebookService.replaceNotebook(
+                    of: item, with: lectureNotebook,
+                    setupsDirectory: context.request.application.testSetupsDirectory, on: context.db)
+            }
+        } catch let error as CourseContentError {
+            throw mcpToolError(error)
+        }
+        let fetched = try await fetchContentAttachments(input.attachments ?? [], context: context)
+        try await storeContentAttachments(fetched, for: item, context: context)
+        return try await contentItemOutput(item, context: context)
     }
 }
 
@@ -647,11 +762,8 @@ struct DeleteContentItemTool: ContentTool {
         else {
             return Output(contentItemID: raw, removed: false)
         }
-        try await context.authorizeCourseWriteAccess(item.courseID, atLeast: .ta)
-        if let itemID = item.id {
-            ContentAttachmentStore.removeDirectory(context.request.application, itemID: itemID)
-        }
-        try await item.delete(on: context.db)
+        try await context.authorizeCourseWriteAccess(item.courseID, atLeast: CourseRoleFloor.manageContentItems)
+        try await CourseContentService.delete(item, application: context.request.application, on: context.db)
         return Output(contentItemID: raw, removed: true)
     }
 }
@@ -729,11 +841,105 @@ struct ReorderContentItemsTool: ContentTool {
     }
 }
 
-// MARK: - Shared
+// MARK: - attach_content_item
 
-/// Trims and maps an empty string to nil for optional content text fields.
-func normalizedContentField(_ raw: String?) -> String? {
-    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty
-    else { return nil }
-    return trimmed
+// The MCP door to the material edit form's "Show on" select. It shares
+// `CourseContentService.attachTarget` and `CourseContentService.attach` with
+// the web handler. An attached item reaches students only when its assignment
+// does (`ContentItemVisibility`), so the output reports whether a student with
+// no extension sees the item before and after: an attach can hide material.
+struct AttachContentItemTool: ContentTool {
+    struct Input: Decodable, Sendable {
+        let contentItemID: String
+        /// The assignment's public ID; "" detaches.
+        let assignmentPublicID: String
+    }
+
+    struct Output: Encodable, Sendable {
+        let contentItem: ContentItemDTO
+        /// Whether a student without an extension saw the item before the call.
+        let wasVisibleToStudents: Bool
+        /// Whether a student without an extension sees the item now.
+        let isVisibleToStudents: Bool
+    }
+
+    static let name = "attach_content_item"
+    static let description =
+        "Attach an ungraded content item (from list_content_items) to an assignment in the same "
+        + "course, by the assignment's public ID, or detach it with assignmentPublicID \"\". An attached item shows as extra buttons on that assignment's row instead of as "
+        + "a row of its own, takes the assignment's section, and is left out of "
+        + "reorder_section_items; a detached item returns as a row at the end of the assignment's "
+        + "current section. A heading cannot attach. Students see an attached item only when they "
+        + "can complete its assignment (an extension included) or after the assignment closes at its "
+        + "deadline, so an attach can hide material that was visible: the output reports "
+        + "wasVisibleToStudents and isVisibleToStudents for a student with no extension. Attaching "
+        + "an item to the assignment it is already on changes nothing. Ungraded material only: no "
+        + "re-validation, no re-grade, no close."
+    static let inputSchema: JSONValue = .object([
+        "type": .string("object"),
+        "properties": .object([
+            "contentItemID": .object([
+                "type": .string("string"),
+                "description": .string("Content-item id (from list_content_items)."),
+            ]),
+            "assignmentPublicID": .object([
+                "type": .string("string"),
+                "description": .string(
+                    "The 6-character public ID of an assignment in the item's course, or \"\" to "
+                        + "detach the item and give it a row of its own."),
+            ]),
+        ]),
+        "required": .array([.string("contentItemID"), .string("assignmentPublicID")]),
+        "additionalProperties": .bool(false),
+    ])
+    static let outputSchema: JSONValue? = .object([
+        "type": .string("object"),
+        "properties": .object([
+            "contentItem": .object([
+                "type": .string("object"),
+                "description": .string(
+                    "The item after the change, in the list_content_items shape, with "
+                        + "attachedAssignmentPublicID absent when detached."),
+            ]),
+            "wasVisibleToStudents": MCPSchema.boolean,
+            "isVisibleToStudents": MCPSchema.boolean,
+        ]),
+        "required": .array([
+            .string("contentItem"), .string("wasVisibleToStudents"), .string("isVisibleToStudents"),
+        ]),
+    ])
+    static let annotations: MCPToolAnnotations? = MCPToolAnnotations(
+        readOnlyHint: false, destructiveHint: false, idempotentHint: true)
+    static let requiredScopes: Set<ContentScope> = [.write]
+
+    func execute(_ input: Input, _ context: ToolContext) async throws -> Output {
+        let item = try await resolveContentItemForWrite(
+            contentItemID: input.contentItemID, context: context,
+            atLeast: CourseRoleFloor.manageContentItems)
+        let before = try await Self.attachedAssignment(of: item, on: context.db)
+        let wasVisible = ContentItemVisibility.isVisibleToStudents(item, attachedTo: before)
+
+        do {
+            let targetID = try await CourseContentService.attachTarget(
+                publicID: input.assignmentPublicID, for: item, on: context.db)
+            try await CourseContentService.attach(item, toAssignment: targetID, on: context.db)
+        } catch let error as CourseContentError {
+            throw mcpToolError(error)
+        }
+
+        let after = try await Self.attachedAssignment(of: item, on: context.db)
+        var dto = contentItemDTO(from: item)
+        dto.attachedAssignmentPublicID = after?.publicID
+        return Output(
+            contentItem: dto, wasVisibleToStudents: wasVisible,
+            isVisibleToStudents: ContentItemVisibility.isVisibleToStudents(item, attachedTo: after))
+    }
+
+    /// The assignment the item is attached to now, if any.
+    private static func attachedAssignment(
+        of item: APICourseContentItem, on db: any Database
+    ) async throws -> APIAssignment? {
+        guard let assignmentID = item.assignmentID else { return nil }
+        return try await APIAssignment.find(assignmentID, on: db)
+    }
 }

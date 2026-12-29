@@ -19,6 +19,13 @@ on:
     # 06:00 UTC is 2:00 AM in Toronto during daylight saving time.
     - cron: "0 6 * * *"
 
+# Least privilege by default (#3067). A job that needs more names it in its
+# own `permissions:`. `packages: read` lets the job containers and services
+# pull the GHCR mirrors with GITHUB_TOKEN.
+permissions:
+  contents: read
+  packages: read
+
 jobs:
   coverage:
     runs-on: ubuntu-latest
@@ -35,21 +42,49 @@ jobs:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
       options: --privileged
+    # Postgres for APITests: the server's only backend.
+    services:
+      postgres:
+        image: ghcr.io/jimwallace/chickadee/postgres:18
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_DB: chickadee_test
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd "pg_isready -U postgres -d chickadee_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
     env:
-      # The floor sits a few points under the measured line coverage (87.3 %
-      # on 2026-09-20) so a real regression fails the nightly, where the old
-      # 60 % floor would have let a twenty-point drop pass unnoticed.
-      MIN_COVERAGE_PERCENT: "80.0"
+      TEST_DATABASE_HOST: postgres
+      TEST_DATABASE_PORT: "5432"
+      TEST_DATABASE_NAME: chickadee_test
+      TEST_DATABASE_USER: postgres
+      TEST_DATABASE_PASSWORD: postgres
+      # The floor sits a few points under the measured line coverage, so a
+      # real regression fails the nightly. Raised from 80.0 to 94.0 when
+      # coverage had held at 96.6 % for three nights (2026-11-22 to 24, by the
+      # Codecov upload below): 2.6 points is about 2,300 uncovered lines.
+      # The old 60 % floor once let a twenty-point drop pass unnoticed.
+      # The README's coverage-floor badge reads this value from main by its
+      # path, jobs.coverage.env.MIN_COVERAGE_PERCENT: a rename or a move
+      # breaks the badge, and a raise shows on it.
+      MIN_COVERAGE_PERCENT: "94.0"
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Compute SPM cache key
         id: spm-cache-key
         run: echo "value=$(sha256sum Package.resolved | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Cache SPM checkouts
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build/checkouts
           key: ${{ runner.os }}-spm-${{ steps.spm-cache-key.outputs.value }}
@@ -78,6 +113,11 @@ jobs:
         with:
           build-cache: none
           tools: zip unzip curl file make
+
+      # MCPConformanceSuiteTests skips where the package is not installed,
+      # and the no-skip step below fails on any skip (docs/mcp-swift-sdk.md).
+      - name: Install the MCP conformance suite
+        run: npm ci --prefix Tools/mcp-conformance --no-audit --no-fund
 
       - name: Run tests with coverage
         # Swift Testing schedules many class-suite instances in parallel
@@ -126,7 +166,19 @@ jobs:
           # red first (issue #1542). `native` is deprecated and warns; drop the
           # flag here and in the export step once the default engine maps
           # every module.
-          run_tests() { swift test --enable-code-coverage --build-system native --xunit-output "${RUNNER_TEMP}/xunit/all-targets.xml"; }
+          #
+          # -instrprof-atomic-counter-update-all makes each coverage counter
+          # increment atomic. Without it, tests that run the same code on
+          # parallel threads lose increments, and llvm-cov then computes
+          # wrong counts for regions whose count is an expression (A - B):
+          # run 51071952557 showed 2^64-1 (a negative count) on
+          # RunnerCore/JSONLite.swift:80-81 and Views/Pages/SubmitPage.swift:86-88,
+          # and 0 on JSONLite.swift:127, a line that a test reaches. The
+          # steward reads this report to find coverage gaps, so the counts
+          # must be exact. Measured on Swift 6.4.2 with JSONLite under eight
+          # parallel tests: non-atomic counts were wrong by up to 17 %, atomic
+          # counts were exact.
+          run_tests() { swift test --enable-code-coverage --build-system native -Xswiftc -Xllvm -Xswiftc -instrprof-atomic-counter-update-all --xunit-output "${RUNNER_TEMP}/xunit/all-targets.xml"; }
           if run_tests; then
             exit 0
           fi
@@ -154,6 +206,17 @@ jobs:
             "$XCTEST" \
             -ignore-filename-regex='.build/|Tests/' \
             > coverage.lcov
+
+      # The per-file report. The step summary has only the total, so this is
+      # where the nightly steward finds coverage gaps (nightly.md, fill work).
+      - name: Upload coverage report
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: coverage.lcov
+          if-no-files-found: error
+          # The run is nightly: 8 days keeps a week of reports, plus a day.
+          retention-days: 8
 
       - name: Enforce coverage floor
         id: enforce_coverage_floor
@@ -190,16 +253,18 @@ jobs:
           '
 
       - name: Write coverage summary
+        env:
+          COVERAGE_PERCENT: ${{ steps.enforce_coverage_floor.outputs.coverage_percent }}
         run: |
           {
             echo "## Coverage"
             echo
-            echo "- Total line coverage: ${{ steps.enforce_coverage_floor.outputs.coverage_percent }}%"
+            echo "- Total line coverage: ${COVERAGE_PERCENT}%"
             echo "- Required floor: ${MIN_COVERAGE_PERCENT}%"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload to Codecov
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           files: coverage.lcov
           fail_ci_if_error: false

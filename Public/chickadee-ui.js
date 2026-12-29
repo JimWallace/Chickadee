@@ -1,3 +1,4 @@
+// @ts-check
 // Shared frontend utilities for Chickadee pages (June 2026 audit).
 //
 // This module replaces the drifted per-file copies of `escapeHtml` /
@@ -16,8 +17,8 @@
 // — BEFORE the scripts included at the end of <body> (app.js et al).
 //
 // What belongs here is the low-level shared utility: escaping, the CSRF token,
-// a status line, a fetch wrapper, an error extractor, a confirmation dialog, a
-// small DOM builder and the wire-once guard.
+// a status line, a fetch wrapper, an error extractor, a same-origin form-target
+// check, a confirmation dialog, a small DOM builder and the wire-once guard.
 // This module once held eighteen functions behind that one name, which is how
 // a chart renderer and an accordion came to be loaded by every page in the
 // product. Those are their own concerns and have their own files and names:
@@ -43,8 +44,8 @@
     // Returns the CSRF token from the <meta name="csrf-token"> tag in <head>.
     // Used by JS fetch calls to satisfy the CSRF middleware on POST endpoints.
     function getCsrfToken() {
-        return document.querySelector('meta[name="csrf-token"]')?.content
-            ?? document.querySelector('input[name="_csrf"]')?.value
+        return /** @type {HTMLMetaElement | null} */ (document.querySelector('meta[name="csrf-token"]'))?.content
+            ?? /** @type {HTMLInputElement | null} */ (document.querySelector('input[name="_csrf"]'))?.value
             ?? '';
     }
 
@@ -91,7 +92,7 @@
             return Promise.resolve(true);
         }
         return new Promise(function (resolve) {
-            var previouslyFocused = document.activeElement;
+            var previouslyFocused = /** @type {HTMLElement | null} */ (document.activeElement);
             var overlay = document.createElement('div');
             overlay.className = 'modal-overlay';
 
@@ -201,6 +202,27 @@
         return banner;
     }
 
+    // ── Form targets from data attributes ──
+    //
+    // A server-rendered `data-action` is always an in-app path. Before it
+    // becomes a form target, resolve it against the page origin and require
+    // the same origin, so a DOM-injected value cannot send a POST off-site or
+    // to a `javascript:` URL (CodeQL js/xss-through-dom). Returns the absolute
+    // URL, or null for a missing, malformed or foreign value. `origin` is for
+    // the unit tests; pages omit it.
+    /**
+     * @param {string | null | undefined} path
+     * @param {string} [origin]
+     * @returns {string | null}
+     */
+    function sameOriginURL(path, origin) {
+        if (!path) return null;
+        var base = origin || window.location.origin;
+        var url;
+        try { url = new URL(path, base); } catch (_) { return null; }
+        return url.origin === base ? url.href : null;
+    }
+
     // ── Fetch error handling ──
     //
     // One error-message extractor for failed fetch bodies (#1126 — two
@@ -235,6 +257,34 @@
         return text.length > 200 ? text.substring(0, 200) + '…' : text;
     }
 
+    // The message a person reads when a request fails (UI audit #3424, U7).
+    // It shows the server's own reason and never an HTTP status, a proxy's
+    // HTML page or raw JSON. The reason is the JSON `reason|error|message`
+    // string, or the error page's `<p class="error-message">`. Any other
+    // body (plain text from a proxy, a stack trace) is not shown. With no
+    // reason, it is `fallback`, a sentence that says what to do. The
+    // default says "Try again", not "Reload": after a failed save the page
+    // still holds the person's edits, and a reload would lose them. The
+    // caller logs the status to the console. `extractErrorMessage` stays as
+    // it is for the editors that show the raw text to staff.
+    var RETRY_TEXT = 'Try again.';
+    var NETWORK_TEXT = 'The server could not be reached. Check the connection and try again.';
+    function errorMessage(text, fallback) {
+        var reason = '';
+        if (text) {
+            var parsed = null;
+            var isJSON = false;
+            try { parsed = JSON.parse(text); isJSON = true; } catch (e) { /* not JSON */ }
+            if (isJSON) {
+                var r = parsed && (parsed.reason || parsed.error || parsed.message);
+                reason = typeof r === 'string' ? r.trim() : '';
+            } else if (/class="error-message"/.test(text)) {
+                reason = extractErrorMessage(text);
+            }
+        }
+        return reason || (fallback === undefined ? RETRY_TEXT : fallback);
+    }
+
     // JSON fetch wrapper: sets the CSRF header, JSON-encodes `opts.body`
     // (when present), and on a non-ok response rejects with an Error carrying
     // the extracted server message — the `if (!r.ok) return r.text()...`
@@ -245,6 +295,7 @@
     // call site whose users already read a message of another shape.
     function fetchJSON(url, opts) {
         opts = opts || {};
+        /** @type {Record<string, string>} */
         var headers = {};
         Object.keys(opts.headers || {}).forEach(function (k) { headers[k] = opts.headers[k]; });
         if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
@@ -254,12 +305,22 @@
             method: opts.method || 'GET',
             headers: headers,
             body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined
+        }).catch(function (err) {
+            // A network failure: the browser's own text ("Load failed",
+            // "Failed to fetch") goes to the console, not to the page.
+            // The rejection is a plain Error, so a caller cannot test it
+            // with `instanceof TypeError`; its message is already plain text.
+            console.warn('[chickadee] ' + (opts.method || 'GET') + ' ' + url + ' unreachable:', err);
+            throw new Error(NETWORK_TEXT, { cause: err });
         }).then(function (r) {
             if (!r.ok && r.status !== 204) {
+                // The status goes to the console, not into the message.
+                console.warn('[chickadee] ' + (opts.method || 'GET') + ' ' + url
+                    + ' failed with HTTP ' + r.status);
                 return r.text().then(function (t) {
                     throw new Error(opts.errorMessage
                         ? opts.errorMessage(t, r.status)
-                        : (extractErrorMessage(t) || ('HTTP ' + r.status)));
+                        : errorMessage(t));
                 });
             }
             if (r.status === 204) return null;
@@ -386,6 +447,10 @@
         showActionError: showActionError,
         setStatus: setStatus,
         extractErrorMessage: extractErrorMessage,
+        errorMessage: errorMessage,
+        RETRY_TEXT: RETRY_TEXT,
+        NETWORK_TEXT: NETWORK_TEXT,
+        sameOriginURL: sameOriginURL,
         fetchJSON: fetchJSON,
         el: el,
         wireOnce: wireOnce,

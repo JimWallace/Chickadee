@@ -389,7 +389,7 @@ extension PublishedAssignmentRoutes {
         }
 
         guard let body = try? await req.decodeContent(SaveBody.self) else {
-            throw WebAssignmentError.invalidParameter(name: "request body", reason: "Invalid assignment upload payload")
+            throw AppError.invalidParameter(name: "request body", reason: "Invalid assignment upload payload")
         }
 
         // The multipartTextField fallbacks cover Safari's mixed-encoding
@@ -483,7 +483,7 @@ extension PublishedAssignmentRoutes {
         uploadedFile: File?,
         hasUpload: Bool
     ) async throws {
-        let assignmentNotebook = normalizeNotebookForJupyterLite(assignmentNotebookRaw)
+        let assignmentNotebook = starterNotebookForStorage(assignmentNotebookRaw)
         let notebookPath: String = {
             if hasUpload {
                 let fallbackName =
@@ -552,6 +552,7 @@ extension PublishedAssignmentRoutes {
             assignment.validationStatus = "no-runner"
             assignment.validationSubmissionID = nil
             try await assignment.save(on: req.db)
+            req.setOverviewNotice("Saved \(assignment.title). No runner can grade it, so validation did not run.")
             return req.redirect(to: "/instructor")
         }
 
@@ -568,6 +569,7 @@ extension PublishedAssignmentRoutes {
         )
         assignment.validationSubmissionID = validationSubmissionID
         try await assignment.save(on: req.db)
+        req.setOverviewNotice("Saved \(assignment.title). Validation is running.")
         return req.redirect(to: "/instructor")
     }
 }

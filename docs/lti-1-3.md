@@ -136,7 +136,7 @@ typed `LTILaunchError`. It checks:
 | Message type | `LtiResourceLinkRequest` or `LtiDeepLinkingRequest`. |
 | Nonce | Present and not empty. (Single use is enforced in slice 2, in the database.) |
 | Subject | `sub` is present and not empty. Anonymous launches are refused. |
-| Time | `exp` is in the future and `iat` is not in the future, with 60 seconds of clock skew. |
+| Time | `exp` is in the future, `iat` is not in the future and not older than the login state's five minutes, and `nbf`, when sent, is not in the future, each with 60 seconds of clock skew. |
 | Context | A resource-link launch has a `context.id`. |
 
 The signature check comes before this function. It uses the platform key set.
@@ -223,7 +223,10 @@ person can sign in with DUO and also launch from the LMS. In order:
    `username` custom parameter (D2L: `username=$User.username`), the launch
    links to the account with that username. If there is none, it creates one
    shaped like a pre-SSO stub (`duo-oidc`, no subject), so a later DUO sign-in
-   adopts the same account.
+   adopts the same account. An account that signs in with a local password is
+   never linked this way: anyone can register one under a free username, so a
+   stranger could pre-claim an LMS user (#2899). That launch falls through to
+   step 3.
 3. Otherwise the subject gets its own account, `lti-` plus 16 hex digits of
    SHA-256(platform|subject): stable, and opaque.
 
@@ -257,6 +260,8 @@ role that the launch claims. The platform is admin-registered and is the
 authority for its own roster, so no per-course switch gates this. A launch
 never changes an existing enrollment: a TA made an instructor in Chickadee stays
 one, and a student does not become a TA because the LMS says so later.
+An enrollment that a launch creates is audited as `lti.enrolled`, with the role
+the LMS claimed.
 
 ## Deep Linking (slice 3)
 
@@ -461,9 +466,8 @@ Before a production registration:
   team.
 
 The first two are done. The security audit for the IRA is
-[compliance/lti-audit-2026-10.md](compliance/lti-audit-2026-10.md). It lists
-open findings, and it recommends fixes for L-1, L-2 and L-3 before students use
-LTI in production.
+[compliance/lti-audit-2026-10.md](compliance/lti-audit-2026-10.md). L-1 to L-4
+and L-6 to L-8 are fixed; L-5 (rate limit) and L-9 (retention) are open.
 
 ## Slice plan
 

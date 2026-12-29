@@ -107,7 +107,7 @@ import VaporTesting
     /// byes, and one match job is enqueued for 4 against 5 — a frozen copy
     /// of seed 4's upload, invisible to every student-kind listing.
     @Test func startingSnapshotsTheClassAndEnqueuesTheFirstRound() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "start", students: 5)
             // A pending upload and a staff run never enter.
             _ = try await arInsertSubmission(
@@ -124,6 +124,8 @@ import VaporTesting
             let first = try await slots(app, run)
             #expect(first.map(\.homeSeed) == [1, 4, 2, 3])
             #expect(first.map(\.winnerSeed) == [1, nil, 2, 3])
+            // A bye is stored already decided; the match waits for its result.
+            #expect(first.map { $0.completedAt != nil } == [true, false, true, true])
             #expect(first.filter { $0.matchSubmissionID != nil }.count == 1)
             let match = try await matchSubmission(app, first[1])
             #expect(match.kind == APISubmission.Kind.tournamentMatch)
@@ -141,8 +143,26 @@ import VaporTesting
         }
     }
 
+    /// Seeds follow submission time, not the submission ID. Two entries
+    /// submitted at the same instant are ordered by their IDs.
+    @Test func seedsFollowSubmissionTimeThenTheSubmissionID() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "seedorder", students: 3)
+            let times: [(String, Double)] = [
+                ("seedorder_s1", 2_000_000), ("seedorder_s2", 2_000_000), ("seedorder_s3", 1_000_000),
+            ]
+            for (id, time) in times {
+                let sub = try #require(try await APISubmission.find(id, on: app.db))
+                sub.submittedAt = Date(timeIntervalSince1970: time)
+                try await sub.save(on: app.db)
+            }
+            let run = try await startTournament(setup: fx.setup, schedule: .bracket, startedBy: nil, on: app.db)
+            #expect(run.entrants.map(\.submissionID) == ["seedorder_s3", "seedorder_s1", "seedorder_s2"])
+        }
+    }
+
     @Test func startingIsRefusedOffATournamentKindAndWithOneEntrant() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let hill = try await fixture(app, prefix: "refuse_hill", students: 3, kind: .kingOfTheHill)
             await #expect(throws: TournamentStartError.self) {
                 _ = try await startTournament(setup: hill.setup, schedule: .bracket, startedBy: nil, on: app.db)
@@ -166,7 +186,7 @@ import VaporTesting
     /// winner of a slot (not its seed) plays on, and the last one standing
     /// takes the record.
     @Test func roundsAdvanceAsMatchesLandAndTheWinnerTakesTheRecord() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "play", students: 5)
             let run = try await startTournament(setup: fx.setup, schedule: .bracket, startedBy: nil, on: app.db)
             var all = try await slots(app, run)
@@ -225,7 +245,7 @@ import VaporTesting
     /// so two ingests that land together enqueue the next round once
     /// (#2184).
     @Test func aReplayFinishesAnAdvanceAndASecondAdvanceDoesNothing() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "replay", students: 4)
             let run = try await startTournament(setup: fx.setup, schedule: .bracket, startedBy: nil, on: app.db)
             let first = try await slots(app, run)
@@ -260,7 +280,7 @@ import VaporTesting
     /// A match that never built advances the opponent, so a broken
     /// submission cannot stall a round.
     @Test func aMatchThatCouldNotRunAdvancesTheOpponent() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "broken", students: 2)
             let run = try await startTournament(setup: fx.setup, schedule: .bracket, startedBy: nil, on: app.db)
             let only = try #require(try await slots(app, run).first)
@@ -275,7 +295,7 @@ import VaporTesting
     /// A submission after the start is not an entrant; the rounds keep
     /// playing the snapshotted uploads.
     @Test func aResubmissionAfterTheStartChangesNothing() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "frozen", students: 3)
             let run = try await startTournament(setup: fx.setup, schedule: .bracket, startedBy: nil, on: app.db)
             let late = try await arInsertSubmission(
@@ -300,7 +320,7 @@ import VaporTesting
     /// Starting again supersedes the run in progress: its outstanding match
     /// still decides its slot when it lands, but moves nothing.
     @Test func aLaterRunSupersedesTheOneInProgress() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "super", students: 2)
             let old = try await startTournament(setup: fx.setup, schedule: .bracket, startedBy: nil, on: app.db)
             let new = try await startTournament(setup: fx.setup, schedule: .swiss, startedBy: nil, on: app.db)
@@ -327,7 +347,7 @@ import VaporTesting
     /// the latest run stands, and its form starts one; an ordinary
     /// assignment gets no control and refuses the post.
     @Test func theSubmissionsPageRunsATournament() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let fx = try await fixture(app, prefix: "page", students: 2)
             let assignment = try #require(
@@ -346,6 +366,22 @@ import VaporTesting
             #expect(html.contains("Single elimination"))
 
             let (csrf, sessionCookie) = try await csrfFields(for: path, cookie: cookie, on: app)
+            // A schedule the form does not offer bounces with the banner and
+            // starts nothing.
+            try await app.asyncTest(
+                .POST, "/instructor/\(assignment.publicID)/tournament/run",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(["_csrf": csrf, "schedule": "knockout"], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    #expect(
+                        res.headers.first(name: .location)
+                            == "/instructor/\(assignment.publicID)/submissions?error=Choose+a+tournament+schedule")
+                })
+            #expect(try await latestTournament(testSetupID: fx.setupID, on: app.db) == nil)
+
             try await app.asyncTest(
                 .POST, "/instructor/\(assignment.publicID)/tournament/run",
                 beforeRequest: { req in
@@ -389,7 +425,7 @@ import VaporTesting
     /// Swiss on five: three rounds, everyone plays every round, the bye
     /// rotates, and the most points wins.
     @Test func aSwissTournamentPlaysEveryRoundToAPointsWinner() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "swiss", students: 5)
             let run = try await startTournament(setup: fx.setup, schedule: .swiss, startedBy: nil, on: app.db)
             #expect(run.roundCount == 3)

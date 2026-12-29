@@ -183,6 +183,9 @@ enum AuditAction: String, Sendable, CaseIterable {
     case assignmentDeleted = "assignment.deleted"
     case assignmentVisibilityChanged = "assignment.visibility_changed"
     case assignmentDueDateChanged = "assignment.due_date_changed"
+    /// The declared assignment type changed (docs/assignment-types.md). The
+    /// `previous`, `current` and `via` metadata keys say how.
+    case assignmentTypeChanged = "assignment.type_changed"
 
     // Submissions
     case submissionsPurged = "submission.retention_purged"
@@ -269,6 +272,7 @@ enum AuditAction: String, Sendable, CaseIterable {
     case ltiGradeTransportChanged = "lti.grade_transport_changed"
     case ltiGradesPushAll = "lti.grades_push_all"
     case ltiStudentsLinked = "lti.students_linked"
+    case ltiEnrolled = "lti.enrolled"
 
     // The GitHub App registration (docs/github-submissions.md)
     case githubAppRegistered = "github.app_registered"
@@ -281,6 +285,17 @@ enum AuditAction: String, Sendable, CaseIterable {
     case githubTemplateSet = "github.template_set"
     case githubCourseRepositoryCreated = "github.course_repository_created"
     case githubCourseRepositoriesArchived = "github.course_repositories_archived"
+
+    // The release gate (docs/release-gate.md): requests the admin page sends
+    // to the deploy daemon. Each records that the request was written; the
+    // daemon decides whether to accept it, in its own history.
+    case deployApproveRequested = "deploy.approve_requested"
+    case deployModeRequested = "deploy.mode_requested"
+    case deployPauseRequested = "deploy.pause_requested"
+    case deployResumeRequested = "deploy.resume_requested"
+    // The server saw a different database configuration (version, checksums,
+    // settings) from the one it last stored (DatabaseProfileService).
+    case databaseConfigurationChanged = "database.configuration_changed"
 
     /// Coarse grouping shown as the "Category" column / filter on /admin/audit.
     var category: AuditCategory {
@@ -300,7 +315,7 @@ enum AuditAction: String, Sendable, CaseIterable {
             .enrollmentGroupsChanged:
             return .enrollment
         case .assignmentCreated, .assignmentCloned, .assignmentDeleted,
-            .assignmentVisibilityChanged, .assignmentDueDateChanged:
+            .assignmentVisibilityChanged, .assignmentDueDateChanged, .assignmentTypeChanged:
             return .assignments
         case .submissionsPurged, .submissionRetestAll, .submissionRetestForStudent,
             .submissionsBulkDownloaded:
@@ -330,12 +345,15 @@ enum AuditAction: String, Sendable, CaseIterable {
             return .mcp
         case .ltiPlatformRegistered, .ltiPlatformUpdated, .ltiPlatformDeleted, .ltiCourseBound,
             .ltiContentLinked, .ltiGradeTransportChanged, .ltiGradesPushAll,
-            .ltiStudentsLinked:
+            .ltiStudentsLinked, .ltiEnrolled:
             return .lti
         case .githubAppRegistered, .githubAppRemoved, .githubAccountLinked, .githubAccountUnlinked,
             .githubSubmissionToggled, .githubCourseBound, .githubCourseUnbound, .githubTemplateSet,
             .githubCourseRepositoryCreated, .githubCourseRepositoriesArchived:
             return .github
+        case .deployApproveRequested, .deployModeRequested, .deployPauseRequested, .deployResumeRequested,
+            .databaseConfigurationChanged:
+            return .deploy
         }
     }
 
@@ -356,7 +374,7 @@ enum AuditAction: String, Sendable, CaseIterable {
             .datasetVisibilityChanged, .datasetDeleted,
             .enrollmentBulkAdded, .enrollmentRemoved, .enrollmentRoleChanged, .enrollmentHandleChanged,
             .enrollmentGroupsChanged, .assignmentCreated, .assignmentCloned, .assignmentDeleted,
-            .assignmentVisibilityChanged, .assignmentDueDateChanged, .submissionsPurged,
+            .assignmentVisibilityChanged, .assignmentDueDateChanged, .assignmentTypeChanged, .submissionsPurged,
             .submissionRetestAll, .submissionRetestForStudent, .submissionsBulkDownloaded,
             .extensionGranted,
             .extensionRevoked, .gradeOverrideSet, .gradeOverrideCleared,
@@ -378,9 +396,11 @@ enum AuditAction: String, Sendable, CaseIterable {
             .mcpCourseInstructionsUpdated, .adminMcpToolCalled,
             .ltiPlatformRegistered, .ltiPlatformUpdated, .ltiPlatformDeleted, .ltiCourseBound,
             .ltiContentLinked, .ltiGradeTransportChanged, .ltiGradesPushAll, .ltiStudentsLinked,
-            .githubAppRegistered, .githubAppRemoved, .githubAccountLinked, .githubAccountUnlinked,
+            .ltiEnrolled, .githubAppRegistered, .githubAppRemoved, .githubAccountLinked, .githubAccountUnlinked,
             .githubSubmissionToggled, .githubCourseBound, .githubCourseUnbound, .githubTemplateSet,
-            .githubCourseRepositoryCreated, .githubCourseRepositoriesArchived:
+            .githubCourseRepositoryCreated, .githubCourseRepositoriesArchived,
+            .deployApproveRequested, .deployModeRequested, .deployPauseRequested, .deployResumeRequested,
+            .databaseConfigurationChanged:
             return .ok
         }
     }
@@ -424,6 +444,7 @@ enum AuditAction: String, Sendable, CaseIterable {
         case .assignmentDeleted: return "Assignment deleted"
         case .assignmentVisibilityChanged: return "Assignment visibility changed"
         case .assignmentDueDateChanged: return "Assignment due date changed"
+        case .assignmentTypeChanged: return "Assignment type changed"
         case .submissionsPurged: return "Submissions purged"
         case .submissionRetestAll: return "Retest all submissions"
         case .submissionsBulkDownloaded: return "Submissions downloaded in bulk"
@@ -486,6 +507,7 @@ enum AuditAction: String, Sendable, CaseIterable {
         case .ltiGradeTransportChanged: return "LMS grade transport changed"
         case .ltiGradesPushAll: return "All grades queued for the LMS"
         case .ltiStudentsLinked: return "Students linked to the LMS"
+        case .ltiEnrolled: return "Enrolled by an LMS launch"
         case .githubAppRegistered: return "GitHub App registered"
         case .githubAppRemoved: return "GitHub App removed"
         case .githubAccountLinked: return "GitHub account linked"
@@ -496,6 +518,11 @@ enum AuditAction: String, Sendable, CaseIterable {
         case .githubTemplateSet: return "GitHub template repository changed"
         case .githubCourseRepositoryCreated: return "GitHub course repository created"
         case .githubCourseRepositoriesArchived: return "GitHub course repositories archived"
+        case .deployApproveRequested: return "Release approval requested"
+        case .deployModeRequested: return "Deploy mode change requested"
+        case .deployPauseRequested: return "Deploy pause requested"
+        case .deployResumeRequested: return "Deploy resume requested"
+        case .databaseConfigurationChanged: return "Database configuration changed"
         }
     }
 }
@@ -533,6 +560,7 @@ enum AuditCategory: String, Sendable, CaseIterable {
     case brightspace = "LEARN sync"
     case lti = "LTI"
     case github = "GitHub"
+    case deploy = "Deployment"
 }
 
 /// Resolves a stored (raw) action string to its display category + label,
@@ -566,4 +594,5 @@ enum AuditTargetType: String, Sendable {
     case oauthClient = "oauth_client"
     case ltiPlatform = "lti_platform"
     case githubApp = "github_app"
+    case deployment
 }

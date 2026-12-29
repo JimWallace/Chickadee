@@ -3,16 +3,22 @@
 // Course content-item CRUD — ungraded reference material (links, notebooks,
 // slides, outlines) shown inside a course section alongside assignments.
 // Mirrors the course-section handlers in `CourseAdminRoutes+Sections.swift`:
-// same active-course resolution, `WebAssignmentError` vocabulary, and
+// same active-course resolution, `AppError` vocabulary, and
 // redirect-to-`/instructor` convention. All routes sit under the `/instructor`
 // group (staff-gated by `ActiveCourseStaffMiddleware`); each mutating handler
 // additionally scopes the write to the resource's own course via
-// `requireCourseWriteAccess(atLeast: .ta)` — content authoring is TA+, matching
+// `requireCourseWriteAccess(atLeast: CourseRoleFloor.manageContentItems)`
+// (TA) — content authoring is TA+, matching
 // script / notebook editing (course-section structure stays instructor-level).
+//
+// The field rules and the writes are in `CourseContentService`, which the MCP
+// tools share (#2769). These handlers authorize, decode the form, and map a
+// `CourseContentError` to `AppError`.
 
 import Core
 import Fluent
 import Foundation
+import NIOFoundationCompat
 import Vapor
 
 extension CourseAdminRoutes {
@@ -30,6 +36,9 @@ extension CourseAdminRoutes {
         var isPublished: String?
         var linkLabels: [String]?
         var linkURLs: [String]?
+        /// The edit form's "Show on" select: an assignment's public ID, or ""
+        /// for a row of its own. Absent (the create form) leaves it as is.
+        var assignmentID: String?
         /// Uploaded file attachments (one bare `File` or a repeated `File[]`);
         /// empty parts (untouched inputs) are ignored.
         var attachmentFiles: MultipartFileList?
@@ -41,33 +50,83 @@ extension CourseAdminRoutes {
     func createContentItem(req: Request) async throws -> Response {
         let user = try req.auth.require(APIUser.self)
         let courseID = try await req.requireActiveCourseForWrite(
-            user, atLeast: .ta, action: "managing content items"
+            user, atLeast: CourseRoleFloor.manageContentItems, action: "managing content items"
         ).requireID()
 
         let body = try await req.decodeContent(ContentItemFormBody.self)
-        let title = body.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else {
-            throw WebAssignmentError.invalidParameter(name: "title", reason: "Title must not be empty.")
+        // An absent kind is a link. An unknown one is refused, as MCP does,
+        // rather than stored as a link without a word (#2769).
+        let draft: ContentItemDraft
+        do {
+            draft = try ContentItemDraft(
+                title: body.title, kind: body.kind,
+                links: Self.contentLinkInputs(labels: body.linkLabels ?? [], urls: body.linkURLs ?? []),
+                description: body.description, updatedLabel: body.updatedLabel,
+                isPublished: body.isPublished != "false")
+        } catch {
+            throw Self.webError(error)
         }
-        let kind = ContentItemKind(rawValue: body.kind ?? "") ?? .link
-        let links = try buildContentLinks(labels: body.linkLabels ?? [], urls: body.linkURLs ?? [])
         let sectionID = try await resolveSectionID(body.sectionID, courseID: courseID, db: req.db)
-        let sortOrder = try await nextSectionItemSortOrder(
-            courseID: courseID, sectionID: sectionID, db: req.db)
+        // Validate the uploads before the item is saved, so a refused file
+        // leaves no item behind (#3214).
+        let uploads = try Self.validatedUploads(body.attachmentFiles)
+        let item = try await CourseContentService.create(
+            draft, courseID: courseID, sectionID: sectionID, on: req.db)
+        do {
+            try await storeAttachments(uploads, for: item, req: req)
+        } catch {
+            // A write that fails after validation removes the new item and
+            // any file already written, so the create is all or nothing.
+            try? await CourseContentService.delete(item, application: req.application, on: req.db)
+            throw error
+        }
+        return req.redirect(to: "/instructor")
+    }
 
-        let item = APICourseContentItem(
-            courseID: courseID,
-            sectionID: sectionID,
-            sortOrder: sortOrder,
-            title: title,
-            kind: kind,
-            itemDescription: normalizedOptional(body.description),
-            links: links,
-            updatedLabel: normalizedOptional(body.updatedLabel),
-            isPublished: body.isPublished != "false"
-        )
-        try await item.save(on: req.db)
-        try await storeUploadedAttachments(body.attachmentFiles, for: item, req: req)
+    // MARK: - POST /instructor/content-items/lecture
+
+    /// The add-lecture-notebook form (docs/lecture-notebooks.md).
+    struct LectureNotebookFormBody: Content {
+        var title: String
+        /// An `AssignmentLanguage` raw value with an editor kernel. Required.
+        var language: String?
+        var description: String?
+        var sectionID: String?
+        /// "true" or "false" (default: hidden, so a lecture can be prepared
+        /// ahead of class).
+        var isPublished: String?
+        /// The `.ipynb`; an empty part seeds a blank notebook.
+        var notebookFile: File?
+    }
+
+    @Sendable
+    func createLectureNotebook(req: Request) async throws -> Response {
+        let user = try req.auth.require(APIUser.self)
+        let courseID = try await req.requireActiveCourseForWrite(
+            user, atLeast: CourseRoleFloor.manageContentItems, action: "managing content items"
+        ).requireID()
+        let body = try await req.decodeContent(LectureNotebookFormBody.self)
+        let draft: ContentItemDraft
+        let language: AssignmentLanguage
+        do {
+            draft = try ContentItemDraft(
+                title: body.title, kind: ContentItemKind.notebook.rawValue, links: [],
+                description: body.description, updatedLabel: nil, isPublished: body.isPublished == "true")
+            language = try LectureNotebookService.parseLanguage(body.language)
+        } catch {
+            throw Self.webError(error)
+        }
+        let sectionID = try await resolveSectionID(body.sectionID, courseID: courseID, db: req.db)
+        let upload = body.notebookFile.flatMap { file in
+            file.data.readableBytes > 0 ? Data(file.data.readableBytesView) : nil
+        }
+        do {
+            _ = try await LectureNotebookService.create(
+                draft, language: language, notebookData: upload, in: (courseID, sectionID),
+                setupsDirectory: req.application.testSetupsDirectory, on: req.db)
+        } catch let error as CourseContentError {
+            throw Self.webError(error)
+        }
         return req.redirect(to: "/instructor")
     }
 
@@ -77,19 +136,48 @@ extension CourseAdminRoutes {
     func updateContentItem(req: Request) async throws -> Response {
         let item = try await loadContentItemForWrite(req)
         let body = try await req.decodeContent(ContentItemFormBody.self)
-        let title = body.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty else {
-            throw WebAssignmentError.invalidParameter(name: "title", reason: "Title must not be empty.")
+        // The form posts every field, so every field is replaced. An absent
+        // kind is a link, as on create; an unknown one is refused (#2769).
+        let edit = ContentItemEdit(
+            title: body.title, kind: body.kind ?? ContentItemKind.link.rawValue,
+            links: Self.contentLinkInputs(labels: body.linkLabels ?? [], urls: body.linkURLs ?? []),
+            description: body.description ?? "", updatedLabel: body.updatedLabel ?? "",
+            isPublished: body.isPublished != "false")
+        let attachTo = try await resolveAttachTarget(body.assignmentID, for: item, db: req.db)
+        do {
+            // One transaction, so a refused attach (a heading) leaves the edit
+            // unsaved too.
+            try await req.db.transaction { tx in
+                // Detach first and attach last, so an edit that also turns the
+                // item into a heading is refused only when it stays attached.
+                if case .some(.none) = attachTo {
+                    try await CourseContentService.attach(item, toAssignment: nil, on: tx)
+                }
+                try await CourseContentService.update(item, with: edit, on: tx)
+                if case .some(.some(let assignmentID)) = attachTo {
+                    try await CourseContentService.attach(item, toAssignment: assignmentID, on: tx)
+                }
+            }
+        } catch let error as CourseContentError {
+            throw Self.webError(error)
         }
-        item.title = title
-        item.kind = ContentItemKind(rawValue: body.kind ?? "") ?? .link
-        item.links = try buildContentLinks(labels: body.linkLabels ?? [], urls: body.linkURLs ?? [])
-        item.itemDescription = normalizedOptional(body.description)
-        item.updatedLabel = normalizedOptional(body.updatedLabel)
-        item.isPublished = body.isPublished != "false"
-        try await item.save(on: req.db)
-        try await storeUploadedAttachments(body.attachmentFiles, for: item, req: req)
+        try await storeAttachments(Self.validatedUploads(body.attachmentFiles), for: item, req: req)
         return req.redirect(to: "/instructor")
+    }
+
+    /// The "Show on" field as an attachment change: nil when the form did not
+    /// post it (no change), `.some(nil)` for a row of its own, or the
+    /// assignment's id. A public ID that names no assignment in the item's
+    /// course is refused.
+    private func resolveAttachTarget(
+        _ raw: String?, for item: APICourseContentItem, db: any Database
+    ) async throws -> UUID?? {
+        guard let raw else { return nil }
+        do {
+            return .some(try await CourseContentService.attachTarget(publicID: raw, for: item, on: db))
+        } catch let error as CourseContentError {
+            throw Self.webError(error)
+        }
     }
 
     // MARK: - POST /instructor/content-items/:id/visibility
@@ -107,7 +195,7 @@ extension CourseAdminRoutes {
         let item = try await loadContentItemForWrite(req)
         let body = try await req.decodeContent(ContentItemVisibilityBody.self)
         guard body.isPublished == "true" || body.isPublished == "false" else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "isPublished", reason: "Must be true or false.")
         }
         item.isPublished = body.isPublished == "true"
@@ -120,10 +208,7 @@ extension CourseAdminRoutes {
     @Sendable
     func deleteContentItem(req: Request) async throws -> Response {
         let item = try await loadContentItemForWrite(req)
-        if let itemID = item.id {
-            ContentAttachmentStore.removeDirectory(req.application, itemID: itemID)
-        }
-        try await item.delete(on: req.db)
+        try await CourseContentService.delete(item, application: req.application, on: req.db)
         return req.redirect(to: "/instructor")
     }
 
@@ -136,7 +221,7 @@ extension CourseAdminRoutes {
         guard let attachmentRaw = req.parameters.get("attachmentID"),
             let attachmentID = UUID(uuidString: attachmentRaw)
         else {
-            throw WebAssignmentError.notFound(resource: "Attachment")
+            throw AppError.notFound(resource: "Attachment")
         }
         item.attachments = item.attachments.filter { $0.id != attachmentID }
         try await item.save(on: req.db)
@@ -168,7 +253,7 @@ extension CourseAdminRoutes {
             // Scoped to the active course, so a reorder can't touch another course's items.
             _ = try await SortOrderRenumbering.renumberSectionItems(items, inCourse: courseID, on: req.db)
         } catch let error as ReorderError {
-            throw WebAssignmentError.invalidParameter(name: "itemIDs", reason: error.reason)
+            throw AppError.invalidParameter(name: "itemIDs", reason: error.reason)
         }
         return .ok
     }
@@ -187,12 +272,9 @@ extension CourseAdminRoutes {
         let body = try? await req.decodeContent(MoveBody.self)
         let newSectionID = try await resolveSectionID(
             body?.sectionID, courseID: item.courseID, db: req.db)
-        item.sectionID = newSectionID
-        // Append to the destination lane so it doesn't collide with an existing
+        // Appends to the destination lane so it doesn't collide with an existing
         // sortOrder; the client may follow with a reorder to place it exactly.
-        item.sortOrder = try await nextSectionItemSortOrder(
-            courseID: item.courseID, sectionID: newSectionID, db: req.db)
-        try await item.save(on: req.db)
+        try await CourseContentService.place(item, inSection: newSectionID, on: req.db)
         return .ok
     }
 
@@ -203,38 +285,45 @@ extension CourseAdminRoutes {
     /// resource's course rather than the caller's active course.
     private func loadContentItemForWrite(_ req: Request) async throws -> APICourseContentItem {
         guard let idStr = req.parameters.get("id"), let uuid = UUID(uuidString: idStr) else {
-            throw WebAssignmentError.notFound(resource: "Content item")
+            throw AppError.notFound(resource: "Content item")
         }
         guard let item = try await APICourseContentItem.find(uuid, on: req.db) else {
-            throw WebAssignmentError.notFound(resource: "Content item")
+            throw AppError.notFound(resource: "Content item")
         }
         let caller = try req.auth.require(APIUser.self)
         try await requireCourseWriteAccess(
-            caller: caller, courseID: item.courseID, atLeast: .ta, db: req.db)
+            caller: caller, courseID: item.courseID, atLeast: CourseRoleFloor.manageContentItems, db: req.db)
         return item
     }
 
-    /// Stores any uploaded attachment files on the item. Pre-validates the whole
-    /// batch (name / type / size) before writing any, so a bad file never leaves
-    /// partial files on disk, then appends to the item's existing attachments and
-    /// re-saves. No-op when no (non-empty) files were posted — an untouched file
-    /// input posts an empty part.
-    private func storeUploadedAttachments(
-        _ files: MultipartFileList?, for item: APICourseContentItem, req: Request
-    ) async throws {
-        guard let itemID = item.id, let files, !files.files.isEmpty else { return }
+    /// The posted attachment files, each validated (name / type / size) before
+    /// any is written, so a bad file never leaves partial files on disk or,
+    /// on create, an item with no attachments. An untouched file input posts
+    /// an empty part, which is dropped.
+    private static func validatedUploads(
+        _ files: MultipartFileList?
+    ) throws -> [(name: String, bytes: Data)] {
+        guard let files else { return [] }
         let candidates: [(name: String, bytes: Data)] = files.files.compactMap { file in
             let bytes = Data(file.data.readableBytesView)
             return bytes.isEmpty ? nil : (file.filename, bytes)
         }
-        guard !candidates.isEmpty else { return }
         do {
             for candidate in candidates {
                 try ContentAttachmentStore.validate(bytes: candidate.bytes, originalName: candidate.name)
             }
         } catch let error as ContentAttachmentStore.StoreError {
-            throw WebAssignmentError.invalidParameter(name: "attachmentFiles", reason: error.reason)
+            throw AppError.invalidParameter(name: "attachmentFiles", reason: error.reason)
         }
+        return candidates
+    }
+
+    /// Stores already validated uploads on the item, appended to its existing
+    /// attachments, and re-saves it. No-op when there are none.
+    private func storeAttachments(
+        _ candidates: [(name: String, bytes: Data)], for item: APICourseContentItem, req: Request
+    ) async throws {
+        guard let itemID = item.id, !candidates.isEmpty else { return }
         var attachments = item.attachments
         var nextOrder = (attachments.map(\.sortOrder).max() ?? 0) + 1
         for candidate in candidates {
@@ -248,42 +337,18 @@ extension CourseAdminRoutes {
         try await item.save(on: req.db)
     }
 
-    /// Builds `[ContentLink]` from parallel form arrays, dropping fully-blank
-    /// rows, defaulting a blank label to the URL, and rejecting unsafe schemes
-    /// (only http(s) and site-relative `/…` links are allowed — the values are
-    /// rendered as `href`s, so `javascript:` / `data:` are refused).
-    private func buildContentLinks(labels: [String], urls: [String]) throws -> [ContentLink] {
-        var links: [ContentLink] = []
-        let count = Swift.max(labels.count, urls.count)
-        for i in 0..<count {
-            let label =
-                (i < labels.count ? labels[i] : "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let url =
-                (i < urls.count ? urls[i] : "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if label.isEmpty, url.isEmpty { continue }
-            guard !url.isEmpty else {
-                throw WebAssignmentError.invalidParameter(
-                    name: "links", reason: "The link labelled \"\(label)\" is missing a URL.")
-            }
-            guard isSafeLinkURL(url) else {
-                throw WebAssignmentError.invalidParameter(
-                    name: "links",
-                    reason: "Link URL \"\(url)\" must be an http(s) or site-relative (/…) URL.")
-            }
-            links.append(ContentLink(label: label.isEmpty ? url : label, url: url))
+    /// Pairs the parallel `linkLabels[]` / `linkURLs[]` form arrays into link
+    /// inputs. A missing entry on either side is blank; the service drops a
+    /// row that is blank on both sides and holds every other rule.
+    private static func contentLinkInputs(labels: [String], urls: [String]) -> [ContentLinkInput] {
+        (0..<Swift.max(labels.count, urls.count)).map { i in
+            ContentLinkInput(
+                label: i < labels.count ? labels[i] : "", url: i < urls.count ? urls[i] : "")
         }
-        return links
     }
 
-    private func isSafeLinkURL(_ url: String) -> Bool {
-        let lower = url.lowercased()
-        return lower.hasPrefix("http://") || lower.hasPrefix("https://") || url.hasPrefix("/")
-    }
-
-    /// Trims and maps an empty string to nil for optional text fields.
-    private func normalizedOptional(_ raw: String?) -> String? {
-        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty
-        else { return nil }
-        return trimmed
+    /// The form error for a refused content item.
+    private static func webError(_ error: CourseContentError) -> AppError {
+        .invalidParameter(name: error.field, reason: error.description)
     }
 }

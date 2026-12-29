@@ -5,8 +5,8 @@
 // datasets to a student and unpublished ones to staff only. A student's
 // download is the bytes the grader resolves for that student. A student
 // cannot download from an assignment they cannot open, and someone outside
-// the course reaches neither route. The dashboard links to the Data page,
-// and the upload page links to the student's rows.
+// the course reaches neither route. The upload page links to the Data page
+// and to the student's rows; the dashboard does not link to the Data page.
 
 import Core
 import Fluent
@@ -81,7 +81,7 @@ import VaporTesting
             try await CourseSeedStore.seedIfNeeded(
                 manifest: manifest, userID: try user.requireID(), courseID: setup.courseID, on: app.db))
         let files = DatasetResolver.resolve(
-            manifest: manifest, seedHex: seed, courseSeedHex: courseSeed,
+            manifest: manifest, seedHex: seed, courseSeedHex: courseSeed, dealNumber: nil,
             sourceDirectory: app.testSetupsDirectory + "shared/\(fx.setupID)/")
         return (courseSeed, files?["lib.csv"])
     }
@@ -98,7 +98,7 @@ import VaporTesting
     // MARK: - The Data page
 
     @Test func aStudentSeesPublishedDatasetsAndTheirRowsLinks() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app)
             let (status, html) = try await get("/data/\(fx.courseKey)", cookie: cookie, on: app)
@@ -112,7 +112,7 @@ import VaporTesting
     }
 
     @Test func staffAlsoSeeUnpublishedDatasets() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let fx = try await fixture(on: app)
             let (status, html) = try await get("/data/\(fx.courseKey)", cookie: cookie, on: app)
@@ -124,7 +124,7 @@ import VaporTesting
 
     /// The TEST101 student asks for a course they are not enrolled in.
     @Test func someoneOutsideTheCourseReachesNeitherRoute() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let other = try await makeTestCourse(on: app, code: "SDRX", name: "Other").requireID()
             let fx = try await fixture(on: app, courseID: other)
@@ -138,7 +138,7 @@ import VaporTesting
     // MARK: - The download
 
     @Test func theDownloadIsTheBytesTheGraderResolvesForTheStudent() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app)
             let (status, csv) = try await get(
@@ -156,7 +156,7 @@ import VaporTesting
                 manifest: manifest, userID: try student.requireID(), courseID: setup.courseID, on: app.db)
             #expect(courseSeed != nil)
             let graded = DatasetResolver.resolve(
-                manifest: manifest, seedHex: seed, courseSeedHex: courseSeed,
+                manifest: manifest, seedHex: seed, courseSeedHex: courseSeed, dealNumber: nil,
                 sourceDirectory: app.testSetupsDirectory + "shared/\(fx.setupID)/")
             #expect(csv == graded?["lib.csv"])
             // A 3-row sample under the header.
@@ -169,7 +169,7 @@ import VaporTesting
     /// test compares each download with its own resolution, not the two
     /// downloads with each other.
     @Test func eachStudentDownloadsTheRowsResolvedForThem() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(on: app)
             var seeds: Set<String> = []
             for username in ["sdr_student_a", "sdr_student_b"] {
@@ -186,7 +186,7 @@ import VaporTesting
     }
 
     @Test func staffCanDownloadTheirOwnRows() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let fx = try await fixture(on: app, isOpen: false)
             let (status, csv) = try await get(
@@ -199,7 +199,7 @@ import VaporTesting
     /// A student who opened an assignment before it closed may still read
     /// its data, as they may still open its upload page.
     @Test func aStudentWhoOpenedAClosedAssignmentCanStillDownload() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app, isOpen: false)
             let student = try #require(
@@ -218,7 +218,7 @@ import VaporTesting
     /// An extension reopens a closed assignment for one student, so that
     /// student may read its data and the Data page lists the download.
     @Test func anExtensionOpensTheDataOfAClosedAssignment() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app, isOpen: false)
             let student = try #require(
@@ -237,7 +237,7 @@ import VaporTesting
     }
 
     @Test func theDownloadIsAPrivateAttachment() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app)
             var headers = HTTPHeaders()
@@ -252,7 +252,7 @@ import VaporTesting
     }
 
     @Test func aStudentCannotDownloadFromAnAssignmentTheyCannotOpen() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app, isOpen: false)
             let (status, _) = try await get(
@@ -262,7 +262,7 @@ import VaporTesting
     }
 
     @Test func aFileThatIsNotADatasetIsNotFound() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app)
             let (status, _) = try await get(
@@ -271,14 +271,32 @@ import VaporTesting
         }
     }
 
+    /// A download from a setup that does not exist is 404, and so is one from
+    /// a setup whose assignment row is gone: no assignment, no gate to pass.
+    @Test func aSetupWithNoAssignmentIsNotFound() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsStudent(on: app)
+            let fx = try await fixture(on: app)
+            let (unknown, _) = try await get(
+                "/testsetups/sdr_no_such_setup/data/lib.csv/mine.csv", cookie: cookie, on: app)
+            #expect(unknown == .notFound)
+
+            try await fx.assignment.delete(force: true, on: app.db)
+            let (orphan, body) = try await get(
+                "/testsetups/\(fx.setupID)/data/lib.csv/mine.csv", cookie: cookie, on: app)
+            #expect(orphan == .notFound)
+            #expect(!body.contains("systolic"))
+        }
+    }
+
     // MARK: - Links
 
-    @Test func theDashboardAndTheUploadPageLinkToTheData() async throws {
-        try await withAssignmentRoutesApp { app in
+    @Test func theUploadPageLinksToTheDataAndTheDashboardDoesNot() async throws {
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app)
             let (_, dashboard) = try await get("/", cookie: cookie, on: app)
-            #expect(dashboard.contains("/data/\(fx.courseKey)"))
+            #expect(!dashboard.contains("/data/\(fx.courseKey)"))
 
             let (status, submit) = try await get("/testsetups/\(fx.setupID)/submit", cookie: cookie, on: app)
             #expect(status == .ok)

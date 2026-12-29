@@ -1,3 +1,4 @@
+// @ts-check
 // Public/tournament-arena.js
 //
 // The projector arena (docs/class-activities.md, "Projector arena"). A
@@ -63,7 +64,11 @@
     async function fetchSubmission(deps, base, submissionID) {
         var res = await deps.fetch(
             base + '/submissions/' + encodeURIComponent(submissionID), { credentials: 'same-origin' });
-        if (!res.ok) throw new Error('Could not download an entrant (' + res.status + ').');
+        if (!res.ok) {
+            // The status goes to the console, not to the room's screen.
+            console.warn('[tournament-arena] Entrant download failed with HTTP ' + res.status);
+            throw new Error('Could not download an entrant. Try again.');
+        }
         return new Uint8Array(await res.arrayBuffer());
     }
 
@@ -86,9 +91,9 @@
     }
 
     // ── Page wiring ──
-    var root = document.querySelector('[data-arena-setup-id]');
+    var root = /** @type {HTMLElement} */ (document.querySelector('[data-arena-setup-id]'));
     if (!root) return;
-    var button = root.querySelector('[data-arena-play]');
+    var button = /** @type {HTMLButtonElement} */ (root.querySelector('[data-arena-play]'));
     var status = root.querySelector('[data-arena-status]');
     if (!button || !status) return;
 

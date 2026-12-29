@@ -12,7 +12,7 @@ import Fluent
 import Vapor
 
 func bootstrapAppServices(_ app: Application, appConfig: AppConfig) async throws {
-    try configureDatabase(app, settings: appConfig.database)
+    configureDatabase(app, settings: appConfig.database)
     registerMigrations(on: app)
 
     // Stop on a database restored from v0.4.200 or earlier: this build cannot
@@ -23,10 +23,17 @@ func bootstrapAppServices(_ app: Application, appConfig: AppConfig) async throws
     // Statement timing for the admin MCP tool get_query_stats. Creates the
     // extension only when the operator loaded the library; otherwise nothing.
     await QueryStatistics.enableIfPreloaded(on: app.db, logger: app.logger)
-    // Retention for the diagnostics tables, worker nonces and login attempts:
+    // The admin Overview's Database card: read the database configuration
+    // and record a change since the last boot (an upgrade, say) with one
+    // audit entry. After the line above, which can load pg_stat_statements.
+    // Never throws; a failed read only leaves its field unavailable.
+    _ = await DatabaseProfileService.snapshot(app: app)
+    // Retention for the diagnostics tables, worker nonces, browser
+    // diagnostics (90 days, #2900) and login attempts:
     // leased sweeps, not work inside a student's or a runner's request (#1924).
     app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.diagnosticsPruneMonitor })
     app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.workerNonceReaperMonitor })
+    app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.clientDiagnosticsReaperMonitor })
     app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.loginAttemptReaperMonitor })
     app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.assignmentDeadlineMonitor })
     app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.stuckSubmissionReaperMonitor })
@@ -45,6 +52,10 @@ func bootstrapAppServices(_ app: Application, appConfig: AppConfig) async throws
     // "Sync now" grade push, logout token revocation, OIDC discovery (#1923).
     app.backgroundWork = BackgroundWork()
     app.lifecycle.use(BackgroundWorkDrainLifecycleHandler())
+    // Release the runner polls the server holds, before Vapor waits for
+    // in-flight requests, and stop the pending-work watcher before Fluent
+    // closes the database.
+    app.lifecycle.use(PendingWorkSignalLifecycleHandler())
     // Unstick personal-data exports orphaned in `pending` by a restart mid-
     // generation, so the account page's status poll can resolve (#557).
     app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.staleDataExportReaperMonitor })
@@ -61,6 +72,17 @@ func bootstrapAppServices(_ app: Application, appConfig: AppConfig) async throws
     // skipped rather than failing every write (see KernelEnvironment).
     app.kernelEnvironments = KernelEnvironments.load(
         publicDirectory: app.directory.publicDirectory)
+    // Each vendored kernel's boot files, for the cold-load telemetry and the
+    // dashboard's cache warm (KernelAssetList). Absent bytes mean no list,
+    // and the pages then render neither.
+    app.kernelAssetLists = KernelAssetLists.load(publicDirectory: app.directory.publicDirectory)
+    for language in AssignmentLanguage.allCases where app.kernelAssetLists?[language] == nil {
+        if case .notebookKernel = language.editorSupport {
+            app.logger.notice(
+                "No kernel boot file list for \(language.rawValue): its notebook pages measure no cold loads and warm no cache."
+            )
+        }
+    }
     for language in AssignmentLanguage.allCases where app.kernelEnvironments?[language] == nil {
         app.logger.notice(
             """
@@ -106,6 +128,9 @@ func bootstrapAppServices(_ app: Application, appConfig: AppConfig) async throws
         app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.brightSpaceGradeSyncMonitor })
         app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.learnRosterReadinessMonitor })
         app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.learnGroupSyncMonitor })
+        // The daily read of each LEARN-synced set's lab times from UW's
+        // Schedule of Classes (docs/lab-groups.md, "Lab times").
+        app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.labScheduleRefreshMonitor })
     }
 
     if appConfig.auth.mode != .local {

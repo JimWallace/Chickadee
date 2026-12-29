@@ -1,10 +1,12 @@
 // Tests/APITests/Notebooks/StaffPracticeWriteBackTests.swift
 //
 // Staff test-submit from the student view, as a student does. After a browser
-// result, the submitted notebook is written back to the viewer's student-view
-// copy: a student's own copy, or the staff practice copy. It never reaches the
-// staff authoring copy, which "Save to assignment" writes back for every
-// student.
+// result on the IndexedDB drive (the `ck_server_drive=0` opt-out), the
+// submitted notebook is written back to the viewer's student-view copy: a
+// student's own copy, or the staff practice copy. It never reaches the staff
+// authoring copy, which "Save to assignment" writes back for every student. On
+// the server drive (#469, the default) the editor has saved the copy itself,
+// so nothing is written back under the open editor.
 
 import Core
 import Fluent
@@ -39,24 +41,12 @@ import VaporTesting
         """
     }
 
-    private func multipart(boundary: String, fields: [(String, String)], notebook: Data) -> ByteBuffer {
-        var buf = ByteBufferAllocator().buffer(capacity: 4096)
-        for (name, value) in fields {
-            buf.writeString("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n")
-        }
-        buf.writeString(
-            "--\(boundary)\r\nContent-Disposition: form-data; name=\"notebook\"; filename=\"notebook.ipynb\"\r\n"
-                + "Content-Type: application/octet-stream\r\n\r\n")
-        buf.writeBytes(notebook)
-        buf.writeString("\r\n--\(boundary)--\r\n")
-        return buf
-    }
-
     private func path(_ relative: String) -> String {
         app.directory.publicDirectory + "jupyterlite/files/" + relative
     }
 
-    @Test func aStaffBrowserResultWritesThePracticeCopyNotTheAuthoringCopy() async throws {
+    @Test(arguments: [false, true])
+    func aStaffBrowserResultWritesThePracticeCopyNotTheAuthoringCopy(serverDrive: Bool) async throws {
         try await withApp(app) { _ in
             let course = APICourse(code: "PR101", name: "Practice Course", enrollmentMode: .auto)
             try await course.save(on: app.db)
@@ -64,7 +54,7 @@ import VaporTesting
             try await makeTestSetup(
                 on: app, id: setupID, courseID: try course.requireID(), manifest: manifest, withNotebook: false)
             let assignment = APIAssignment(
-                testSetupID: setupID, title: "Practice Lab", isOpen: true, courseID: try course.requireID())
+                testSetupID: setupID, title: "Practice Lab", visibility: .open, courseID: try course.requireID())
             try await assignment.save(on: app.db)
 
             let cookie = try await loginUser(username: "practice_ta", password: "pass", role: "instructor", on: app)
@@ -80,25 +70,25 @@ import VaporTesting
             try await app.asyncTest(
                 .POST, "/api/v1/submissions/browser-result",
                 beforeRequest: { req in
-                    req.headers.add(name: .cookie, value: sessionCookie)
+                    req.headers.add(
+                        name: .cookie, value: serverDrive ? sessionCookie : sessionCookie + "; ck_server_drive=0")
                     req.body = .init(
-                        buffer: self.multipart(
+                        buffer: arMultipartBody(
                             boundary: "practice-boundary",
                             fields: [
                                 ("_csrf", csrf), ("collection", self.collection(setupID: setupID)),
                                 ("testSetupID", setupID),
                             ],
-                            notebook: submitted))
+                            files: [("notebook", "notebook.ipynb", "application/octet-stream", submitted)]))
                     req.headers.contentType = HTTPMediaType(
                         type: "multipart", subType: "form-data", parameters: ["boundary": "practice-boundary"])
                 },
                 afterResponse: { res in #expect(res.status == .ok, "body: \(res.body.string)") })
 
-            let practice = try String(
-                contentsOfFile: path(
-                    staffPracticeWorkingCopyRelativePath(setupID: setupID, userID: userID, fileKind: .assignment)),
-                encoding: .utf8)
-            #expect(practice.contains("answer = 42"))
+            let practicePath = path(
+                staffPracticeWorkingCopyRelativePath(setupID: setupID, userID: userID, fileKind: .assignment))
+            let practice = (try? String(contentsOfFile: practicePath, encoding: .utf8)) ?? ""
+            #expect(practice.contains("answer = 42") == !serverDrive)
             let authoring = path(userNotebookWorkingCopyRelativePath(setupID: setupID, userID: userID))
             let authoringText = (try? String(contentsOfFile: authoring, encoding: .utf8)) ?? ""
             #expect(authoringText.contains("answer = 42") == false)

@@ -155,6 +155,39 @@ final class APIAssignment: Model, Content, @unchecked Sendable {
         set { conceptRaw = newValue?.rawValue }
     }
 
+    /// The kind of graded work, stored as the raw `AssignmentType` string
+    /// (docs/assignment-types.md). Every row creator records one, and the
+    /// `BackfillAssignmentType` migration (since deleted) recorded one for
+    /// each row that existed before the column. Use the typed `assignmentType` accessor.
+    @OptionalField(key: "assignment_type")
+    var assignmentTypeRaw: String?
+
+    /// Typed accessor for `assignmentTypeRaw`. A missing or unrecognised value
+    /// reads as `.assignment`, the type whose secret tests stay on the worker:
+    /// the safe direction.
+    var assignmentType: AssignmentType {
+        get { assignmentTypeRaw.flatMap(AssignmentType.init(rawValue:)) ?? .assignment }
+        set { assignmentTypeRaw = newValue.rawValue }
+    }
+
+    /// The type this row declares, or nil when it stores none. Every row
+    /// creator records one and the backfill recorded one for every older row,
+    /// so nil is a row written outside those doors (a test fixture). The type
+    /// rules (`ManifestCoherence`) apply to a declared type only; the
+    /// `assignmentType` accessor's `.assignment` fallback is for display and
+    /// for the grade-push and slip-day policies.
+    var declaredAssignmentType: AssignmentType? {
+        assignmentTypeRaw.flatMap(AssignmentType.init(rawValue:))
+    }
+
+    /// True when no grade of this assignment goes to BrightSpace Valence: the
+    /// instructor chose "Do not sync", or the type keeps its points in
+    /// Chickadee (a Class activity, docs/assignment-types.md decision 2). The
+    /// LTI AGS sweep reads the type alone, as it never read "Do not sync".
+    var isExcludedFromGradePush: Bool {
+        brightspaceSyncExcluded == true || !assignmentType.pushesGradesToLMS
+    }
+
     /// The course this assignment belongs to.
     @Field(key: "course_id")
     var courseID: UUID
@@ -195,29 +228,5 @@ final class APIAssignment: Model, Content, @unchecked Sendable {
         self.validationSubmissionID = validationSubmissionID
         self.sectionID = sectionID
         self.courseID = courseID
-    }
-
-    /// Back-compat convenience: construct with the legacy `isOpen` boolean
-    /// (true ⇒ `.open`, false ⇒ `.closed`). `.preview` is only reachable via
-    /// `AssignmentAuthoringService.setVisibility`, never at construction, so a
-    /// boolean is sufficient here. `isOpen` is intentionally not defaulted so
-    /// this never collides with the visibility-based initializer above.
-    convenience init(
-        id: UUID? = nil, publicID: String = APIAssignment.generatePublicID(), testSetupID: String,
-        title: String, slug: String? = nil,
-        dueAt: Date? = nil, startsAt: Date? = nil, isOpen: Bool,
-        deadlineOverrideActive: Bool = false,
-        sortOrder: Int? = nil,
-        validationStatus: String? = nil,
-        validationSubmissionID: String? = nil,
-        sectionID: UUID? = nil,
-        courseID: UUID
-    ) {
-        self.init(
-            id: id, publicID: publicID, testSetupID: testSetupID, title: title, slug: slug,
-            dueAt: dueAt, startsAt: startsAt, visibility: isOpen ? .open : .closed,
-            deadlineOverrideActive: deadlineOverrideActive, sortOrder: sortOrder,
-            validationStatus: validationStatus, validationSubmissionID: validationSubmissionID,
-            sectionID: sectionID, courseID: courseID)
     }
 }

@@ -17,8 +17,10 @@ import Foundation
 /// every call site is protected — including future ones.  Student-ness is
 /// per-course now (#417 Slice G2): the submitter must hold a `.student`
 /// enrollment in the setup's own course, not a retired global role.
+///
+/// Takes the loaded setup: the result path reads it once for every effect.
 func awardClassBadgesFor100Percent(
-    testSetupID: String,
+    setup: APITestSetup,
     userID: UUID,
     submissionID: String,
     executionTimeMs: Int,
@@ -26,7 +28,7 @@ func awardClassBadgesFor100Percent(
     disabled: Set<String> = [],
     on db: any Database
 ) async throws {
-    guard let setup = try await APITestSetup.find(testSetupID, on: db),
+    guard let testSetupID = setup.id,
         try await courseRole(of: userID, inCourse: setup.courseID, db: db) == .student
     else { return }
 
@@ -205,22 +207,18 @@ private func updateRecordBadge(
     higherWins: Bool = false,
     on db: any Database
 ) async throws {
-    let existing = try await APIClassAchievement.query(on: db)
-        .filter(\.$testSetupID == testSetupID)
-        .filter(\.$achievementID == achievementID)
-        .first()
-    if let record = existing {
-        guard let current = record.metricValue,
-            higherWins ? newValue > current : newValue < current
-        else { return }
-        record.userID = userID
-        record.submissionID = submissionID
-        record.metricValue = newValue
-        try await record.update(on: db)
-    } else {
-        let badge = APIClassAchievement(
-            testSetupID: testSetupID, achievementID: achievementID,
-            userID: userID, submissionID: submissionID, metricValue: newValue)
-        try await badge.createIgnoringConflict(on: db)
-    }
+    // A record with no value never moves: SQL's NULL compares false. The
+    // award time is the first holder's: `replacing` leaves `awarded_at` out.
+    let table = APIClassAchievement.schema
+    try await writeBestSoFar(
+        into: table,
+        row: [
+            ("id", UUID()), ("test_setup_id", testSetupID), ("achievement_id", achievementID),
+            ("user_id", userID), ("submission_id", submissionID), ("metric_value", newValue),
+            ("awarded_at", Date()),
+        ],
+        key: ["test_setup_id", "achievement_id"],
+        replacing: ["user_id", "submission_id", "metric_value"],
+        whereBetter: newValueIsBetter("metric_value", in: table, higherWins: higherWins),
+        on: db)
 }

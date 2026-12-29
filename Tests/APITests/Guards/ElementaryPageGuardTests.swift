@@ -33,7 +33,7 @@ import Testing
         let pagesDirectory = repositoryRoot.appendingPathComponent("Sources/APIServer/Views/Pages")
         let enumerator = try #require(FileManager.default.enumerator(atPath: pagesDirectory.path))
         var pageTypes: [String] = []
-        for case let path as String in enumerator where path.hasSuffix(".swift") {
+        for case let path as String in enumerator.allObjects where path.hasSuffix(".swift") {
             let typeName = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
             let source = try String(contentsOf: pagesDirectory.appendingPathComponent(path), encoding: .utf8)
             let declaration = try Regex(#"(struct|class|enum)\s+"# + typeName + #"\b[^{]*:\s*[^{]*\bHTML(Document)?\b"#)
@@ -94,6 +94,16 @@ import Testing
             "no fixture renders a sortable header, so this rule reads nothing")
         for (page, html) in Self.renders {
             let broken = RenderedMarkupRules.orphanSortHeaderViolations(in: html)
+            #expect(broken.isEmpty, "\(page): \(broken)")
+        }
+    }
+
+    @Test func everySectionListTableDeclaresItsColumns() {
+        #expect(
+            Self.renders.contains { $0.html.contains("section-items") },
+            "no fixture renders a section list, so this rule reads nothing")
+        for (page, html) in Self.renders {
+            let broken = RenderedMarkupRules.sectionItemsColgroupViolations(in: html)
             #expect(broken.isEmpty, "\(page): \(broken)")
         }
     }
@@ -275,5 +285,13 @@ import Testing
         let wired = #"<th data-sort-type="text"><button class="sort-header" type="button">U</button></th>"#
         #expect(orphan(wired).isEmpty)
         #expect(orphan(#"<th class="col-hide-phone">Plain</th>"#).isEmpty)
+
+        let colgroup = RenderedMarkupRules.sectionItemsColgroupViolations
+        #expect(colgroup(#"<table class="results-table section-items"><thead></thead></table>"#).count == 1)
+        #expect(colgroup(#"<table class="section-items"><caption>C</caption><tbody></tbody></table>"#).count == 1)
+        #expect(colgroup(#"<table class="section-items"><colgroup><col></colgroup></table>"#).isEmpty)
+        #expect(colgroup(#"<table class="x"><caption>C</caption><colgroup><col></colgroup></table>"#).isEmpty)
+        #expect(colgroup(#"<table class="section-items--manage"><tbody></tbody></table>"#).isEmpty)
+        #expect(colgroup(#"<table class="results-table"><tbody></tbody></table>"#).isEmpty)
     }
 }

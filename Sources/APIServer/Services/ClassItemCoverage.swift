@@ -15,6 +15,7 @@
 import Core
 import Fluent
 import Foundation
+import SQLKit
 import Vapor
 
 /// Records every item this submission covered that no earlier submission had.
@@ -41,20 +42,21 @@ import Vapor
 /// to tell a bug hunt from an ordinary lab. Gating here means the mere
 /// EXISTENCE of coverage rows answers that question, so the view needs no
 /// second signal.
+///
+/// Takes the loaded setup: the result path reads it once for every effect.
 func recordClassItemCoverage(
-    testSetupID: String,
+    setup: APITestSetup,
     userID: UUID,
     submissionID: String,
     outcomes: [TestOutcome],
     declaredSlotCount: Int,
     on db: any Database
 ) async throws {
-    guard declaredSlotCount > 0 else { return }
+    guard declaredSlotCount > 0, let testSetupID = setup.id else { return }
     let covered = outcomes.filter { $0.status == .pass }.map(\.testName)
     guard !covered.isEmpty else { return }
 
-    guard let setup = try await APITestSetup.find(testSetupID, on: db),
-        try await courseRole(of: userID, inCourse: setup.courseID, db: db) == .student
+    guard try await courseRole(of: userID, inCourse: setup.courseID, db: db) == .student
     else { return }
 
     // On an activity that runs per lab group, the items count for the lab of
@@ -71,21 +73,47 @@ func recordClassItemCoverage(
         return
     }
 
-    // One query for the whole submission rather than one per item: a suite can
-    // carry dozens of variants and this runs on the result path.
-    let alreadyCovered = try await APIClassItemCoverage.query(on: db)
-        .filter(\.$testSetupID == testSetupID)
-        .filter(\.$item ~~ covered)
-        .all()
-    let seen = Set(alreadyCovered.map(\.item))
+    // One statement for the whole submission rather than one per item: a
+    // suite can carry dozens of variants and this runs on the result path.
+    // The first submission to cover an item keeps it: the unique
+    // `(test_setup_id, item)` turns every later insert into nothing.
+    guard let sql = db as? (any SQLDatabase) else {
+        throw AppError.internalFailure(reason: "The class coverage write needs a SQL database.")
+    }
+    try await CoverageInsert(
+        testSetupID: testSetupID, groupID: nil, items: covered, userID: userID, submissionID: submissionID
+    ).run(into: APIClassItemCoverage.schema, keyColumns: ["test_setup_id", "item"], on: sql)
+}
 
-    for item in covered where !seen.contains(item) {
-        let row = APIClassItemCoverage(
-            testSetupID: testSetupID, item: item,
-            userID: userID, submissionID: submissionID)
-        // Ignore the conflict: two submissions covering the same item at once,
-        // first insert wins. Same shape as `awardImmutableBadge`.
-        try await row.createIgnoringConflict(on: db)
+/// One submission's covered items, written as coverage rows. `groupID` is
+/// set only for the per-lab table.
+private struct CoverageInsert {
+    let testSetupID: String
+    let groupID: UUID?
+    let items: [String]
+    let userID: UUID
+    let submissionID: String
+
+    /// Inserts one row per distinct item in one statement, and skips the items
+    /// that a row already holds (`ON CONFLICT DO NOTHING` on `keyColumns`, the
+    /// table's unique key).
+    func run(into table: String, keyColumns: [String], on sql: any SQLDatabase) async throws {
+        var distinct: [String] = []
+        var seen: Set<String> = []
+        for item in items where seen.insert(item).inserted { distinct.append(item) }
+        guard !distinct.isEmpty else { return }
+
+        let now = Date()
+        var columns = ["id", "test_setup_id", "item", "user_id", "submission_id", "covered_at"]
+        if groupID != nil { columns.insert("group_id", at: 2) }
+        var insert = sql.insert(into: table).columns(columns)
+        for item in distinct {
+            var row: [any SQLExpression] = [SQLBind(UUID()), SQLBind(testSetupID)]
+            if let groupID { row.append(SQLBind(groupID)) }
+            row += [SQLBind(item), SQLBind(userID), SQLBind(submissionID), SQLBind(now)]
+            insert = insert.values(row)
+        }
+        try await insert.ignoringConflicts(with: keyColumns).run()
     }
 }
 
@@ -117,18 +145,12 @@ func recordLabItemCoverage(
     testSetupID: String, groupID: UUID, items: [String], userID: UUID, submissionID: String,
     on db: any Database
 ) async throws {
-    let seen = Set(
-        try await APIGroupClassItemCoverage.query(on: db)
-            .filter(\.$testSetupID == testSetupID)
-            .filter(\.$groupID == groupID)
-            .filter(\.$item ~~ items)
-            .all()
-            .map(\.item))
-    for item in items where !seen.contains(item) {
-        try await APIGroupClassItemCoverage(
-            testSetupID: testSetupID, groupID: groupID, item: item, userID: userID, submissionID: submissionID
-        ).createIgnoringConflict(on: db)
+    guard let sql = db as? (any SQLDatabase) else {
+        throw AppError.internalFailure(reason: "The lab coverage write needs a SQL database.")
     }
+    try await CoverageInsert(
+        testSetupID: testSetupID, groupID: groupID, items: items, userID: userID, submissionID: submissionID
+    ).run(into: APIGroupClassItemCoverage.schema, keyColumns: ["test_setup_id", "group_id", "item"], on: sql)
 }
 
 /// Every lab's coverage of one assignment, by lab.
@@ -139,23 +161,20 @@ func labItemCoverage(testSetupID: String, on db: any Database) async throws -> [
     }
 }
 
-/// How many contribution slots the assignment behind `testSetupID` declares, or
+/// How many contribution slots the assignment behind `setup` declares, or
 /// 0 when it declares none / has no starter notebook.
 ///
 /// Shared by both result-ingest paths so the gate cannot be applied on one and
 /// forgotten on the other — the audit-A2 shape. Reads through
 /// `notebookBytesCache` (#1171) rather than unzipping per result, so a deadline
-/// spike of submissions shares one notebook resolution.
+/// spike of submissions shares one notebook resolution. The cache also keeps
+/// the count beside the bytes, and remembers a setup with no notebook, so a
+/// result neither parses the notebook again nor lists the zip again.
 ///
 /// Best-effort by construction: any failure to resolve the notebook yields 0,
 /// which means "not a contribution assignment" and skips accumulation. That is
 /// the safe direction — a missed row is recoverable by re-testing, whereas
 /// failing a student's result report to record a diagnostic is not.
-func declaredContributionSlotCount(
-    testSetupID: String, app: Application, on db: any Database
-) async -> Int {
-    guard let setup = try? await APITestSetup.find(testSetupID, on: db),
-        let data = try? await app.notebookBytesCache.notebookData(for: NotebookSourceRef(setup))
-    else { return 0 }
-    return NotebookContributionSlots.declaredSlotCount(inInstructorNotebook: data)
+func declaredContributionSlotCount(setup: APITestSetup, app: Application) async -> Int {
+    await app.notebookBytesCache.declaredContributionSlotCount(for: NotebookSourceRef(setup))
 }

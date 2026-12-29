@@ -58,7 +58,7 @@ extension InstructorDashboardRoutes {
                 signalOptions: AchievementSignalPresentation.all,
                 recordDimensionOptions: RecordDimensionPresentation.all,
                 targets: targets,
-                earned: earned, builtIn: WardrobeItem.allCases.map(BuiltInRuleRow.init))
+                earned: earned, builtIn: WardrobeItem.obtainedWithoutSetup.map(BuiltInRuleRow.init))
         }.encodeResponse(for: req)
     }
 
@@ -68,7 +68,7 @@ extension InstructorDashboardRoutes {
     func getCourseAchievements(req: Request) async throws -> PublishedAssignmentRoutes.AchievementsResponse {
         let user = try req.auth.require(APIUser.self)
         guard let course = try await activeCourse(req: req, user: user) else {
-            throw WebAssignmentError.noActiveCourse(action: "reading course achievements")
+            throw AppError.noActiveCourse(action: "reading course achievements")
         }
         return .init(achievements: AchievementsEditing.rows(fromCourse: course))
     }
@@ -95,11 +95,11 @@ extension InstructorDashboardRoutes {
         let course = try await req.requireActiveCourseForWrite(
             user, atLeast: .ta, action: "recomputing course achievements")
         // A failure for one student is logged and the rest go on, as on a
-        // page load; the next Recompute or page load grants it again.
-        for enrollment in try await CourseRoster.studentEnrollments(in: course.requireID(), on: req.db) {
-            await AchievementAwardStore.grantCourseAchievementsOrLog(
-                for: enrollment.userID, in: [course], on: req.db, logger: req.logger)
-        }
+        // page load; the next Recompute or page load grants it again. The
+        // course-wide reads run once for the whole roster.
+        let students = try await CourseRoster.studentEnrollments(in: course.requireID(), on: req.db).map(\.userID)
+        await AchievementAwardStore.grantCourseAchievementsOrLog(
+            forStudents: students, in: course, on: req.db, logger: req.logger)
         return req.redirect(to: "/instructor/achievements?notice=\(AchievementsNotice.recomputed.rawValue)")
     }
 

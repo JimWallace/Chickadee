@@ -30,10 +30,10 @@ let sourceSettings: [SwiftSetting] =
 let package = Package(
     name: "Chickadee",
     platforms: [
-        // Vapor 5 requires macOS 26.2, so the floor is there already and the
-        // move does not change it (docs/vapor-5-migration.md). Linux is not
-        // affected.
-        .macOS("26.2")
+        // Vapor 5 requires macOS 26.2 (docs/vapor-5-migration.md). The floor is
+        // 27.0 because the worker uses `withTaskCancellationShield`, which the
+        // Darwin standard library ships from macOS 27. Linux is not affected.
+        .macOS("27.0")
     ],
     products: [
         // Exposed so the wasm bridge sub-package (wasm/) can depend on the pure
@@ -44,13 +44,12 @@ let package = Package(
         .package(url: "https://github.com/vapor/vapor.git", from: "4.121.4"),
         .package(url: "https://github.com/vapor/fluent.git", from: "4.13.0"),
         .package(url: "https://github.com/vapor/fluent-postgres-driver.git", from: "2.12.0"),
-        .package(url: "https://github.com/vapor/fluent-sqlite-driver.git", from: "4.9.0"),
         // Every web page is an Elementary view (docs/elementary-spike.md).
         // Pre-1.0, so pinned to the minor.
-        .package(url: "https://github.com/elementary-swift/elementary.git", .upToNextMinor(from: "0.8.2")),
+        .package(url: "https://github.com/elementary-swift/elementary.git", .upToNextMinor(from: "0.9.0")),
         .package(url: "https://github.com/vapor/jwt.git", from: "5.1.2"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.8.2"),
-        .package(url: "https://github.com/apple/swift-crypto.git", from: "4.5.0"),
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.0.3"),
         // Already in the resolved graph transitively via Vapor; declared
         // explicitly so the MCP support-file fetcher can build a dedicated,
         // no-redirect HTTPClient (the shared Vapor client follows redirects).
@@ -60,10 +59,20 @@ let package = Package(
         // event loop. Vapor 5 removes event loops and stops re-exporting NIO
         // (docs/vapor-5-migration.md).
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.104.0"),
+        // Already in the resolved graph via AsyncHTTPClient; declared
+        // explicitly so the Schedule of Classes fetcher can add one bundled
+        // intermediate certificate to its trust roots (docs/lab-groups.md,
+        // "Lab times").
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.37.8"),
         // Configuration reads go through its `ConfigReader`, the type Vapor 5's
         // `Application` takes (docs/vapor-5-migration.md). The default traits
         // are kept off: only the environment-variable provider is used.
         .package(url: "https://github.com/apple/swift-configuration.git", from: "1.2.2", traits: []),
+        // Test-only: the official MCP SDK's client drives our hand-written MCP
+        // server in APITests, as a second implementation to check it against.
+        // The server does not use it (docs/mcp-swift-sdk.md says why, and when
+        // to decide again).
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
         // SwiftLint via SimplyDanny's plugin distribution: ships a pre-built
         // binary so CI / fresh checkouts don't pay a SwiftLint-from-source build.
         // Invoked on demand via `scripts/swiftlint.sh`; no `plugins:` entry on
@@ -75,16 +84,9 @@ let package = Package(
         // #1139); Subprocess spawns without that hazard and is CI-tested on the
         // distributions the runner ships on.
         //
-        // Pinned to a fork: upstream 1.0.0 plus one patch. Its Linux child
-        // comes from a raw clone3 and reset SIGABRT through glibc, which on
-        // glibc 2.41+ blocks forever if another thread was inside posix_spawn
-        // at the clone (docs/ci-flakiness.md, Family 6). Return to upstream
-        // once a release carries the fix:
-        // https://github.com/swiftlang/swift-subprocess/issues/375
-        // The steps and checks for that are in Chickadee issue #1597.
-        .package(
-            url: "https://github.com/JimWallace/swift-subprocess.git",
-            revision: "6f7083d5d16613c6183aef5b85075f24e05b6db0"),
+        // Releases before 1.0.1 hang on glibc 2.41+ (swiftlang/swift-subprocess#375,
+        // docs/ci-flakiness.md Family 6); do not lower this floor.
+        .package(url: "https://github.com/swiftlang/swift-subprocess.git", from: "1.0.2"),
         // Subprocess speaks `FilePath` at its API boundary. Already in the
         // resolved graph as its dependency; declared explicitly because a
         // target may only import what it declares.
@@ -135,7 +137,6 @@ let package = Package(
                 .product(name: "Vapor", package: "vapor"),
                 .product(name: "Fluent", package: "fluent"),
                 .product(name: "FluentPostgresDriver", package: "fluent-postgres-driver"),
-                .product(name: "FluentSQLiteDriver", package: "fluent-sqlite-driver"),
                 .product(name: "Elementary", package: "elementary"),
                 .product(name: "JWT", package: "jwt"),
                 // RSA key generation for the LTI 1.3 tool key; JWTKit can
@@ -144,6 +145,7 @@ let package = Package(
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOFoundationCompat", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "Configuration", package: "swift-configuration"),
                 // The server's own interpreter spawn (PersonalizationEvaluator)
                 // runs from the multithreaded Vapor process — the shape
@@ -276,9 +278,12 @@ let package = Package(
                 .target(name: "ChickadeeTestSupport"),
                 .product(name: "VaporTesting", package: "vapor"),
                 .product(name: "FluentPostgresDriver", package: "fluent-postgres-driver"),
-                .product(name: "FluentSQLiteDriver", package: "fluent-sqlite-driver"),
                 .product(name: "Elementary", package: "elementary"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
+                .product(name: "MCP", package: "swift-sdk"),
+                // LiveMCPServer asks the kernel for a free loopback port before
+                // the app is built, because the MCP host allowlist names it.
+                .product(name: "NIOPosix", package: "swift-nio"),
             ],
             path: "Tests/APITests",
             swiftSettings: sourceSettings
@@ -288,6 +293,7 @@ let package = Package(
             dependencies: [
                 .target(name: "chickadee-loadtest"),
                 .target(name: "Core"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
             ],
             path: "Tests/LoadTestTests",
             swiftSettings: sourceSettings

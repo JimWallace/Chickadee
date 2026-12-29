@@ -23,7 +23,12 @@
 
 public import Foundation
 import Subprocess
+
+#if canImport(System)
+import System
+#else
 import SystemPackage
+#endif
 
 /// Exit status and captured stdout of a zip subprocess run.
 public struct ZipProcessResult: Sendable {
@@ -88,7 +93,7 @@ public func runZipProcess(
 
 /// Runs a zip/unzip subprocess and throws when it exits non-zero.
 /// For the callers that treat any failure as fatal.
-public func runZipProcessExpectingSuccess(
+func runZipProcessExpectingSuccess(
     executablePath: String,
     arguments: [String],
     workingDirectory: URL? = nil

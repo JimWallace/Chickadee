@@ -29,7 +29,9 @@ struct GetAchievementsTool: ContentTool {
         + "record), a list of conditions over a submission's graded signals ("
         + MCPAchievementSignalProse.commaList + ") combined with `match` (all/any), and the "
         + "scope's reward parameters (classPercent + points for a class goal, recordDimension for a "
-        + "record). Until the instructor first curates the list, the built-in defaults are returned as "
+        + "record), and rewardType (with rewardItem for a wardrobe item). "
+        + MCPWardrobeItemProse.rewardClause + ". "
+        + "Until the instructor first curates the list, the built-in defaults are returned as "
         + "editable rows. Read-only — use it to inspect achievements before editing with "
         + "update_achievements. Achievements are server-evaluated and display-only: they never change "
         + "what the suite grades."
@@ -56,24 +58,37 @@ struct GetAchievementsTool: ContentTool {
     }
 }
 
+/// The row properties every achievement level shares, so the assignment row
+/// and the course row (`CourseAchievementsTools`) describe them once.
+enum AchievementRowSchemaParts {
+    static let id: JSONValue = .object([
+        "type": .string("string"),
+        "description": .string(
+            "Stable row id; omit on a new row and the server assigns one."),
+    ])
+    static let name: JSONValue = .object([
+        "type": .string("string"),
+        "description": .string("Student-facing label; also the badge/title caption."),
+    ])
+    static let detail: JSONValue = .object([
+        "type": .string("string"),
+        "description": .string("Optional longer \"how to earn this\" description."),
+    ])
+    static let match: JSONValue = .object([
+        "type": .string("string"),
+        "enum": MCPEnumProse<ConditionMatch>.jsonEnum,
+        "description": .string("Whether all conditions (AND) or any (OR) must hold. Default all."),
+    ])
+}
+
 /// The JSON Schema for one `AchievementRow`, shared by get_achievements'
 /// output and update_achievements' input so the agent sees one row shape.
 let achievementRowSchema: JSONValue = .object([
     "type": .string("object"),
     "properties": .object([
-        "id": .object([
-            "type": .string("string"),
-            "description": .string(
-                "Stable row id; omit on a new row and the server assigns one."),
-        ]),
-        "name": .object([
-            "type": .string("string"),
-            "description": .string("Student-facing label; also the badge/title caption."),
-        ]),
-        "detail": .object([
-            "type": .string("string"),
-            "description": .string("Optional longer \"how to earn this\" description."),
-        ]),
+        "id": AchievementRowSchemaParts.id,
+        "name": AchievementRowSchemaParts.name,
+        "detail": AchievementRowSchemaParts.detail,
         "scope": .object([
             "type": .string("string"),
             "enum": MCPEnumProse<AchievementScope>.jsonEnum,
@@ -82,11 +97,7 @@ let achievementRowSchema: JSONValue = .object([
                     + "(needs classPercent + points); record = a single-holder competitive title "
                     + "(needs recordDimension)."),
         ]),
-        "match": .object([
-            "type": .string("string"),
-            "enum": MCPEnumProse<ConditionMatch>.jsonEnum,
-            "description": .string("Whether all conditions (AND) or any (OR) must hold. Default all."),
-        ]),
+        "match": AchievementRowSchemaParts.match,
         "conditions": .object([
             "type": .string("array"),
             "description": .string(
@@ -139,6 +150,19 @@ let achievementRowSchema: JSONValue = .object([
             "type": .string("string"),
             "enum": .array(RecordDimension.allCases.map { .string($0.rawValue) }),
             "description": .string(RecordDimensionPresentation.schemaDescription),
+        ]),
+        "rewardType": .object([
+            "type": .string("string"),
+            "enum": MCPEnumProse<RewardType>.jsonEnum,
+            "description": .string(
+                "What the row awards. Omit for the scope's own reward (badge, points or title). "
+                    + "\"wardrobe\" is for an individual row only, with rewardItem."),
+        ]),
+        "rewardItem": .object([
+            "type": .string("string"),
+            "enum": .array(MCPWardrobeItemProse.values.map(JSONValue.string)),
+            "description": .string(
+                "rewardType wardrobe only: the item granted, one of " + MCPWardrobeItemProse.commaList + "."),
         ]),
     ]),
     "required": .array([.string("name"), .string("scope")]),

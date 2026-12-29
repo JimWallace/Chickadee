@@ -85,14 +85,6 @@ enum AuthoredSuiteItem: Equatable {
     case script(AuthoredRawScript)
     case family(id: String, sectionID: String?)
     case check(id: String, sectionID: String?)
-
-    /// Convenience for the pre-sections call sites that don't care about
-    /// sections.  Swift can't give enum associated values a default value,
-    /// but a same-name static function that forwards lets `.family(id:)`
-    /// keep resolving at old call sites without an audit.
-    static func family(id: String) -> AuthoredSuiteItem {
-        .family(id: id, sectionID: nil)
-    }
 }
 
 // MARK: - Family-ref helpers
@@ -189,7 +181,7 @@ func applyPatternFamilies(
     try validateAuthoredSectionContiguity(ordering.items)
 
     // ── 3. Resolve the language, then validate the whole save ───────────
-    let language = resolveAuthoringLanguage(setup: setup, props: props)
+    let language = resolveAuthoringLanguage(props: props)
 
     // A generated script has to be written in SOME syntax, so a save that
     // generates one needs a declared language. A save that generates nothing

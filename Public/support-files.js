@@ -1,3 +1,4 @@
+// @ts-check
 // Support-file upload + delete, shared by the two assignment authoring pages.
 //
 // One implementation of the flow both pages need: pick files, read each as
@@ -34,11 +35,25 @@
 (function () {
     'use strict';
 
+    // Errors whose message is written for the author. Any other exception
+    // goes to the console, and the page says what to do (UI audit #3424).
+    var plainErrors = new WeakSet();
+    function plainError(message) {
+        var err = new Error(message);
+        plainErrors.add(err);
+        return err;
+    }
+    function shownText(err) {
+        if (err instanceof Error && plainErrors.has(err)) return err.message;
+        console.error('[support-files]', err);
+        return ChickadeeUI.RETRY_TEXT;
+    }
+
     function readAsText(file) {
         return new Promise(function (resolve, reject) {
             var reader = new FileReader();
             reader.onload = function () { resolve(reader.result); };
-            reader.onerror = function () { reject(new Error('Could not read ' + file.name)); };
+            reader.onerror = function () { reject(plainError('Could not read ' + file.name)); };
             reader.readAsText(file);
         });
     }
@@ -127,7 +142,8 @@
 
         // Paints every row from the server's specs, so a row the edit didn't
         // name still ends up showing what the manifest holds.
-        function render(specs) {
+        function render(specs, deliveryNotes) {
+            var notes = deliveryNotes || {};
             var byFile = {};
             (specs || []).forEach(function (spec) { byFile[spec.file] = spec; });
             rows().forEach(function (row) {
@@ -143,8 +159,13 @@
                 // part count and where to edit it, and the toggle is locked so
                 // one click cannot end the partition. An attached file's toggle
                 // (data-lock="attached") stays locked: detach ends it.
+                // A format that takes no sample (FHIR) has no sample fields.
+                // The row says so in data-dataset-sample, from the format's
+                // capabilities (DatasetCapabilities), so this script needs no
+                // list of formats.
                 var partitioned = !!spec && spec.kind === 'partition';
-                var sampled = !!spec && !partitioned;
+                var whole = !!spec && row.getAttribute('data-dataset-sample') === 'off';
+                var sampled = !!spec && !partitioned && !whole;
                 var attached = !!(toggle.dataset && toggle.dataset.lock === 'attached');
                 toggle.disabled = attached || partitioned;
                 toggle.checked = !!spec;
@@ -156,6 +177,13 @@
                 if (partitionNote) partitionNote.hidden = !partitioned;
                 var partCount = row.querySelector('.js-dataset-part-count');
                 if (partCount && partitioned) partCount.textContent = String(spec.partCount);
+                // The server words the note (DatasetDeliveryNote); this only paints it.
+                var delivery = row.querySelector('.js-dataset-delivery');
+                if (delivery) {
+                    var note = spec ? notes[spec.file] : '';
+                    delivery.textContent = note || '';
+                    delivery.hidden = !note;
+                }
 
                 var blankField = row.querySelector('.js-dataset-blank-field');
                 if (blankField) blankField.hidden = !sampled;
@@ -259,7 +287,7 @@
 
         // Paints controls and estimates together, from one server response.
         function renderState(body) {
-            render((body && body.datasets) || []);
+            render((body && body.datasets) || [], (body && body.deliveryNotes) || {});
             renderDiagnostics((body && body.diagnostics) || []);
         }
 
@@ -308,7 +336,15 @@
                     });
                 }).then(function (body) {
                     renderState(body);
-                    ChickadeeUI.setStatus(statusOf(row), spec ? 'Saved' : 'Cleared', 'ok');
+                    // A note names a sample the save dropped because it
+                    // covered the whole file. The PUT carries every row, so a
+                    // note can name another row too.
+                    var saved = (body && body.savedNotes) || {};
+                    ChickadeeUI.setStatus(statusOf(row), saved[filename] || (spec ? 'Saved' : 'Cleared'), 'ok');
+                    rows().forEach(function (other) {
+                        var note = saved[other.getAttribute('data-support-file')];
+                        if (other !== row && note) ChickadeeUI.setStatus(statusOf(other), note, 'ok');
+                    });
                 }).catch(function (e) {
                     ChickadeeUI.setStatus(statusOf(row), '');
                     ChickadeeUI.showActionError(
@@ -320,24 +356,26 @@
         }
 
         document.body.addEventListener('change', function (ev) {
-            var target = ev.target;
+            var target = /** @type {HTMLInputElement} */ (ev.target);
             if (!target || !target.closest) return;
             var row = target.closest('tr[data-support-file]');
             if (!row) return;
             var filename = row.getAttribute('data-support-file');
             if (!filename) return;
-            var size = row.querySelector('.js-dataset-size');
-            var field = row.querySelector('.js-dataset-size-field');
-            var stratumField = row.querySelector('.js-dataset-stratum-field');
-            var blankField = row.querySelector('.js-dataset-blank-field');
+            var size = /** @type {HTMLInputElement | null} */ (row.querySelector('.js-dataset-size'));
+            var field = /** @type {HTMLElement | null} */ (row.querySelector('.js-dataset-size-field'));
+            var stratumField = /** @type {HTMLElement | null} */ (row.querySelector('.js-dataset-stratum-field'));
+            var blankField = /** @type {HTMLElement | null} */ (row.querySelector('.js-dataset-blank-field'));
 
             if (target.classList.contains('js-dataset-toggle')) {
                 if (!target.checked) {
                     if (field) field.hidden = true;
                     if (stratumField) stratumField.hidden = true;
                     if (blankField) blankField.hidden = true;
-                    var estimates = row.querySelector('.js-dataset-estimates');
+                    var estimates = /** @type {HTMLElement | null} */ (row.querySelector('.js-dataset-estimates'));
                     if (estimates) estimates.hidden = true;
+                    var delivery = /** @type {HTMLElement | null} */ (row.querySelector('.js-dataset-delivery'));
+                    if (delivery) delivery.hidden = true;
                     commit(filename, null, row);
                     return;
                 }
@@ -357,7 +395,7 @@
                 || target.classList.contains('js-dataset-stratum')
                 || target.classList.contains('js-dataset-blank-columns')
                 || target.classList.contains('js-dataset-blank-percent')) {
-                var toggle = row.querySelector('.js-dataset-toggle');
+                var toggle = /** @type {HTMLInputElement | null} */ (row.querySelector('.js-dataset-toggle'));
                 if (toggle && !toggle.checked) return;
                 var entered = sampleSizeIn(row);
                 if (entered === null) {
@@ -401,7 +439,7 @@
         if (!target || !target.classList) return null;
         var file = target.getAttribute && target.getAttribute('data-filename');
         if (target.classList.contains('js-library-attach')) {
-            var select = document.querySelector('.js-library-attach-select');
+            var select = /** @type {HTMLSelectElement | null} */ (document.querySelector('.js-library-attach-select'));
             if (!select || !select.value) return null;
             return { op: 'attach', body: { slug: select.value } };
         }
@@ -456,20 +494,20 @@
         }
 
         document.body.addEventListener('click', function (ev) {
-            var target = ev.target && ev.target.closest
-                && ev.target.closest('.js-library-attach, .js-library-update, .js-library-detach, '
+            var target = ev.target && /** @type {Element} */ (ev.target).closest
+                && /** @type {Element} */ (ev.target).closest('.js-library-attach, .js-library-update, .js-library-detach, '
                     + '.js-library-remove, .js-library-promote');
             if (target) send(target);
         });
         document.body.addEventListener('change', function (ev) {
-            var target = ev.target;
+            var target = /** @type {Element} */ (ev.target);
             if (target && target.classList && target.classList.contains('js-library-scope')) send(target);
         });
     }
 
     window.initSupportFiles = function (config) {
         var addBtn = document.getElementById('add-support-file-btn');
-        var input  = document.getElementById('support-file-upload-input');
+        var input  = /** @type {HTMLInputElement | null} */ (document.getElementById('support-file-upload-input'));
         var status = document.getElementById('support-file-upload-status');
 
         function setStatus(msg, isError) {
@@ -478,23 +516,31 @@
 
         async function uploadSupportFile(file) {
             var content = await readAsText(file);
-            var resp = await fetch(config.uploadURL(), {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'x-csrf-token': ChickadeeUI.getCsrfToken()
-                },
-                credentials: 'same-origin',
-                body: JSON.stringify({
-                    filename: file.name,
-                    content: content,
-                    tier: 'support',
-                    isTest: false
-                })
-            });
+            var resp;
+            try {
+                resp = await fetch(config.uploadURL(), {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-csrf-token': ChickadeeUI.getCsrfToken()
+                    },
+                    credentials: 'same-origin',
+                    body: JSON.stringify({
+                        filename: file.name,
+                        content: content,
+                        tier: 'support',
+                        isTest: false
+                    })
+                });
+            } catch (netErr) {
+                console.error('[support-files] Upload unreachable:', netErr);
+                throw plainError(ChickadeeUI.NETWORK_TEXT);
+            }
             if (!resp.ok) {
                 var errText = await resp.text();
-                throw new Error(resp.status + ': ' + errText);
+                // The status goes to the console, not to the page (UI audit #3424).
+                console.warn('[support-files] Upload failed with HTTP ' + resp.status);
+                throw plainError(ChickadeeUI.errorMessage(errText));
             }
         }
 
@@ -510,7 +556,7 @@
                     setStatus('Uploaded.', false);
                     config.onChange();
                 } catch (e) {
-                    setStatus('Upload failed — ' + e.message, true);
+                    setStatus('Upload failed — ' + shownText(e), true);
                 } finally {
                     input.value = '';
                 }
@@ -524,7 +570,7 @@
         if (boundDeleteClicks) return;
         boundDeleteClicks = true;
         document.body.addEventListener('click', async function (ev) {
-            var btn = ev.target.closest && ev.target.closest('.js-support-file-delete-btn');
+            var btn = /** @type {Element} */ (ev.target).closest && /** @type {Element} */ (ev.target).closest('.js-support-file-delete-btn');
             if (!btn) return;
             var filename = btn.getAttribute('data-filename');
             if (!filename) return;
@@ -538,12 +584,15 @@
                 });
                 if (!resp.ok) {
                     var errText = await resp.text();
-                    ChickadeeUI.showActionError('Remove failed: ' + resp.status + ' ' + errText, btn);
+                    console.warn('[support-files] Remove failed with HTTP ' + resp.status);
+                    ChickadeeUI.showActionError('Remove failed: ' + ChickadeeUI.errorMessage(errText), btn);
                     return;
                 }
                 current.onChange();
             } catch (e) {
-                ChickadeeUI.showActionError('Remove failed: ' + e.message, btn);
+                console.error('[support-files] Remove error:', e);
+                ChickadeeUI.showActionError('Remove failed: '
+                    + (e instanceof TypeError ? ChickadeeUI.NETWORK_TEXT : shownText(e)), btn);
             }
         });
     };

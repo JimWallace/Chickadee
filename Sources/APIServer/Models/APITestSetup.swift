@@ -66,18 +66,29 @@ extension APITestSetup {
     func decodedManifest() -> TestProperties? {
         decodeManifest(from: Data(manifest.utf8))
     }
+
+    /// The type an assignment created from this setup declares when its
+    /// creator names none (`AssignmentType.derivedDeclaration`). A manifest
+    /// that does not decode gives `.assignment`, the safe direction.
+    var derivedAssignmentType: AssignmentType {
+        decodedManifest().map(AssignmentType.derivedDeclaration(manifest:)) ?? .assignment
+    }
 }
 
 /// Free helper for the sites that already have raw `Data` bytes (HTTP
 /// body, zip-extracted manifest, etc.) rather than an `APITestSetup`
 /// model.  Same lenient semantics as `APITestSetup.decodedManifest()`.
+///
+/// Memoized by the exact bytes (`ManifestDecodeMemo`): the same manifest is
+/// decoded many times per request and per runner poll, and it changes only
+/// when an author edits it.
 func decodeManifest(from data: Data) -> TestProperties? {
-    try? ManifestCodec.decoder.decode(TestProperties.self, from: data)
+    ManifestDecodeMemo.shared.manifest(decoding: data)
 }
 
 /// String overload for call sites that have the manifest as a JSON
 /// string (e.g. `manifestJSON: String` parameters in
-/// `ManifestFileHelpers.swift`).
+/// `ManifestJSON.swift`).
 func decodeManifest(fromJSON json: String) -> TestProperties? {
     decodeManifest(from: Data(json.utf8))
 }
@@ -118,7 +129,7 @@ func manifestTextAsV1(_ stored: String) -> String {
 
 private func manifestString(_ data: Data) throws -> String {
     guard let json = String(bytes: data, encoding: .utf8) else {
-        throw WebAssignmentError.internalFailure(reason: "Failed to encode manifest.")
+        throw AppError.internalFailure(reason: "Failed to encode manifest.")
     }
     return json
 }

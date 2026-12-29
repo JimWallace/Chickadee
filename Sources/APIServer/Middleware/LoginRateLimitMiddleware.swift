@@ -118,8 +118,13 @@ func clientIPAddress(from request: Request, trustForwardedFor: Bool) -> String {
     if trustForwardedFor,
         let xff = request.headers.first(name: "X-Forwarded-For")
     {
-        if let first = xff.split(separator: ",").first {
-            let trimmed = String(first).trimmingCharacters(in: .whitespacesAndNewlines)
+        // The LAST entry: nginx appends the peer it saw
+        // (`$proxy_add_x_forwarded_for`) after whatever the client sent, so
+        // the first entry is the client's to choose. Keying on it let any
+        // caller dodge the per-IP limit with a fresh header per request.
+        // Same rule as `Request.clientNetwork`.
+        if let last = xff.split(separator: ",").last {
+            let trimmed = String(last).trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
     }
@@ -149,17 +154,31 @@ enum LoginAttemptService {
         max: Int,
         on db: any Database
     ) async throws -> Bool {
+        try await recordAndCheck(
+            scope: LoginAttempt.Scope.ip, key: ip, now: now, windowSeconds: windowSeconds, max: max, on: db)
+    }
+
+    /// `recordAndCheckIP` for any scope: records one event under
+    /// (`scope`, `key`) and reports whether the window still allows it.
+    static func recordAndCheck(
+        scope: String,
+        key: String,
+        now: Date,
+        windowSeconds: TimeInterval,
+        max: Int,
+        on db: any Database
+    ) async throws -> Bool {
         let cutoff = now.addingTimeInterval(-windowSeconds)
         try await LoginAttempt.query(on: db)
-            .filter(\.$scope == LoginAttempt.Scope.ip)
-            .filter(\.$attemptKey == ip)
+            .filter(\.$scope == scope)
+            .filter(\.$attemptKey == key)
             .filter(\.$occurredAt <= cutoff)
             .delete()
-        try await LoginAttempt(scope: LoginAttempt.Scope.ip, attemptKey: ip, occurredAt: now)
+        try await LoginAttempt(scope: scope, attemptKey: key, occurredAt: now)
             .create(on: db)
         let count = try await LoginAttempt.query(on: db)
-            .filter(\.$scope == LoginAttempt.Scope.ip)
-            .filter(\.$attemptKey == ip)
+            .filter(\.$scope == scope)
+            .filter(\.$attemptKey == key)
             .filter(\.$occurredAt > cutoff)
             .count()
         return count <= max

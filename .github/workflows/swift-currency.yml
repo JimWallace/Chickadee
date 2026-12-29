@@ -1,0 +1,201 @@
+name: Swift package currency
+
+# Asks whether `swift package update` would move any pin in the two Swift
+# package graphs, `/` and `/wasm`.
+#
+# WHY A WORKFLOW WHEN DEPENDABOT IS CONFIGURED. Dependabot's Swift toolchain is
+# older than ours. Since the manifests moved to swift-tools-version 6.4, every
+# Dependabot Swift run has failed before it compares anything ("package 'repo'
+# is using Swift tools version 6.4.0 but the installed version is 6.3.1"), and
+# no Swift update PR opened from June to November 2026. The header of
+# scripts/check-swift-currency.py has the details. Keep the Dependabot entries:
+# when its toolchain catches up they start working again, and this job then
+# only confirms what its PRs already say.
+#
+# It runs in the CI image, so the resolve uses the same toolchain as the build.
+# It resolves only: nothing is built and nothing is committed. When it goes red,
+# update the named directory, build, test and open a PR. JavaScriptKit (/wasm)
+# and the SwiftLint plugin land as their own PRs; .github/dependabot.yml says
+# why.
+#
+# Red here is a notification, not a broken build: this job is off the pull
+# request path, so an upstream release can never block a merge.
+#
+# A red run alone told nobody: nothing watches a scheduled run. So the `report`
+# job files one issue labelled `dependency-update-failed`, keyed
+# `swift-currency` (scripts/dependency-issue.sh), with the pins that are behind
+# and a brief for an agent. A later red run comments on the same issue, and the
+# first green run closes it. It reports only for `main`; a dispatch on a branch
+# reports nothing. The weekly digest lists the newest run.
+
+on:
+  schedule:
+    # Mondays, beside the kernel currency check and Dependabot's own weekly
+    # run, so the week's dependency news arrives together.
+    - cron: "15 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: swift-currency
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  currency:
+    runs-on: ubuntu-latest
+    outputs:
+      status: ${{ steps.currency.outputs.status }}
+    # Two resolves against GitHub remotes, a few minutes each when cold. The
+    # ceiling sits above 2 x the script's own 900 s per-directory timeout, so a
+    # stalled resolve fails with the script's explanation.
+    timeout-minutes: 40
+    container:
+      image: ghcr.io/jimwallace/chickadee/swift-ci:6.4-resolute
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # First, and before any network: prove the comparator still reports a
+      # difference. A currency check that has quietly become a no-op reports
+      # "current" forever. See scripts/check-guards.sh for the house rule.
+      - name: Prove the check can fail
+        run: scripts/check-swift-currency.py --self-test
+
+      # The exit status says which kind of red this is: 1 is pins behind, 2 is
+      # a check that could not run. The report job words its issue by it.
+      #
+      # `shell: bash` runs as `bash -eo pipefail`, so a red check used to end
+      # the step at the pipeline, before `status=` ran. Neither the job output
+      # nor the status file was written, and the report job filed "cannot run"
+      # for a check that ran and found 12 pins behind (#3270, runs 45246587358
+      # and 45331926758). `set +e` keeps the step alive to record the status.
+      # The report job reads the status file in the artifact first.
+      - name: Are the Swift pins current?
+        id: currency
+        shell: bash
+        run: |
+          set +e
+          set -o pipefail
+          scripts/check-swift-currency.py 2>&1 | tee /tmp/swift-currency.txt
+          status="${PIPESTATUS[0]}"
+          echo "$status" > /tmp/swift-currency.status
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Summarise
+        if: always()
+        run: |
+          {
+            echo "### Swift package currency"
+            echo ""
+            echo '```'
+            cat /tmp/swift-currency.txt 2>/dev/null || echo "the check produced no output"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the report for the issue
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-currency
+          path: |
+            /tmp/swift-currency.txt
+            /tmp/swift-currency.status
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # Files, updates or closes the `swift-currency` issue. On the host, not in
+  # the Swift image, because it needs gh.
+  report:
+    needs: currency
+    if: >-
+      always()
+      && github.ref == 'refs/heads/main'
+      && (needs.currency.result == 'success' || needs.currency.result == 'failure')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RESULT: ${{ needs.currency.result }}
+      STATUS: ${{ needs.currency.outputs.status }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: swift-currency
+          path: report
+        continue-on-error: true
+
+      - name: File, update or close the issue
+        run: |
+          set -euo pipefail
+          if [ "$RESULT" = "success" ]; then
+            scripts/dependency-issue.sh close swift-currency \
+              "Every versioned Swift pin is current again: $RUN_URL"
+            exit 0
+          fi
+          report="$(cat report/swift-currency.txt 2>/dev/null || echo "the check produced no output")"
+          # The artifact's copy of the exit status first; the job output only
+          # when the artifact has none (see the currency step).
+          if [ -s report/swift-currency.status ]; then
+            STATUS="$(tr -d '[:space:]' < report/swift-currency.status)"
+          fi
+          if [ "$STATUS" = "1" ]; then
+            title="Swift package pins are behind"
+            # Each directory line, "DIR: N pin(s) behind", and its pin lines,
+            # "  name: old -> new".
+            behind="$(grep -E '(pin\(s\) behind$|^  [^ ]+: [^ ]+ -> [^ ]+$)' <<<"$report" || true)"
+            {
+              echo "Swift package pins on \`main\` are behind what \`swift package update\` resolves with the CI toolchain."
+              echo ""
+              echo "Run: $RUN_URL"
+              echo ""
+              echo "### Pins behind"
+              echo ""
+              echo '```'
+              echo "${behind:-(none listed; see the run)}"
+              echo '```'
+              echo ""
+              echo "### Brief for an agent"
+              echo ""
+              echo "Bring the Swift pins listed above up to date in pull requests into \`main\`."
+              echo ""
+              echo "- For each package, run \`swift package update <package>\` in the directory that lists it (\`/\` or \`wasm/\`). Then run \`swift build\` and the tests that the change affects, and open a PR."
+              echo "- Land the SwiftLint plugin (\`SwiftLintPlugins\`) and JavaScriptKit (\`wasm/\`) each as its own PR, as \`.github/dependabot.yml\` says. A SwiftLint release can add a rule that fails \`scripts/swiftlint.sh --strict\`, and JavaScriptKit feeds the vendored browser wasm."
+              echo "- Do not skip, disable or quarantine a test, and do not loosen a check, to get green. Adapt our code to the new version."
+              echo "- If a new version cannot work here, cap the requirement in \`Package.swift\` with a comment that says why, and say so on this issue."
+              echo "- This issue closes when \`.github/workflows/swift-currency.yml\` next passes on \`main\`. Dispatch it after the PRs merge."
+            } > body.md
+          else
+            title="Swift package currency check cannot run"
+            {
+              echo "The Swift package currency check could not run (exit status ${STATUS:-unknown}), so it says nothing about the pins."
+              echo ""
+              echo "Run: $RUN_URL"
+              echo ""
+              echo "### The check said"
+              echo ""
+              echo '```'
+              tail -n 60 <<<"$report"
+              echo '```'
+              echo ""
+              echo "### Brief for an agent"
+              echo ""
+              echo "Find why \`scripts/check-swift-currency.py\` could not resolve, from the output above and the run's log: a remote that is down, a timeout, a missing \`Package.resolved\`, or dry-run output that the script no longer reads. Fix the cause, and keep \`--self-test\` proving that the check can fail. Then dispatch \`.github/workflows/swift-currency.yml\` on \`main\`. If pins are behind, the run adds them to this issue."
+            } > body.md
+          fi
+          scripts/dependency-issue.sh open swift-currency "$title" body.md

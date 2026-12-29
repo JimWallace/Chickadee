@@ -2,7 +2,7 @@
 
 Chickadee records backend-only observability for submission jobs, runner
 activity, and server request timing. There is still no dashboard UI in this
-layer; operators use structured logs, SQLite data, and one protected JSON
+layer; operators use structured logs, the database, and one protected JSON
 endpoint.
 
 ## What Is Collected
@@ -108,12 +108,15 @@ result write-back, and general API traffic over time.
 
 ### Hot-path counts (in memory)
 
-Three routes do not persist a `request_metrics` row for a routine success,
+Four routes do not persist a `request_metrics` row for a routine success,
 because one INSERT per poll is too much write load:
 
 - `POST /api/v1/worker/request` when the response is 204 (no job)
 - `POST /api/v1/worker/heartbeat`
 - `GET /api/v1/submissions/:id` (the result view polls it every 2 s)
+- `GET /testsetups/:id/leaderboard` when the response is 304 (a live board:
+  every viewer and the projector refresh it every 5 s, see
+  `docs/live-board-cache.md`)
 
 `HotPathRequestStats` counts every request on these routes in memory, with
 all status codes. It keeps a fixed-bucket latency histogram since the process
@@ -163,7 +166,7 @@ The extension needs two steps:
    then runs `CREATE EXTENSION pg_stat_statements SCHEMA public;`.
 
 Until both steps are done, `get_query_stats` returns `available: false` with a
-note that says which step is missing. On SQLite it reports `notPostgres`.
+note that says which step is missing.
 
 On the host, from the compose directory, after you edit the `db` command:
 
@@ -249,6 +252,13 @@ Keys are kept consistent across events where possible:
 - `test_id`
 - `status`
 - `queue_wait_ms`
+- `queue_depth` — on `job_enqueued` and `job_assigned`: the pending jobs that
+  the native worker fleet owes. Below 1,000 pending rows each line counts
+  again. Above that, a count up to 5 seconds old is reused, so the claims of
+  one 5-second window share one count in each server process. When a window
+  ends, the events that arrive together may each count once. A server that
+  logs above `info` writes neither line and does not
+  count. MCP `get_queue_state` always counts.
 - `execution_ms`
 - `total_processing_ms`
 - `tests_passed`
@@ -278,13 +288,14 @@ Authenticated admins can query:
 
 The response is JSON and includes:
 
-- current `queueDepth`
-- current `inFlightJobs`
+- `maxQueueDepth` and `jobsProcessed24h`
+- `peakUtilizationPercent`, `maxLoadActiveJobs` and `maxLoadCapacity`
 - `activeRunners` seen recently
-- per-runner active job and capacity values
-- recent job counts grouped by final status
-- average, p50, and p95 queue wait and execution times for the recent window
-- compatibility counters since server start:
+- `runnerLoads`: per-runner active job and capacity values
+- `jobStatusCounts`: recent job counts grouped by final status, over
+  `recentWindowHours`
+- `queueWait` and `execution`: average, p50, and p95 times for the recent window
+- `compatibility`: counters since server start:
   - `compatibleAssignmentAttempts`
   - `incompatibleAssignmentAttempts`
   - `jobsBlockedNoCompatibleRunner`
@@ -376,6 +387,43 @@ when a full disk has stopped Postgres. `get_storage_usage` and `/admin/storage`
 show the same free space. The deploy daemon has its own check: see
 [zero-downtime-deploy.md](zero-downtime-deploy.md), state `disk_low`.
 
+`courseKeyShadowed` ("Course links shadowed by a page address") fires when an
+active course's code or URL key is the first segment of a fixed route, such as
+`data`, `lab` or `login` (#2666). The router tries a fixed segment before a
+parameter and never backtracks, so every vanity link of that course is a 404 or
+the wrong page. Every door that creates or renames a course refuses such a
+code, so the rule fires only for a course that held the code before that check,
+or when a new fixed route takes an existing course's code. Rename the course on
+its admin page. See [course-terms.md](course-terms.md).
+
+`courseCodeNotURLSafe` ("Course code not usable in a link") fires when an
+active course's code has a character a link cannot carry: `/`, `\`, `?`, `#`,
+`%` or a control character, or the code is `.` or `..`. The link splits or ends
+at that character. The links Chickadee writes encode the key, but a link typed
+by hand or pasted from the bare code is a 404. Every
+door refuses such a code for a new code, so the rule fires only for a course
+that held one before that check. Rename the course on its admin page.
+
+`collationVersionMismatch` ("Database collation version changed") fires when
+the database's default collation comes from a different version of the C
+library or ICU than the one Postgres recorded for it (`pg_database.datcollversion`
+against `pg_database_collation_actual_version`). A B-tree index on a text
+column can then hold its keys in an order the server no longer agrees with, so
+a lookup misses rows and a unique index can admit a duplicate. A major upgrade
+by dump and restore rebuilds every index and cannot cause it. A new image of
+the same major can: the db service runs a floating tag such as `postgres:18`,
+and a new Debian base under it brings a new glibc. To clear it, run these on
+the host in a quiet window (`REINDEX` locks each table while it rebuilds), with
+your `DATABASE_USER` and `DATABASE_NAME` if they are not the defaults:
+
+```sh
+docker compose exec db psql -U chickadee -d chickadee -c "REINDEX DATABASE chickadee"
+docker compose exec db psql -U chickadee -d chickadee -c "ALTER DATABASE chickadee REFRESH COLLATION VERSION"
+```
+
+The builtin provider and the C locale have no library version, so the rule
+stays green on them.
+
 ## Deployment Examples
 
 Docker Compose:
@@ -407,7 +455,7 @@ Connection recovery signals:
 
 Can I add more runners?
 
-- Check `/admin/metrics` for sustained non-zero `queueDepth`, rising queue wait,
+- Check `/admin/metrics` for a sustained non-zero `maxQueueDepth`, rising queue wait,
   and runners with `availableCapacity` near zero.
 
 Are jobs timing out more than usual?
@@ -450,9 +498,9 @@ the user row is hard-deleted via `POST /admin/users/:userID/delete`.
 | Table | Column | On delete | Notes |
 |---|---|---|---|
 | `submissions` | `user_id` | SET NULL | Submission row preserved as immutable grade history; "anonymous attempt." |
-| `submissions` | `retested_by_user_id` | SET NULL | Submission row preserved; retest attribution drops. **Enforced by `AddUserFKConstraints` on Postgres; by `AdminRoutes.deleteUser` on SQLite.** |
+| `submissions` | `retested_by_user_id` | SET NULL | Submission row preserved; retest attribution drops. **Enforced by `AddUserFKConstraints`, and cleared again by `AdminRoutes.deleteUser`.** |
 | `course_enrollments` | `user_id` | CASCADE | Enrollment row goes when the user goes. |
-| `class_achievements` | `user_id` | CASCADE | Derived per-user row; goes with the user. **Enforced by `AddUserFKConstraints` on Postgres; by `AdminRoutes.deleteUser` on SQLite.** |
+| `class_achievements` | `user_id` | CASCADE | Derived per-user row; goes with the user. **Enforced by `AddUserFKConstraints`, and cleared again by `AdminRoutes.deleteUser`.** |
 | `leaderboard_entries` | `user_id` | CASCADE | Derived per-user ranking row (class activities); goes with the user. DB-level cascade on both engines (the FK is declared at create time). |
 | `tournament_runs` | `started_by`, `winner_user_id` | SET NULL | Run row preserved (it is the bracket's history); who started it and who won it drop. No FK on either backend; **enforced by `AdminRoutes.deleteUser`** (#1808). |
 | `class_item_coverage`, `group_class_item_coverage` | `user_id` | **preserved** | Coverage never retreats when a student drops (docs/collaborative-class-assignments.md; the second table is each lab's, docs/lab-groups.md slice 5b). No FK on either backend, on purpose. |
@@ -490,11 +538,9 @@ the user row is hard-deleted via `POST /admin/users/:userID/delete`.
 Of the FK constraints above, two (`submissions.retested_by_user_id` and
 `class_achievements.user_id`) were created as bare UUID columns and lack
 a DB-level constraint on existing deployments. The `AddUserFKConstraints`
-migration adds them on Postgres. SQLite cannot add an FK to an existing
-column without recreating the table, so on SQLite the same semantics are
-enforced by application code in `AdminRoutes.deleteUser` — it explicitly
-clears `class_achievements` rows and nulls `retested_by_user_id`
-references before deleting the user row. Both backends end up with the
-same observable behaviour. `UserReferenceScanTests` reads the `Create*`
+migration adds them. `AdminRoutes.deleteUser` also clears
+`class_achievements` rows and nulls `retested_by_user_id` references before
+it deletes the user row. That code dates from SQLite, which could not add
+these constraints, and it agrees with them. `UserReferenceScanTests` reads the `Create*`
 migrations for every user column with no FK, so a new one fails CI until
 it is cleared in `deleteUser` or named in the kept-on-purpose list.

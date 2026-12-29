@@ -207,6 +207,12 @@ struct BrightSpaceClasslistEntry: Content, Sendable {
     let username: String?
     /// D2L internal user id (`Identifier`) — the key a grade push targets.
     let userID: String?
+    /// The member's role as the classlist shows it (`ClasslistRoleDisplayName`,
+    /// for example "Student" or "Instructor"). D2L sends an empty string for a
+    /// role that the classlist does not display, such as the hidden API role a
+    /// service account holds. Only the LEARN student import reads it
+    /// (`LearnClasslistImport`); nil when D2L sent none.
+    var classlistRole: String?
 }
 
 // MARK: - Paged list envelope

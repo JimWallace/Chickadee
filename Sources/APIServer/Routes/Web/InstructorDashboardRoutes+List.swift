@@ -15,10 +15,9 @@ import Vapor
 
 // MARK: - Intermediate query results
 
-/// Aggregated student-roster data for the active course.
-/// `enrolledStudents` includes pending pre-enrollments at the tail.
+/// The active course's student roster, as GET /instructor reads it: who
+/// counts toward each assignment's "X / Y" badge, and the "Y".
 struct CourseRosterData {
-    let enrolledStudents: [EnrolledStudentRow]
     let enrolledStudentIDs: Set<UUID>
     let enrolledStudentCount: Int
 }
@@ -77,69 +76,59 @@ extension InstructorDashboardRoutes {
 
     // MARK: - Roster
 
-    /// Builds the enrolled-students table.  Only enrolled users with
-    /// `role == "student"` count toward the numerators / denominators on the
-    /// per-assignment "X / Y" badge — admin or instructor users enrolled for
-    /// testing must not inflate the student-facing counters.  Pending
-    /// CSV-uploaded pre-enrollments are shown as muted rows in the same table
-    /// and are counted toward the "Y students enrolled" denominator.
-    func buildCourseRoster(
+    /// The student IDs and the student count of the active course.  Only
+    /// enrolled users with a `.student` course role count toward the
+    /// numerators / denominators on the per-assignment "X / Y" badge — admin
+    /// or instructor users enrolled for testing must not inflate the
+    /// student-facing counters.  Pending CSV-uploaded pre-enrollments count
+    /// toward the "Y students enrolled" denominator.  Reads only the columns
+    /// and counts the badge needs: the Students tab builds the table itself
+    /// (`loadEnrolledStudentRows`).
+    func loadCourseRosterCounts(
         req: Request,
-        activeCourseUUID: UUID,
-        activeCourseKey: String,
-        fmt: DateFormatter
+        activeCourseUUID: UUID
     ) async throws -> CourseRosterData {
-        let (enrolledUsers, rolesByUserID, _) = try await loadEnrolledUsersForRoster(
-            req: req, activeCourseUUID: activeCourseUUID)
-        var enrolledStudents = buildEnrolledStudentRows(
-            enrolledUsers: enrolledUsers,
-            rolesByUserID: rolesByUserID,
-            activeCourseUUID: activeCourseUUID,
-            activeCourseKey: activeCourseKey,
-            fmt: fmt
-        )
-
-        // Pre-enrolled (pending) — bulk-CSV entries that haven't been
-        // claimed by a first SSO/local login yet.  Showing them keeps the
-        // count matching what the instructor uploaded.
-        let pendingPreEnrollments = try await APIPreEnrollment.query(on: req.db)
-            .filter(\.$course.$id == activeCourseUUID)
-            .sort(\.$username)
-            .all()
-        enrolledStudents.append(
-            contentsOf: buildPendingPreEnrollmentRows(
-                pendingPreEnrollments: pendingPreEnrollments,
-                activeCourseUUID: activeCourseUUID,
-                fmt: fmt
-            )
-        )
-
         // The "Y students enrolled" denominator counts per-course students only
         // (TA/instructor/admin test accounts excluded), keyed off the enrollment
         // role now that the global student role is retired (#417 Slice G2).
-        let activeStudentIDs = Set(
-            enrolledUsers
-                .compactMap(\.id)
-                .filter { rolesByUserID[$0] == .student }
-        )
+        let studentUserIDs = try await APICourseEnrollment.query(on: req.db)
+            .filter(\.$course.$id == activeCourseUUID)
+            .field(\.$userID)
+            .field(\.$roleRaw)
+            .all()
+            .filter(CourseRoster.isStudent)
+            .map(\.userID)
+        let activeStudentIDs: Set<UUID> =
+            studentUserIDs.isEmpty
+            ? []
+            : Set(
+                try await APIUser.query(on: req.db)
+                    .filter(\.$id ~~ studentUserIDs)
+                    // Exclude `mcp` service accounts: they may be enrolled to
+                    // scope an agent's access (admin MCP tab) but are not
+                    // roster members.
+                    .filter(\.$role != UserRole.mcp.rawValue)
+                    .field(\.$id)
+                    .all()
+                    .compactMap(\.id))
         // Pending pre-enrollments are CSV-uploaded students who haven't
         // logged in yet — count them toward the "Y students enrolled"
         // denominator so the badge reflects the instructor's roster intent,
         // not just who's logged in.
-        let enrolledStudentCount = activeStudentIDs.count + pendingPreEnrollments.count
-
+        let pendingCount = try await APIPreEnrollment.query(on: req.db)
+            .filter(\.$course.$id == activeCourseUUID)
+            .count()
         return CourseRosterData(
-            enrolledStudents: enrolledStudents,
             enrolledStudentIDs: activeStudentIDs,
-            enrolledStudentCount: enrolledStudentCount
+            enrolledStudentCount: activeStudentIDs.count + pendingCount
         )
     }
 
     /// Enrolled-student rows + active-student count for the active course.
     /// Shared by the Students-tab page render and its polling endpoint.
-    /// Mirrors `buildCourseRoster`: active enrollments first (last-seen-desc),
-    /// pending CSV pre-enrollments appended as muted rows, with the count
-    /// covering both.
+    /// Active enrollments first (last-seen-desc), pending CSV pre-enrollments
+    /// appended as muted rows, with the count covering both — the same count
+    /// as `loadCourseRosterCounts`.
     func loadEnrolledStudentRows(
         req: Request,
         activeCourseUUID: UUID,
@@ -320,43 +309,31 @@ extension InstructorDashboardRoutes {
         // submission row and building per-setup sets in Swift — this runs on
         // the instructor landing page and degrades linearly with term volume
         // (June 2026 audit, P1.6; same pattern as the admin runner counts).
-        if let sql = req.db as? (any SQLDatabase) {
-            struct SubmitterCountRow: Decodable {
-                let testSetupID: String
-                let submitters: Int
-                enum CodingKeys: String, CodingKey {
-                    case testSetupID = "test_setup_id"
-                    case submitters
-                }
+        guard let sql = req.db as? (any SQLDatabase) else {
+            throw AppError.internalFailure(reason: "The submitter counts need a SQL database.")
+        }
+        struct SubmitterCountRow: Decodable {
+            let testSetupID: String
+            let submitters: Int
+            enum CodingKeys: String, CodingKey {
+                case testSetupID = "test_setup_id"
+                case submitters
             }
-            let rows = try await sql.select()
-                .column("test_setup_id")
-                .column(
-                    SQLFunction("COUNT", args: SQLDistinct(SQLColumn("user_id"))), as: "submitters"
-                )
-                .from("submissions")
-                .where("test_setup_id", .in, allSetupIDs)
-                .where("kind", .equal, APISubmission.Kind.student)
-                // Bind UUIDs (not strings) so the Postgres uuid column and the
-                // SQLite text storage both compare correctly.
-                .where("user_id", .in, Array(enrolledStudentIDs))
-                .groupBy("test_setup_id")
-                .all(decoding: SubmitterCountRow.self)
-            return Dictionary(uniqueKeysWithValues: rows.map { ($0.testSetupID, $0.submitters) })
         }
-
-        // Non-SQL fallback (not hit by the sqlite/postgres drivers in use).
-        let studentSubmissions = try await APISubmission.query(on: req.db)
-            .filter(\.$testSetupID ~~ allSetupIDs)
-            .filter(\.$kind == APISubmission.Kind.student)
-            .filter(\.$userID ~~ Array(enrolledStudentIDs))
-            .all()
-        var submitterSets: [String: Set<UUID>] = [:]
-        for sub in studentSubmissions {
-            guard let uid = sub.userID else { continue }
-            submitterSets[sub.testSetupID, default: []].insert(uid)
-        }
-        return submitterSets.mapValues { $0.count }
+        let rows = try await sql.select()
+            .column("test_setup_id")
+            .column(
+                SQLFunction("COUNT", args: SQLDistinct(SQLColumn("user_id"))), as: "submitters"
+            )
+            .from("submissions")
+            .where("test_setup_id", .in, allSetupIDs)
+            .where("kind", .equal, APISubmission.Kind.student)
+            // Bind UUIDs (not strings) so the uuid column compares
+            // correctly.
+            .where("user_id", .in, Array(enrolledStudentIDs))
+            .groupBy("test_setup_id")
+            .all(decoding: SubmitterCountRow.self)
+        return Dictionary(uniqueKeysWithValues: rows.map { ($0.testSetupID, $0.submitters) })
     }
 
     // MARK: - Validation-variant summaries
@@ -445,7 +422,8 @@ extension InstructorDashboardRoutes {
                 vanityURL: vanityURL,
                 // Staff always reach the board; a draft has no students to rank.
                 leaderboardURL: assignment == nil
-                    ? nil : props?.activity?.leaderboardPath(testSetupID: setupID, viewerIsStaff: true)
+                    ? nil : props?.activity?.leaderboardPath(testSetupID: setupID, viewerIsStaff: true),
+                assignmentType: assignment?.assignmentType ?? .assignment
             )
         }
     }
@@ -459,9 +437,15 @@ extension InstructorDashboardRoutes {
     /// unpublished drafts (in setup-creation order) so drafts stay at the bottom.
     /// Every section is emitted even when empty, so a content-only section still
     /// renders.
+    ///
+    /// A content item attached to an assignment (`assignmentPublicIDByID` names
+    /// it) is not a section item: it goes into that assignment's row
+    /// (`AssignmentRow.attachedMaterials`), so it moves with the row when the
+    /// row is dragged. An item whose assignment is gone stays a row of its own.
     func buildInstructorSectionItems(
         assignmentRows: [AssignmentRow],
         contentItems: [APICourseContentItem],
+        assignmentPublicIDByID: [UUID: String] = [:],
         allSections: [APICourseSection],
         sectionByPublicID: [String: UUID],
         setupByID: [String: APITestSetup],
@@ -479,7 +463,24 @@ extension InstructorDashboardRoutes {
                 createdAt: setupByID[row.setupID]?.createdAt,
                 stableID: row.setupID)
         }
-        for row in assignmentRows {
+        // Only an assignment that has a row here can hold a material; any
+        // other attached item stays a row of its own, so it can be detached.
+        let rowPublicIDs = Set(assignmentRows.compactMap(\.assignmentID))
+        var materialsByPublicID: [String: [ContentItemRow]] = [:]
+        var standaloneItems: [APICourseContentItem] = []
+        for item in contentItems {
+            guard let assignmentID = item.assignmentID, let publicID = assignmentPublicIDByID[assignmentID],
+                rowPublicIDs.contains(publicID)
+            else {
+                standaloneItems.append(item)
+                continue
+            }
+            var material = ContentItemRow.forStaff(from: item)
+            material.attachedAssignmentPublicID = publicID
+            materialsByPublicID[publicID, default: []].append(material)
+        }
+        for var row in assignmentRows {
+            if let aID = row.assignmentID { row.attachedMaterials = materialsByPublicID[aID] ?? [] }
             if let aID = row.assignmentID, let sID = sectionByPublicID[aID], liveSectionIDs.contains(sID) {
                 keyedBySectionID[sID, default: []].append((assignmentKey(row), .assignment(row)))
             } else if row.assignmentID != nil {
@@ -490,12 +491,12 @@ extension InstructorDashboardRoutes {
                 ungroupedUnpublished.append((setupIndexByID[row.setupID] ?? Int.max, row))
             }
         }
-        for item in contentItems {
+        for item in standaloneItems {
             let keyed: Keyed = (
                 SectionItemSortKey(
                     sortOrder: item.sortOrder, createdAt: item.createdAt,
                     stableID: item.id?.uuidString ?? ""),
-                .material(ContentItemRow(from: item))
+                .material(ContentItemRow.forStaff(from: item))
             )
             if let sID = item.sectionID, liveSectionIDs.contains(sID) {
                 keyedBySectionID[sID, default: []].append(keyed)
@@ -509,7 +510,6 @@ extension InstructorDashboardRoutes {
             return CourseSectionRow(
                 sectionID: sID.uuidString,
                 name: section.name,
-                defaultGradingMode: section.defaultGradingMode,
                 sortOrder: section.sortOrder,
                 items: mergedBySectionItemOrder(keyedBySectionID[sID] ?? [])
             )

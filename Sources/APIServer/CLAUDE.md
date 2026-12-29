@@ -6,53 +6,48 @@ views have their own files: `MCP/CLAUDE.md` and `Views/CLAUDE.md`.
 
 ---
 
+## Where Shared Code Goes
+
+`Helpers/`, `Services/` and `Utilities/` sit below `Routes/`
+(`scripts/check-layering.sh`). Each holds one kind of code
+(#1730, #2144, #2775):
+
+- **`Helpers/` holds the HTTP edge.** Its code takes, extends or builds a
+  Vapor request-layer type: `Request`, `Response`, `ClientResponse`, an HTTP
+  body (`Content`, a multipart `File`) or an `AbortError`.
+- **`Services/` holds database and domain logic.** It takes a database or a
+  `ServiceContext`, never a `Request`. No file there has a `*Helpers` name.
+- **`Utilities/` holds pure code.** No file there imports Vapor or a database
+  module.
+- **`Bootstrap/`** holds app setup and `Application` storage.
+
+When one file mixes the two, split it: the lookup goes to `Services/`, and
+the `Request` wrapper goes to `Helpers/` (for example
+`Services/CourseAccess.swift` and `Helpers/Request+CourseRoleMemo.swift`).
+`scripts/check-utilities-imports.sh` enforces all three rules in
+`format-lint`, with fixtures in `scripts/check-guards.sh`.
+
 ## REST API
 
-Base path: `/api/v1`
+[docs/rest-api.md](../../docs/rest-api.md) is the reference: every endpoint
+for programs, its authentication, its body and its status codes. When you add,
+remove or change one of those endpoints, change that document in the same
+pull request.
 
-```
-# Runner endpoints (HMAC-signed)
-POST /worker/request                    — Runner polls for a pending job
-POST /worker/results                    — Runner reports TestOutcomeCollection
-GET  /worker/artifacts/:submissionID    — Runner downloads submission zip
+The groups and their authentication are in `routes.swift`:
 
-# Test setups (instructor upload; download available to all authenticated users)
-POST /api/v1/testsetups                 — Instructor uploads test setup zip (multipart)
-GET  /api/v1/testsetups/:id/download    — Stream zip to runner
+- `/api/v1/worker/*`: the runner, HMAC-signed (`WorkerHMACAuthMiddleware`).
+- `/api/v1/*` otherwise: a session plus CSRF on a write; each handler checks
+  the caller's role in the course that the URL names.
+- `/instructor/*`: `ActiveCourseStaffMiddleware`, then the handler's own
+  `requireCourseRole` or `requireCourseWriteAccess` floor.
+- `/admin/*`: the admin role.
+- `/mcp`, `/admin-mcp`, `/oauth/*`: bearer tokens and OAuth, only while MCP is on.
 
-# Submissions
-POST /api/v1/submissions                — Accept student submission zip
-GET  /api/v1/submissions                — List submissions (?testSetupID= filter)
-GET  /api/v1/submissions/:id            — Submission status
-GET  /api/v1/submissions/:id/results    — Full TestOutcomeCollection (?tiers= filter)
-
-# Web / browser results
-GET  /results/:id                       — Browser-rendered result view
-
-# Instructor suite editor (server-authoritative, v0.4.79+)
-GET  /instructor/:assignmentID/suite    — Author-facing view of the ordered suite list
-PUT  /instructor/:assignmentID/suite    — Persist drag-reorder, tier/points/displayName edits
-PUT  /instructor/:assignmentID/families — Save a pattern family (add/edit/delete)
-
-# Notebook authoring from the embedded editor (course staff, TA+)
-POST /testsetups/:id/notebook/save      — Write the notebook open in JupyterLite
-                                          back to the assignment
-                                          (?file=assignment|solution)
-
-# The student guide beside each task in the editor (docs/notebook-guide.md)
-GET  /testsetups/:id/notebook-guide.json — The viewer's own guide: public
-                                          results only, anchors, starter sources
-GET  /instructor/:assignmentID/suite-outline.json — Staff only: the suite by
-                                          section, anchors, solution results
-PUT  /instructor/:assignmentID/suite-anchor — TA and above: pin a hand-written
-                                          test to a cell name ({script, anchor|null})
-GET  /instructor/:assignmentID/preview-guide.json?as=<token> — TA and above:
-                                          a student's guide with no attempt (NB6b)
-```
-
-Web routes (Elementary views, session auth required) live under `/` and handle
-login, registration, the student dashboard, assignment pages, submission
-history, instructor assignment CRUD, and the admin panel.
+The web UI's JSON endpoints under `/instructor/` and `/testsetups/` are not a
+stable API. The suite editor is `GET`/`PUT /instructor/:assignmentID/suite`
+(pattern families save through it), and the notebook guide endpoints are in
+[docs/notebook-guide.md](../../docs/notebook-guide.md).
 
 All JSON endpoints use `application/json`. The test setup upload is multipart.
 
@@ -80,7 +75,7 @@ Per-course roles on the enrollment row: `student` < `ta` < `instructor`
   acting for them stay enrollment-scoped)
 
 Enforcement chokepoints: `requireCourseRole(atLeast:)` / `evaluateCourseWrite`
-in `CourseAccessHelpers.swift` (web + MCP share the policy); the `/instructor`
+in `CourseAccess.swift` (web + MCP share the policy); the `/instructor`
 area gate is `ActiveCourseStaffMiddleware` (staff in the *active* course), with
 per-resource gates on every parameterized route. See `docs/multi-course-roles.md`.
 
@@ -93,7 +88,7 @@ is non-local.
 **Auth is pluggable.** `AUTH_MODE` env var selects `.local` (username/password),
 `.sso` (OIDC/OAuth), or `.dual` (both active simultaneously). `APIUser` carries
 `authProvider` + `externalSubject` for SSO identity. Both `.local` and `.sso`
-are fully implemented. The OIDC flow uses Authorization Code + PKCE; the
+are fully implemented. The OIDC flow uses Authorization Code + PKCE and a nonce; the
 discovery document and JWKS are fetched at startup from `OIDC_AUTH_SERVER`.
 Role assignment uses the `SSO_ADMIN_USERS` env var (a comma-separated identity
 allowlist checked against JWT claims on every login); instructor authority is
@@ -125,7 +120,9 @@ Do not add a new variable (root `CLAUDE.md`, "What Not To Do").
 
 **Worker secret is auto-generated.** If no secret is provided at startup, a
 random three-word diceware passphrase is generated from the EFF wordlist and
-persisted to `.worker-secret`. The runner reads it from `RUNNER_SHARED_SECRET`.
+persisted to `.worker-secret`. Startup fails when the wordlist has fewer than
+2048 words or the generated secret cannot be saved (#2776); a saved secret is
+read first, so it still starts. The runner reads it from `RUNNER_SHARED_SECRET`.
 All runner↔server requests are HMAC-signed (`WorkerHMACAuthMiddleware`).
 
 **Local runner autostart.** The server can spawn a `chickadee-runner` subprocess
@@ -183,8 +180,8 @@ bytes change when any case changes.
 **The authoring editors ([docs/authoring-editors.md](../../docs/authoring-editors.md)).**
 
 - The suite editor is server-authoritative. `PUT /instructor/:assignmentID/suite`
-  and `PUT /instructor/:assignmentID/families` persist each edit and return the
-  reconciled state. `dependsOn` accepts `family:<id>` tokens, which the server
+  persists each edit, pattern families included, and returns the reconciled
+  state. `dependsOn` accepts `family:<id>` tokens, which the server
   expands before it persists them.
 - `POST /testsetups/:id/notebook/save` is a live-edit endpoint, like `PUT /suite`.
   It never changes visibility. Re-validation still runs.
@@ -203,8 +200,8 @@ build a fresh dict: it drops `languageDeclared`.
 the runner. See `docs/personalization-eval-runtime.md`.
 
 Instructor validation is a `kind == .validation` submission, graded by the
-**native worker** (`WorkerJobRoutes.collectClaimCandidates`). It never runs a
-kernel. There is no `assignment-validate.js`.
+**native worker** (`collectClaimCandidates` in `WorkerClaimEvaluation.swift`).
+It never runs a kernel. There is no `assignment-validate.js`.
 Each validation also queues a **starter run**, a `kind == .starterValidation`
 submission that grades the assignment notebook with the same seed
 (`StarterValidationRun`, NB8). A runner claims it after every solution run. It

@@ -44,19 +44,11 @@ final class AssignmentRequirement: Model, Content, @unchecked Sendable {
     }
 
     var requirementSpec: AssignmentRequirementSpec {
-        get {
-            AssignmentRequirementSpec(
-                requiredPlatform: requiredPlatform,
-                requiredArchitecture: requiredArchitecture,
-                requiredLanguages: JSONColumn.decode(requiredLanguagesJSON, defaultValue: []),
-                requiredCapabilities: JSONColumn.decode(requiredCapabilitiesJSON, defaultValue: [])
-            )
-        }
-        set {
-            requiredPlatform = newValue.requiredPlatform
-            requiredArchitecture = newValue.requiredArchitecture
-            requiredLanguagesJSON = JSONColumn.encode(newValue.requiredLanguages)
-            requiredCapabilitiesJSON = JSONColumn.encode(newValue.requiredCapabilities)
-        }
+        AssignmentRequirementSpec(
+            requiredPlatform: requiredPlatform,
+            requiredArchitecture: requiredArchitecture,
+            requiredLanguages: JSONColumn.decode(requiredLanguagesJSON, defaultValue: []),
+            requiredCapabilities: JSONColumn.decode(requiredCapabilitiesJSON, defaultValue: [])
+        )
     }
 }

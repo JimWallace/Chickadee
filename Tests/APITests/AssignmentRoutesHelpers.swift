@@ -1,7 +1,7 @@
 // Tests/APITests/AssignmentRoutesHelpers.swift
 //
-// Free-function helpers replacing AssignmentRoutesTestCase.  Tests opt
-// in by wrapping their body in `try await withAssignmentRoutesApp { app in ... }`.
+// Free-function helpers replacing AssignmentRoutesTestCase. A test wraps
+// its body in `try await withTestApp { app in ... }` and calls these.
 
 import ChickadeeTestSupport
 import Core
@@ -11,19 +11,6 @@ import Testing
 import VaporTesting
 
 @testable import APIServer
-
-/// Stands up the standard AssignmentRoutes test app and runs the body
-/// against it.  Shuts the app down before returning.
-///
-/// Same standup as `withWebRoutesApp` — the two names exist so suites read
-/// naturally, not because the apps differ. Change app configuration in
-/// `withWebRoutesApp` (WebRoutesHelpers.swift) and both inherit it.
-func withAssignmentRoutesApp(
-    prefix: String = "chickadee-art",
-    _ body: (Application) async throws -> Void
-) async throws {
-    try await withWebRoutesApp(prefix: prefix, body)
-}
 
 // MARK: - Auth helpers
 
@@ -89,7 +76,7 @@ func arInsertAssignment(
         title: title,
         dueAt: dueAt,
         startsAt: startsAt,
-        isOpen: isOpen,
+        visibility: isOpen ? .open : .closed,
         deadlineOverrideActive: deadlineOverrideActive,
         validationStatus: validationStatus,
         courseID: courseID
@@ -208,28 +195,6 @@ func arMultipartAssignmentBody(
     return arMultipartBody(boundary: boundary, fields: fields, files: files)
 }
 
-func arMultipartEditBody(
-    boundary: String,
-    csrf: String,
-    assignmentName: String,
-    assignmentNotebook: String,
-    solutionNotebook: String,
-    suiteConfig: String
-) -> ByteBuffer {
-    arMultipartBody(
-        boundary: boundary,
-        fields: [
-            ("_csrf", csrf),
-            ("assignmentName", assignmentName),
-            ("suiteConfig", suiteConfig),
-        ],
-        files: [
-            ("assignmentNotebookFile", "assignment.ipynb", "application/json", Data(assignmentNotebook.utf8)),
-            ("solutionNotebookFile", "solution.ipynb", "application/json", Data(solutionNotebook.utf8)),
-        ]
-    )
-}
-
 func arMultipartBody(
     boundary: String,
     fields: [(String, String)],
@@ -260,6 +225,25 @@ func arMultipartBody(
     return body
 }
 
+/// POSTs a multipart form, built by `arMultipartBody`, to `path` in the
+/// session `cookie`, and returns the response. The fields go before the files.
+func postMultipartForm(
+    _ path: String,
+    cookie: String,
+    fields: [(String, String)],
+    // swiftlint:disable:next large_tuple
+    files: [(name: String, filename: String, contentType: String, data: Data)] = [],
+    boundary: String = "chickadee-test-boundary",
+    on app: Application
+) async throws -> TestResponse {
+    try await app.asyncSendRequest(.POST, path) { req in
+        req.headers.add(name: .cookie, value: cookie)
+        req.headers.contentType = HTTPMediaType(
+            type: "multipart", subType: "form-data", parameters: ["boundary": boundary])
+        req.body = arMultipartBody(boundary: boundary, fields: fields, files: files)
+    }
+}
+
 // MARK: - Course with one assignment
 
 /// A course (archived or not, in `enrollmentMode`) with one open assignment
@@ -275,7 +259,7 @@ func makeCourseWithAssignment(
 
     let setupID = "\(setupPrefix)\(UUID().uuidString.prefix(8))"
     let zipPath = app.testSetupsDirectory + setupID + ".zip"
-    try await arMakeZip(at: zipPath, entries: [(".placeholder", "x"), ("publictest_a.py", "passed('a')\n")])
+    try await writeZipFixture(at: zipPath, entries: [(".placeholder", "x"), ("publictest_a.py", "passed('a')\n")])
     let manifest = """
         {"schemaVersion":1,"requiredFiles":[],"testSuites":[{"tier":"public","script":"publictest_a.py"}],"timeLimitSeconds":10,"makefile":null}
         """
@@ -283,17 +267,13 @@ func makeCourseWithAssignment(
 
     let assignment = APIAssignment(
         testSetupID: setupID, title: code,
-        dueAt: nil, isOpen: true, deadlineOverrideActive: false, courseID: courseID
+        dueAt: nil, visibility: .open, deadlineOverrideActive: false, courseID: courseID
     )
     try await assignment.save(on: app.db)
     return (courseID, setupID, assignment.publicID)
 }
 
 // MARK: - Zip + notebook fixtures
-
-func arMakeZip(at path: String, entries: [(String, String)]) async throws {
-    try await writeZipFixture(at: path, entries: entries)
-}
 
 @discardableResult
 func arAttachStarterNotebook(

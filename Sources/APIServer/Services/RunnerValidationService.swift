@@ -12,6 +12,7 @@
 import Core
 import Fluent
 import Foundation
+import SQLKit
 import SystemPackage
 import Vapor
 
@@ -73,7 +74,6 @@ func enqueueRunnerValidationSubmission(
         setupID: setupID,
         templateNotebookData: solutionNotebookData,
         testSetupsDirectory: context.application.testSetupsDirectory,
-        app: context.application,
         on: context.db)
 
     try await materialized.saveClaimable(on: context.db)
@@ -203,22 +203,50 @@ private func enqueueValidationVariants(
                 setupID: setupID,
                 templateNotebookData: solutionNotebookData,
                 testSetupsDirectory: context.application.testSetupsDirectory,
-                app: context.application,
                 on: context.db,
                 variantSeedHex: seedHex,
                 // Variant `index` is dealt number `index`, so the variants
                 // run the first parts of a partition dataset.
                 variantDealNumber: index)
-            try await materialized.saveClaimable(on: context.db)
-
-            try await ValidationVariant(
-                testSetupID: setupID, variantIndex: index, seedHex: seedHex,
-                submissionID: subID
-            ).save(on: context.db)
+            // One transaction: a runner can claim the submission only once its
+            // variant row exists, so the report always finds the row it marks
+            // passed or failed.
+            try await context.db.transaction { tx in
+                try await materialized.saveClaimable(on: tx)
+                try await upsertValidationVariant(
+                    setupID: setupID, index: index, seedHex: seedHex, submissionID: subID, on: tx)
+            }
         }
     } catch {
         context.logger.warning("enqueueValidationVariants for \(setupID): \(error)")
     }
+}
+
+/// Writes the variant row for `(setupID, index)`, replacing any row already
+/// there. The index on those two columns is unique, and two overlapping
+/// validations of one setup each delete the batch and then write their own
+/// rows, so the later write must replace the earlier one rather than fail.
+/// The setup then holds one batch of `validationVariantCount` rows.
+func upsertValidationVariant(
+    setupID: String, index: Int, seedHex: String, submissionID: String, on db: any Database
+) async throws {
+    guard let sql = db as? (any SQLDatabase) else {
+        throw AppError.internalFailure(reason: "The validation variant write needs a SQL database.")
+    }
+    try await sql.insert(into: ValidationVariant.schema)
+        .columns("id", "test_setup_id", "variant_index", "seed_hex", "submission_id", "status", "created_at")
+        .values(
+            SQLBind(UUID()), SQLBind(setupID), SQLBind(index), SQLBind(seedHex), SQLBind(submissionID),
+            SQLBind(ValidationVariant.Status.pending), SQLBind(Date())
+        )
+        .onConflict(with: ["test_setup_id", "variant_index"]) { conflict in
+            conflict
+                .set(excludedValueOf: "seed_hex")
+                .set(excludedValueOf: "submission_id")
+                .set(excludedValueOf: "status")
+                .set(excludedValueOf: "created_at")
+        }
+        .run()
 }
 
 /// Proof that `materializeValidationGrading` ran for a validation submission:
@@ -287,7 +315,6 @@ func materializeValidationGrading(
     setupID: String,
     templateNotebookData: Data,
     testSetupsDirectory: String,
-    app: Application,
     on db: any Database,
     variantSeedHex: String? = nil,
     variantCourseSeedHex: String? = nil,
@@ -298,7 +325,6 @@ func materializeValidationGrading(
         setupID: setupID,
         templateNotebookData: templateNotebookData,
         testSetupsDirectory: testSetupsDirectory,
-        app: app,
         on: db,
         seeds: PinnedSeeds(assignment: variantSeedHex, course: variantCourseSeedHex, deal: variantDealNumber))
     return MaterializedValidationSubmission(submission: submission)
@@ -326,7 +352,6 @@ private func resolveAndCacheValidationMaterialization(
     setupID: String,
     templateNotebookData: Data,
     testSetupsDirectory: String,
-    app: Application,
     on db: any Database,
     seeds: PinnedSeeds = .fromSubmitter
 ) async {
@@ -595,6 +620,11 @@ func retestAllSubmissionsForSetup(
 /// predicate just before the write so it matches what the UPDATE affects (a
 /// concurrent insert between the two is benign — it's a freshly-pending row
 /// either way).
+///
+/// With `force`, a row a runner is grading is re-queued under it. Clearing
+/// `worker_id` and `assigned_at` is what ends that runner's claim: result
+/// ingest refuses its report (`ResultClaimCheck`), so the old suite's grade
+/// never completes the re-queued row.
 @discardableResult
 func bulkFlipStudentSubmissionsToPending(
     setupID: String,

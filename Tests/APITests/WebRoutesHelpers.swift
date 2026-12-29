@@ -5,7 +5,7 @@
 // XCTestCase, so the shared base-class pattern is replaced with
 // `app`-taking helpers that any suite can call.
 //
-// Tests opt in by wrapping their body in `try await withWebRoutesApp { app in ... }`.
+// A test wraps its body in `try await withTestApp { app in ... }`.
 // See `WebRoutesSubmitHistoryTests` for the consumer pattern.
 
 import Core
@@ -15,18 +15,6 @@ import Testing
 import VaporTesting
 
 @testable import APIServer
-
-/// Stands up a Vapor app configured for the WebRoutes test suite and
-/// runs the supplied body against it.  The app is shut down before the
-/// closure returns (success or failure), so per-test cleanup is
-/// deterministic.
-func withWebRoutesApp(
-    prefix: String = "chickadee-wrt",
-    _ body: (Application) async throws -> Void
-) async throws {
-    let app = try await makeTestApp(prefix: prefix)
-    try await withApp(app, body)
-}
 
 // MARK: - Auth helpers
 
@@ -107,7 +95,8 @@ func wrInsertAssignment(
 ) async throws -> APIAssignment {
     let course = try await wrMakeCourse(on: app)
     let courseID = try course.requireID()
-    let a = APIAssignment(testSetupID: testSetupID, title: title, dueAt: dueAt, isOpen: isOpen, courseID: courseID)
+    let a = APIAssignment(
+        testSetupID: testSetupID, title: title, dueAt: dueAt, visibility: isOpen ? .open : .closed, courseID: courseID)
     if secretRevealEnabled {
         a.secretRevealEnabled = true
     }
@@ -163,13 +152,14 @@ func wrMakeOutcome(
 func wrMakeCollection(
     submissionID: String,
     outcomes: [TestOutcome] = [],
-    warnings: [String] = []
+    warnings: [String] = [],
+    buildStatus: BuildStatus = .passed
 ) -> TestOutcomeCollection {
     TestOutcomeCollection(
         submissionID: submissionID,
         testSetupID: "setup_001",
         attemptNumber: 1,
-        buildStatus: .passed,
+        buildStatus: buildStatus,
         compilerOutput: nil,
         outcomes: outcomes,
         totalTests: outcomes.count,
@@ -190,9 +180,11 @@ func wrInsertResult(
     outcomes: [TestOutcome] = [],
     warnings: [String] = [],
     source: String = "worker",
+    buildStatus: BuildStatus = .passed,
     on app: Application
 ) async throws -> APIResult {
-    let collection = wrMakeCollection(submissionID: submissionID, outcomes: outcomes, warnings: warnings)
+    let collection = wrMakeCollection(
+        submissionID: submissionID, outcomes: outcomes, warnings: warnings, buildStatus: buildStatus)
     let encoder = JSONEncoder()
     encoder.dateEncodingStrategy = .iso8601
     let json = try String(data: encoder.encode(collection), encoding: .utf8) ?? ""
@@ -205,19 +197,28 @@ func wrInsertResult(
     return result
 }
 
+/// The body of the standard one-file upload form: the `_csrf` field and one
+/// `submission.py` part named `files`.
 func wrSubmitMultipartBody(boundary: String, csrfToken: String) -> ByteBuffer {
-    var buf = ByteBufferAllocator().buffer(capacity: 1024)
-    buf.writeString("--\(boundary)\r\n")
-    buf.writeString("Content-Disposition: form-data; name=\"_csrf\"\r\n\r\n")
-    buf.writeString(csrfToken)
-    buf.writeString("\r\n")
-    buf.writeString("--\(boundary)\r\n")
-    buf.writeString("Content-Disposition: form-data; name=\"files\"; filename=\"submission.py\"\r\n")
-    buf.writeString("Content-Type: text/x-python\r\n\r\n")
-    buf.writeString("print('hello')\n")
-    buf.writeString("\r\n")
-    buf.writeString("--\(boundary)--\r\n")
-    return buf
+    arMultipartBody(
+        boundary: boundary,
+        fields: [("_csrf", csrfToken)],
+        files: [("files", "submission.py", "text/x-python", Data("print('hello')\n".utf8))])
+}
+
+/// POSTs the standard one-file upload (`wrSubmitMultipartBody`) to
+/// `/testsetups/:id/submit` in the session `sessionCookie`, and returns the
+/// response.
+func wrPostSubmitUpload(
+    setupID: String, csrfToken: String, sessionCookie: String, on app: Application
+) async throws -> TestResponse {
+    let boundary = "submit-upload-boundary"
+    return try await app.asyncSendRequest(.POST, "/testsetups/\(setupID)/submit") { req in
+        req.headers.add(name: .cookie, value: sessionCookie)
+        req.headers.contentType = HTTPMediaType(
+            type: "multipart", subType: "form-data", parameters: ["boundary": boundary])
+        req.body = wrSubmitMultipartBody(boundary: boundary, csrfToken: csrfToken)
+    }
 }
 
 /// Submit one file as `username` (creating the user with `role` if
@@ -240,18 +241,7 @@ func wrSubmitOnceAs(
     let (csrf, sessionCookie) = try await csrfFields(
         for: "/testsetups/\(setupID)/submit", cookie: cookie, on: app
     )
-    let boundary = "badge-test-boundary-\(username)"
-    try await app.asyncTest(
-        .POST, "/testsetups/\(setupID)/submit",
-        beforeRequest: { req in
-            req.headers.add(name: .cookie, value: sessionCookie)
-            req.headers.contentType = HTTPMediaType(
-                type: "multipart", subType: "form-data",
-                parameters: ["boundary": boundary]
-            )
-            req.body = .init(buffer: wrSubmitMultipartBody(boundary: boundary, csrfToken: csrf))
-        },
-        afterResponse: { res in
-            #expect(res.status == .seeOther, "Submit should redirect on success (got \(res.status))")
-        })
+    let res = try await wrPostSubmitUpload(
+        setupID: setupID, csrfToken: csrf, sessionCookie: sessionCookie, on: app)
+    #expect(res.status == .seeOther, "Submit should redirect on success (got \(res.status))")
 }

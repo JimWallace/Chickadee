@@ -25,7 +25,7 @@ import Vapor
 
 @testable import APIServer
 
-@Suite struct PostgresSchemaPoolTests {
+@Suite(.timeLimit(.minutes(5))) struct PostgresSchemaPoolTests {
 
     // MARK: - The declared-suite guard
 
@@ -225,8 +225,7 @@ import Vapor
         let app = try await Application.make(.testing)
         do {
             app.logger.logLevel = .warning
-            try configureDatabase(
-                app, settings: try postgresSettings(settings, searchPath: [schema]))
+            configureDatabase(app, settings: postgresSettings(settings, searchPath: [schema]))
             try await body(app)
             try await app.asyncShutdown()
         } catch {
@@ -244,45 +243,24 @@ import Vapor
 
     /// Hazard: a test whose body throws must still hand its schema back, or
     /// the pool loses capacity and the run eventually blocks on an empty pool.
-    ///
-    /// Asserted on both lanes, against whatever that lane's per-test database
-    /// actually is: the pooled lease on Postgres, the migrated-template copy
-    /// on SQLite. The SQLite branch also pins that the pool never engages
-    /// there at all, which is the other thing this change must not get wrong.
     @Test func aThrowingTestBodyStillReleasesItsTestDatabase() async throws {
         struct DeliberateFailure: Error {}
 
         let app = try await makeTestApp(prefix: "chickadee-pool-throw")
         let lease = app.storage[PooledPostgresSchemaKey.self]
-        let templateCopy = app.storage[TestSQLiteDatabaseFileKey.self]
 
         await #expect(throws: DeliberateFailure.self) {
             try await withApp(app) { _ in throw DeliberateFailure() }
         }
 
-        switch try await testSettings().backend {
-        case .postgres:
-            let lease = try #require(lease, "the postgres lane must hand out a pooled lease")
-            #expect(!(await MigratedPostgresSchemaPool.shared.isOutstanding(lease)))
-        case .sqlite:
-            let copy = try #require(templateCopy, "the sqlite lane must hand out a template copy")
-            #expect(!FileManager.default.fileExists(atPath: copy))
-            #expect(await MigratedPostgresSchemaPool.shared.statistics().schemasCreated == 0)
-        }
+        let pooled = try #require(lease, "a test app must hand out a pooled lease")
+        #expect(!(await MigratedPostgresSchemaPool.shared.isOutstanding(pooled)))
     }
 
     /// The sweep empties the schema and leaves the migration log alone — the
     /// two halves of "a recycled schema is indistinguishable from a freshly
     /// migrated one".
     @Test func aReturnedSchemaComesBackEmptyWithItsMigrationLogIntact() async throws {
-        guard try await testSettings().backend == .postgres else {
-            // There is no pool on the sqlite lane, so the assertion that
-            // belongs here is the one that lane DOES owe: that this change
-            // never reached it. A silent return would be the skip this
-            // repository keeps getting burned by.
-            #expect(await MigratedPostgresSchemaPool.shared.statistics().schemasCreated == 0)
-            return
-        }
         try await withPrivatePool(capacity: 1) { pool, settings in
             let first = try await pool.checkOut(settings: settings, logLevel: .warning)
             var migrationsBefore = 0
@@ -307,18 +285,84 @@ import Vapor
         }
     }
 
+    /// Hazard: autovacuum ANALYZEs a table that the DELETE sweep emptied and
+    /// records zero rows on a non-zero number of pages. The next borrower's
+    /// joins are then planned as if each table held one row, and a 0.2 s
+    /// query ran into the 60 s `statement_timeout` (Family 10 in
+    /// `docs/ci-flakiness.md`). Every table of a pooled schema must have
+    /// autovacuum off.
+    @Test func aPooledSchemaHasAutovacuumOffOnEveryTable() async throws {
+        struct TableRow: Decodable {
+            let relname: String
+            let autovacuumOff: Bool
+        }
+        try await withPrivatePool(capacity: 1) { pool, settings in
+            let lease = try await pool.checkOut(settings: settings, logLevel: .warning)
+            try await withSchemaConnection(lease.schemaName, settings: settings) { app in
+                let sql = try #require(app.db as? any SQLDatabase)
+                let tables = try await sql.raw(
+                    """
+                    SELECT c.relname,
+                           coalesce('autovacuum_enabled=false' = ANY(c.reloptions), false) AS "autovacuumOff"
+                      FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname = \(bind: lease.schemaName) AND c.relkind = 'r'
+                    """
+                ).all(decoding: TableRow.self)
+                #expect(tables.count > 40)  // the query saw the migrated tables
+                let stillOn = tables.filter { !$0.autovacuumOff }.map(\.relname)
+                #expect(stillOn.isEmpty, "autovacuum is still on for \(stillOn)")
+            }
+            try await pool.checkIn(lease)
+        }
+    }
+
+    /// With autovacuum off, nothing frees the dead rows that a DELETE sweep
+    /// leaves. A table past `truncateThresholdBytes` must come back
+    /// TRUNCATEd: empty on disk, and "never analyzed" (`reltuples = -1`).
+    @Test func aTablePastTheBoundIsTruncatedOnReturn() async throws {
+        struct SizeRow: Decodable {
+            let bytes: Int
+            let reltuples: Double
+        }
+        try await withPrivatePool(capacity: 1) { pool, settings in
+            let first = try await pool.checkOut(settings: settings, logLevel: .warning)
+            try await withSchemaConnection(first.schemaName, settings: settings) { app in
+                let sql = try #require(app.db as? any SQLDatabase)
+                // About 3 MiB of heap: well past the 1 MiB bound.
+                try await sql.raw(
+                    """
+                    INSERT INTO worker_nonces (nonce_key, expires_at)
+                    SELECT 'pool-bound-' || g || repeat('x', 200), now()
+                      FROM generate_series(1, 12000) g
+                    """
+                ).run()
+            }
+            try await pool.checkIn(first)
+
+            let second = try await pool.checkOut(settings: settings, logLevel: .warning)
+            #expect(second.schemaName == first.schemaName)  // recycled, not rebuilt
+            try await withSchemaConnection(second.schemaName, settings: settings) { app in
+                let sql = try #require(app.db as? any SQLDatabase)
+                let row = try #require(
+                    try await sql.raw(
+                        """
+                        SELECT pg_relation_size(c.oid)::int AS bytes, c.reltuples::float8 AS reltuples
+                          FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                         WHERE n.nspname = \(bind: second.schemaName) AND c.relname = 'worker_nonces'
+                        """
+                    ).first(decoding: SizeRow.self))
+                #expect(row.bytes == 0)
+                #expect(row.reltuples == -1)
+                #expect(try await rowCount("worker_nonces", on: app) == 0)
+            }
+            try await pool.checkIn(second)
+        }
+    }
+
     /// Hazard: a schema that comes back structurally changed must not be
     /// recycled — and refusing it must not cost the pool the capacity, or one
     /// bad test wedges every test after it.
     @Test func aStructurallyChangedSchemaIsRefusedAndReplaced() async throws {
-        guard try await testSettings().backend == .postgres else {
-            // There is no pool on the sqlite lane, so the assertion that
-            // belongs here is the one that lane DOES owe: that this change
-            // never reached it. A silent return would be the skip this
-            // repository keeps getting burned by.
-            #expect(await MigratedPostgresSchemaPool.shared.statistics().schemasCreated == 0)
-            return
-        }
         try await withPrivatePool(capacity: 1) { pool, settings in
             let lease = try await pool.checkOut(settings: settings, logLevel: .warning)
             try await withSchemaConnection(lease.schemaName, settings: settings) { app in
@@ -340,6 +384,70 @@ import Vapor
         }
     }
 
+    /// Hazard: `atexit` does not run when a test process is killed, so its
+    /// pool schemas stay in the database. A new pool must drop a pool schema
+    /// whose embedded creation time is past `strandedSchemaAge`, and keep a
+    /// fresh one (a live process may own it) and an old-format one without a
+    /// time (a process on older code may own it).
+    @Test func aNewPoolReapsStrandedSchemasAndKeepsLiveAndOldFormatOnes() async throws {
+        struct NamespaceRow: Decodable { let nspname: String }
+        let settings = try await testSettings()
+        let hex = String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(8))
+        let now = Int(Date().timeIntervalSince1970)
+        let age = Int(MigratedPostgresSchemaPool.strandedSchemaAge.components.seconds)
+        let stale = "ck_pool_\(hex)_\(now - age - 3600)_1"
+        let fresh = "ck_pool_\(hex)_\(now - age + 3600)_1"
+        let oldFormat = "ck_pool_\(hex)_1"
+        let planted = [stale, fresh, oldFormat]
+
+        try await withSchemaConnection("public", settings: settings) { app in
+            let sql = try #require(app.db as? any SQLDatabase)
+            var remaining: [String] = []
+            do {
+                for name in planted {
+                    try await sql.raw("CREATE SCHEMA \(ident: name)").run()
+                }
+                try await withPrivatePool(capacity: 1) { pool, settings in
+                    let lease = try await pool.checkOut(settings: settings, logLevel: .warning)
+                    try await pool.checkIn(lease)
+                }
+                remaining = try await sql.raw(
+                    "SELECT nspname FROM pg_namespace WHERE nspname IN (\(binds: planted))"
+                ).all(decoding: NamespaceRow.self).map(\.nspname)
+            } catch {
+                for name in planted {
+                    try? await sql.raw("DROP SCHEMA IF EXISTS \(ident: name) CASCADE").run()
+                }
+                throw error
+            }
+            for name in planted {
+                try await sql.raw("DROP SCHEMA IF EXISTS \(ident: name) CASCADE").run()
+            }
+            #expect(Set(remaining) == [fresh, oldFormat])
+        }
+    }
+
+    /// The name rule behind the reaper, without a database: only a pool name
+    /// with an embedded time past the bound is stranded. Old-format names,
+    /// fresh names and other schemas are never returned.
+    @Test func onlyATimedPoolNamePastTheBoundIsStranded() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let age = Int(MigratedPostgresSchemaPool.strandedSchemaAge.components.seconds)
+        let cutoff = 1_800_000_000 - age
+        let stale = "ck_pool_0123abcd_\(cutoff - 1)_3"
+        let names = [
+            stale,
+            "ck_pool_0123abcd_\(cutoff)_3",  // exactly at the bound: kept
+            "ck_pool_0123abcd_\(cutoff + 1)_3",
+            "ck_pool_0123abcd_3",  // old format, no time
+            "ck_pool_0123abcd_12",
+            "ck_pool_0123ABCD_\(cutoff - 1)_3",  // not this code's tag
+            "ck_test_\(cutoff - 1)",
+            "public",
+        ]
+        #expect(MigratedPostgresSchemaPool.strandedSchemaNames(in: names, now: now) == [stale])
+    }
+
     /// Hazard: an exhausted pool must BLOCK, not quietly migrate an
     /// unbounded number of extra schemas.
     ///
@@ -347,14 +455,6 @@ import Vapor
     /// honest version of this assertion on the shared pool is "stall every
     /// other test for 90 seconds".
     @Test func anExhaustedPoolBlocksInsteadOfCreatingMoreSchemas() async throws {
-        guard try await testSettings().backend == .postgres else {
-            // There is no pool on the sqlite lane, so the assertion that
-            // belongs here is the one that lane DOES owe: that this change
-            // never reached it. A silent return would be the skip this
-            // repository keeps getting burned by.
-            #expect(await MigratedPostgresSchemaPool.shared.statistics().schemasCreated == 0)
-            return
-        }
         let shortWait = Duration.milliseconds(750)
         try await withPrivatePool(capacity: 1, checkoutTimeout: shortWait) { pool, settings in
             let held = try await pool.checkOut(settings: settings, logLevel: .warning)

@@ -47,8 +47,7 @@ import Vapor
     // MARK: - create / rename / delete
 
     @Test func createSectionAddsNamedSection() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let out = try await CreateSuiteSectionTool().execute(
                 .init(assignmentPublicID: assignment.publicID, name: "Question 1"), mcpContext(app))
@@ -64,8 +63,7 @@ import Vapor
     }
 
     @Test func createSectionRejectsEmptyName() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await CreateSuiteSectionTool().execute(
@@ -75,8 +73,7 @@ import Vapor
     }
 
     @Test func renameSectionChangesName() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let created = try await CreateSuiteSectionTool().execute(
                 .init(assignmentPublicID: assignment.publicID, name: "Old"), mcpContext(app))
@@ -89,8 +86,7 @@ import Vapor
     }
 
     @Test func renameUnknownSectionThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await RenameSuiteSectionTool().execute(
@@ -100,9 +96,36 @@ import Vapor
         }
     }
 
+    /// Rename refuses a blank name and an empty section id, and delete
+    /// refuses an empty section id, each with its sentence. The section stays
+    /// as it was.
+    @Test func renameAndDeleteRefuseBlankArguments() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let created = try await CreateSuiteSectionTool().execute(
+                .init(assignmentPublicID: assignment.publicID, name: "Kept"), mcpContext(app))
+
+            await #expect(throws: MCPToolError.invalidArguments(detail: "Section name must not be empty.")) {
+                _ = try await RenameSuiteSectionTool().execute(
+                    .init(assignmentPublicID: assignment.publicID, sectionID: created.sectionID, name: " \n"),
+                    mcpContext(app))
+            }
+            await #expect(throws: MCPToolError.invalidArguments(detail: "sectionID must not be empty.")) {
+                _ = try await RenameSuiteSectionTool().execute(
+                    .init(assignmentPublicID: assignment.publicID, sectionID: "", name: "New"), mcpContext(app))
+            }
+            await #expect(throws: MCPToolError.invalidArguments(detail: "sectionID must not be empty.")) {
+                _ = try await DeleteSuiteSectionTool().execute(
+                    .init(assignmentPublicID: assignment.publicID, sectionID: ""), mcpContext(app))
+            }
+
+            let secs = try await sections(of: assignment, on: app)
+            #expect(secs.contains { $0.id == created.sectionID && $0.name == "Kept" })
+        }
+    }
+
     @Test func deleteSectionUngroupsItsItems() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let created = try await CreateSuiteSectionTool().execute(
                 .init(assignmentPublicID: assignment.publicID, name: "Q1"), mcpContext(app))
@@ -125,8 +148,7 @@ import Vapor
     }
 
     @Test func deleteUnknownSectionIsIdempotentNoOp() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let out = try await DeleteSuiteSectionTool().execute(
                 .init(assignmentPublicID: assignment.publicID, sectionID: "no-such-id"), mcpContext(app))
@@ -138,8 +160,7 @@ import Vapor
     // MARK: - move_suite_item
 
     @Test func moveScriptIntoSection() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let created = try await CreateSuiteSectionTool().execute(
                 .init(assignmentPublicID: assignment.publicID, name: "Q1"), mcpContext(app))
@@ -157,8 +178,7 @@ import Vapor
     }
 
     @Test func moveToUnknownSectionThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await MoveSuiteItemTool().execute(
@@ -170,8 +190,7 @@ import Vapor
     }
 
     @Test func moveRequiresExactlyOneIdentifier() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let created = try await CreateSuiteSectionTool().execute(
                 .init(assignmentPublicID: assignment.publicID, name: "Q1"), mcpContext(app))
@@ -192,9 +211,54 @@ import Vapor
         }
     }
 
+    @Test(arguments: [
+        ("script", "No hand-written script named \"missing\" in the suite."),
+        ("family", "No pattern family with id \"missing\" in the suite."),
+        ("check", "No notebook check with id \"missing\" in the suite."),
+    ])
+    func moveOfAnItemNotInTheSuiteThrows(kind: String, detail: String) async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            await #expect(throws: MCPToolError.invalidArguments(detail: detail)) {
+                _ = try await MoveSuiteItemTool().execute(
+                    .init(
+                        assignmentPublicID: assignment.publicID,
+                        script: kind == "script" ? "missing" : nil,
+                        familyID: kind == "family" ? "missing" : nil,
+                        check: kind == "check" ? "missing" : nil, sectionID: ""),
+                    mcpContext(app))
+            }
+        }
+    }
+
+    /// A move into the section that already holds the item changes nothing:
+    /// the manifest stays the same and the assignment stays open.
+    @Test func moveIntoTheCurrentSectionIsANoOp() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            assignment.visibility = .open
+            try await assignment.save(on: app.db)
+            let before = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db)).manifest
+
+            // test_a.sh is ungrouped, so "" names its current section.
+            let out = try await MoveSuiteItemTool().execute(
+                .init(
+                    assignmentPublicID: assignment.publicID, script: "test_a.sh", familyID: nil,
+                    check: nil, sectionID: ""), mcpContext(app))
+            #expect(out.kind == "script")
+            #expect(out.item == "test_a.sh")
+            #expect(out.sectionID.isEmpty)
+            #expect(!out.assignmentClosed)
+
+            let after = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db)).manifest
+            #expect(after == before)
+            let reloaded = try #require(try await APIAssignment.find(assignment.id, on: app.db))
+            #expect(reloaded.isOpen)
+        }
+    }
+
     @Test func moveUngroupsWithEmptySection() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let created = try await CreateSuiteSectionTool().execute(
                 .init(assignmentPublicID: assignment.publicID, name: "Q1"), mcpContext(app))
@@ -214,8 +278,7 @@ import Vapor
     }
 
     @Test func movePatternFamilyIntoSection() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             // Create a pattern family (update_suite cannot move these — this is
             // the gap move_suite_item fills). Decode the Input from JSON, the
@@ -248,8 +311,7 @@ import Vapor
     /// move_suite_item only re-orders / re-tags an item; unlike the content-edit
     /// tools it must NOT re-grade existing submissions (the outcome is unchanged).
     @Test func moveDoesNotReGradeSubmissions() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let student = try await makeTestUser(on: app, username: "stu", role: "student")
             try await makeTestSubmission(

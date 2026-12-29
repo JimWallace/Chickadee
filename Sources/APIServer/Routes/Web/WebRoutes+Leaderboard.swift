@@ -18,6 +18,7 @@ import Core
 import Elementary
 import Fluent
 import Foundation
+import SQLKit
 import Vapor
 
 extension WebRoutes {
@@ -37,6 +38,13 @@ extension WebRoutes {
             return try await presentModeResponse(req: req, user: user, setup: setup, activity: activity)
         }
 
+        // A refresh of a metric board takes the fast path
+        // (docs/live-board-cache.md): a 304 from the fingerprint, else a
+        // build from the shared roster snapshot.
+        let refresh = try await liveBoardRefresh(
+            req: req, fragment: "body", user: user, setup: setup, activity: activity, readsAsStaff: isStaff)
+        if case .notModified(let response) = refresh { return response }
+
         let assignment = try await assignmentByTestSetupID(setupID, on: req.db)
         let course = try await APICourse.find(setup.courseID, on: req.db)
         // Each flag names its own aggregation. The metric board used to be
@@ -51,23 +59,12 @@ extension WebRoutes {
         // Staff always read the whole list; a student reads a window of it
         // unless they ask for the rest.
         let showingAll = isStaff || req.query[String.self, at: "all"] == "1"
-        let reader = LeaderboardReader.page(user: user, isStaff: isStaff)
+        var reader = LeaderboardReader.page(user: user, isStaff: isStaff)
+        reader.roster = refresh.roster
         let (board, standingsBoard, groupScope) = try await rankingBoards(
             req: req, reader: reader, setup: setup, activity: activity, assignment: assignment, showAll: showingAll)
-        let champion = try await buildChampionPresentation(
-            setup: setup, activity: activity, groupID: groupScope?.groupID, viewerID: user.id,
-            includeNames: isStaff, on: req.db)
-        let tournament =
-            showsBracket
-            ? try await buildTournamentPresentation(
-                setup: setup, viewerID: user.id, includeNames: isStaff, scope: groupScope, on: req.db)
-            : nil
-        let union =
-            showsUnion
-            ? try await buildUnionPresentation(
-                setup: setup, reader: reader, showAll: showingAll,
-                allURL: "\(boardURL)?all=1", on: req.db)
-            : nil
+        let (champion, tournament, union) = try await kindPresentations(
+            req: req, reader: reader, setup: setup, activity: activity, scope: groupScope, showAll: showingAll)
 
         let pollsLive =
             groupScope?.isLive ?? activity.window.map { $0.state(at: Date()) != .afterClose } ?? false
@@ -114,6 +111,9 @@ extension WebRoutes {
                 hasUnion: union != nil,
                 union: union,
                 showsComposite: showsComposite,
+                showsBugHunt: activity.kind.aggregation == .coverage,
+                bugHunt: try await BugHuntPresentation.build(
+                    setup: setup, activity: activity, app: req.application, on: req.db),
                 // The composite is for the projector: only staff read its board.
                 compositeBoard: isStaff
                     ? try await CompositeBoardPresentation.build(
@@ -140,7 +140,32 @@ extension WebRoutes {
             let page = LeaderboardPage(page: PageRequestContext(request: req), board: presentation)
             return try await HTMLResponse { page }.encodeResponse(for: req)
         }
-        return Response.pollFragment(html: LeaderboardBody(board: presentation).render(), for: req)
+        return Response.pollFragment(
+            html: LeaderboardBody(board: presentation).render(), etag: refresh.etag, for: req)
+    }
+
+    /// The parts a kind adds to the board: the hill's holder, the bracket and
+    /// the tests-and-code lists, each nil for a kind without it.
+    private func kindPresentations(
+        req: Request, reader: LeaderboardReader, setup: APITestSetup, activity: ClassActivity,
+        scope: LeaderboardGroupScope?, showAll: Bool
+    ) async throws -> (ChampionPresentation?, TournamentPresentation?, UnionPresentation?) {
+        let (user, isStaff) = (reader.user, reader.isStaff)
+        let champion = try await buildChampionPresentation(
+            setup: setup, activity: activity, groupID: scope?.groupID, viewerID: user.id,
+            includeNames: isStaff, on: req.db)
+        let tournament =
+            activity.kind.aggregation == .bracket
+            ? try await buildTournamentPresentation(
+                setup: setup, viewerID: user.id, includeNames: isStaff, scope: scope, on: req.db)
+            : nil
+        let union =
+            activity.kind.aggregation == .union
+            ? try await buildUnionPresentation(
+                setup: setup, reader: reader, showAll: showAll,
+                allURL: "/testsetups/\(setup.id ?? "")/leaderboard?all=1", on: req.db)
+            : nil
+        return (champion, tournament, union)
     }
 
     /// Every lab's image, for staff on the full page only: it sits outside
@@ -159,6 +184,9 @@ extension WebRoutes {
 struct LeaderboardReader {
     let user: APIUser
     let isStaff: Bool
+    /// The shared roster snapshot a refresh on the fast path reads the
+    /// students from (docs/live-board-cache.md); nil loads them per request.
+    var roster: RosterSnapshot?
 
     /// A classmate or a staff member reading the leaderboard page.
     static func page(user: APIUser, isStaff: Bool) -> LeaderboardReader {
@@ -414,7 +442,7 @@ func buildChampionPresentation(
         handle: identity.handle,
         name: identity.name,
         crownedAtISO: iso8601String(crownedAt),
-        crownedAtText: waterlooDateTimeFormatter().string(from: crownedAt),
+        crownedAtText: waterlooDateTimeText(crownedAt),
         defencesText: champion.defences == 1 ? "1 defence" : "\(champion.defences) defences",
         isViewer: champion.userID == viewerID,
         avatar: identity.avatar)
@@ -422,6 +450,8 @@ func buildChampionPresentation(
 
 /// Everything the metric board needs, built once per request.
 struct LeaderboardBoard: Sendable {
+    /// Every row, best first, for a board built with `showAll`; else only the
+    /// rows the window shows, best first. `rankedCount` counts every row.
     let rows: [LeaderboardRow]
     let items: [LeaderboardWindowItem<LeaderboardRow>]
     let you: ViewerStanding?
@@ -449,13 +479,13 @@ extension WebRoutes {
         switch activity.kind.aggregation {
         case .leaderboard:
             let board = try await buildLeaderboard(
-                setup: setup, reader: reader, showAll: showAll, scope: scope, on: req.db)
+                setup: setup, reader: reader, showAll: showAll, scope: scope, roster: reader.roster, on: req.db)
             return (board, .empty, scope)
         case .standings:
             let standings = try await buildStandingsBoard(
                 setup: setup, reader: reader, showAll: showAll, scope: scope, on: req.db)
             return (.empty, standings, scope)
-        case .bracket, .union, .composite:
+        case .bracket, .union, .composite, .coverage:
             return (.empty, .empty, scope)
         }
     }
@@ -465,11 +495,14 @@ extension WebRoutes {
 /// board for a student in no lab group. Every other activity's whole board.
 func buildLeaderboard(
     setup: APITestSetup, reader: LeaderboardReader, showAll: Bool, scope: LeaderboardGroupScope?,
-    on db: any Database
+    roster: RosterSnapshot? = nil, on db: any Database
 ) async throws -> LeaderboardBoard {
-    guard let scope else { return try await buildLeaderboard(setup: setup, reader: reader, showAll: showAll, on: db) }
+    guard let scope else {
+        return try await buildLeaderboard(setup: setup, reader: reader, showAll: showAll, roster: roster, on: db)
+    }
     guard let groupID = scope.groupID else { return .empty }
-    return try await buildLeaderboard(setup: setup, reader: reader, showAll: showAll, groupID: groupID, on: db)
+    return try await buildLeaderboard(
+        setup: setup, reader: reader, showAll: showAll, groupID: groupID, roster: roster, on: db)
 }
 
 /// The metric board for `setup`: the ranked rows, the list a viewer is shown,
@@ -483,16 +516,24 @@ func buildLeaderboard(
 ///
 /// `isStaff` decides whether names, usernames and submission counts are built
 /// at all — a student's page never holds them. With `groupID`, one lab
-/// group's board (docs/lab-groups.md, slice 3).
+/// group's board (docs/lab-groups.md, slice 3). With `roster`, the students'
+/// handles and birds come from a snapshot shared by every refresh of the
+/// board (docs/live-board-cache.md), when it covers every ranked student.
 func buildLeaderboard(
-    setup: APITestSetup, reader: LeaderboardReader, showAll: Bool, groupID: UUID? = nil, on db: any Database
+    setup: APITestSetup, reader: LeaderboardReader, showAll: Bool, groupID: UUID? = nil,
+    roster: RosterSnapshot? = nil, on db: any Database
 ) async throws -> LeaderboardBoard {
     let viewer = reader.user
     let isStaff = reader.isStaff
     let setupID = setup.id ?? ""
     let allEntries = try await leaderboardEntries(testSetupID: setupID, groupID: groupID, on: db)
-    let identities = try await AvatarIdentity.load(
-        userIDs: allEntries.map(\.userID), courseID: setup.courseID, on: db)
+    let identities: any BoardIdentities
+    if let roster, roster.covers(allEntries.map(\.userID)) {
+        identities = roster
+    } else {
+        identities = try await AvatarIdentity.load(
+            userIDs: allEntries.map(\.userID), courseID: setup.courseID, on: db)
+    }
     // Ranked against the roster: a student who has dropped takes no place.
     let entries = allEntries.filter { identities.isOnRoster($0.userID) }
     let counts = isStaff ? try await leaderboardSubmissionCounts(setupID: setupID, on: db) : [:]
@@ -511,8 +552,22 @@ func buildLeaderboard(
         entries.indices.filter { ranks[$0] == rank }.compactMap { entries[$0].reachedAt }.min()
     }
 
-    var rows: [LeaderboardRow] = []
-    for (index, entry) in entries.enumerated() {
+    // A student's default view lists only the window (`LeaderboardWindow`):
+    // the top places and the places around their own. Only those rows, the
+    // viewer's own and the row their card names are built; any other row
+    // would cost a bird on every poll and then be dropped. Every entry is on
+    // the roster, so `presentation` returns a row for each, and an entry's
+    // index is its row's index.
+    let windowSlots = showAll ? nil : LeaderboardWindow.slots(ranks: ranks, viewerIndex: viewerIndex)
+    let toBuild = windowSlots.map { slots in
+        let rivalIndex = viewerIndex.flatMap {
+            LeaderboardNextPlace.targetIndex(metrics: entries.map(\.metric), viewerIndex: $0)
+        }
+        return leaderboardRowIndices(of: slots, plus: [viewerIndex, rivalIndex])
+    }
+
+    var rowByIndex: [Int: LeaderboardRow] = [:]
+    for (index, entry) in entries.enumerated() where toBuild?.contains(index) ?? true {
         let rank = ranks[index]
         let isTied = (tieSizes[rank] ?? 1) > 1
         guard
@@ -529,7 +584,7 @@ func buildLeaderboard(
                 : "Tied · reached it \(LeaderboardStandingText.duration(seconds: reached.timeIntervalSince(first))) later"
         }
         let submissions = counts[entry.userID] ?? 0
-        rows.append(
+        rowByIndex[index] =
             LeaderboardRow(
                 rank: rank,
                 rankText: LeaderboardStandingText.rankText(rank: rank, isTied: isTied),
@@ -537,7 +592,7 @@ func buildLeaderboard(
                 rankTier: LeaderboardStandingText.tier(rank: rank),
                 handle: identity.handle,
                 name: identity.name,
-                username: isStaff ? (identities.userByID[entry.userID]?.username ?? "") : "",
+                username: isStaff ? (identities.username(of: entry.userID) ?? "") : "",
                 metricText: formatLeaderboardMetric(entry.metric),
                 isViewer: entry.userID == viewer.id,
                 avatar: identity.avatar,
@@ -546,27 +601,27 @@ func buildLeaderboard(
                 submissionCountText: isStaff
                     ? "\(submissions) \(submissions == 1 ? "submission" : "submissions")" : "",
                 bestAtISO: isStaff ? entry.reachedAt.map(iso8601String) ?? "" : "",
-                bestAtText: isStaff
-                    ? entry.reachedAt.map(waterlooDateTimeFormatter().string(from:)) ?? "" : "",
-                bestSubmissionURL: isStaff ? "/submissions/\(entry.submissionID)" : ""))
+                bestAtText: isStaff ? entry.reachedAt.map(waterlooDateTimeText) ?? "" : "",
+                bestSubmissionURL: isStaff ? "/submissions/\(entry.submissionID)" : "")
     }
 
-    let rowViewerIndex = rows.firstIndex(where: \.isViewer)
-    let items = leaderboardWindowItems(
-        rows: rows, ranks: rows.map(\.rank), viewerIndex: rowViewerIndex, showAll: showAll)
+    let rows = entries.indices.compactMap { rowByIndex[$0] }
+    let items =
+        windowSlots.map { leaderboardWindowItems(slots: $0) { rowByIndex[$0] } }
+        ?? leaderboardWindowItems(rows: rows, ranks: rows.map(\.rank), viewerIndex: nil, showAll: true)
     let you =
         isStaff
         ? nil
         : try await buildViewerStanding(
-            viewer: viewer, setup: setup, rows: rows, entries: entries,
-            viewerRowIndex: rowViewerIndex, on: db)
-    let summary = "\(rows.count) ranked"
+            viewer: viewer, setup: setup, rowByIndex: rowByIndex, entries: entries,
+            viewerIndex: viewerIndex, on: db)
+    let summary = "\(entries.count) ranked"
     let staffSummary =
         unranked > 0
         ? "\(summary) · \(unranked) enrolled \(unranked == 1 ? "student hasn't" : "students haven't") reported a metric yet."
         : "\(summary)."
     return LeaderboardBoard(
-        rows: rows, items: items, you: you, rankedCount: rows.count, unrankedCount: unranked,
+        rows: rows, items: items, you: you, rankedCount: entries.count, unrankedCount: unranked,
         staffSummary: staffSummary)
 }
 
@@ -579,10 +634,28 @@ func leaderboardWindowItems<Row: Encodable & Sendable>(
     guard !showAll else {
         return rows.map { LeaderboardWindowItem(isGap: false, gapLabel: "", row: $0) }
     }
-    return LeaderboardWindow.slots(ranks: ranks, viewerIndex: viewerIndex).map { slot in
+    return leaderboardWindowItems(slots: LeaderboardWindow.slots(ranks: ranks, viewerIndex: viewerIndex)) {
+        rows[$0]
+    }
+}
+
+/// The indices a windowed list's `slots` show a row for, plus `extra`: the
+/// rows a board must build when it lists only its window.
+func leaderboardRowIndices(of slots: [LeaderboardWindowSlot], plus extra: [Int?]) -> Set<Int> {
+    var indices = Set(extra.compactMap(\.self))
+    for case .row(let index) in slots { indices.insert(index) }
+    return indices
+}
+
+/// The window's `slots` as the page lists them, with `row` giving the row at
+/// an index of the full list.
+func leaderboardWindowItems<Row: Encodable & Sendable>(
+    slots: [LeaderboardWindowSlot], row: (Int) -> Row?
+) -> [LeaderboardWindowItem<Row>] {
+    slots.map { slot in
         switch slot {
         case .row(let index):
-            return LeaderboardWindowItem(isGap: false, gapLabel: "", row: rows[index])
+            return LeaderboardWindowItem(isGap: false, gapLabel: "", row: row(index))
         case .gap(let count, let low, let high, let trailing):
             return LeaderboardWindowItem(
                 isGap: true,
@@ -594,16 +667,31 @@ func leaderboardWindowItems<Row: Encodable & Sendable>(
 }
 
 /// How many times each student has submitted to `setupID`, for the staff row.
-private func leaderboardSubmissionCounts(setupID: String, on db: any Database) async throws -> [UUID: Int] {
-    let submissions = try await APISubmission.query(on: db)
-        .filter(\.$testSetupID == setupID)
-        .filter(\.$kind == APISubmission.Kind.student)
-        .all()
-    var counts: [UUID: Int] = [:]
-    for submission in submissions {
-        if let userID = submission.userID { counts[userID, default: 0] += 1 }
+/// One `GROUP BY user_id` in the database, as `StudentSubmissionAggregates`
+/// does: the poll reads one count per student, not every submission row
+/// with its stored materialization (#2777).
+func leaderboardSubmissionCounts(setupID: String, on db: any Database) async throws -> [UUID: Int] {
+    guard let sql = db as? (any SQLDatabase) else {
+        throw AppError.internalFailure(reason: "The leaderboard submission counts need a SQL database.")
     }
-    return counts
+    struct CountRow: Decodable {
+        let userID: UUID
+        let total: Int
+        enum CodingKeys: String, CodingKey {
+            case userID = "user_id"
+            case total
+        }
+    }
+    let rows = try await sql.select()
+        .column("user_id")
+        .column(SQLFunction("COUNT", args: SQLLiteral.all), as: "total")
+        .from(APISubmission.schema)
+        .where("test_setup_id", .equal, setupID)
+        .where("kind", .equal, APISubmission.Kind.student)
+        .where("user_id", .isNot, SQLLiteral.null)
+        .groupBy("user_id")
+        .all(decoding: CountRow.self)
+    return rows.reduce(into: [:]) { $0[$1.userID] = $1.total }
 }
 
 /// Enrolled students with no row on the board; with `groupID`, the group's
@@ -624,33 +712,36 @@ private func unrankedStudentCount(
 /// The viewer's card: their place and best when they are ranked, else the
 /// invitation to submit.
 private func buildViewerStanding(
-    viewer: APIUser, setup: APITestSetup, rows: [LeaderboardRow], entries: [APILeaderboardEntry],
-    viewerRowIndex: Int?, on db: any Database
+    viewer: APIUser, setup: APITestSetup, rowByIndex: [Int: LeaderboardRow], entries: [APILeaderboardEntry],
+    viewerIndex: Int?, on db: any Database
 ) async throws -> ViewerStanding? {
     guard let identity = try await ViewerIdentity.load(viewer: viewer, setup: setup, on: db) else {
         return nil
     }
-    // Every entry is on the roster by now, so rows and entries line up.
-    guard let index = viewerRowIndex else { return .notRanked(identity) }
-    let row = rows[index]
+    // Every entry is on the roster by now, so rows and entries line up, and
+    // the board built the viewer's row and the rival's (`LeaderboardNextPlace`).
+    guard let index = viewerIndex, let row = rowByIndex[index] else { return .notRanked(identity) }
     var nextPlace = ""
     let metrics = entries.map(\.metric)
-    if let target = LeaderboardNextPlace.targetIndex(metrics: metrics, viewerIndex: index) {
+    if let target = LeaderboardNextPlace.targetIndex(metrics: metrics, viewerIndex: index),
+        let rival = rowByIndex[target]
+    {
         let delta = LeaderboardNextPlace.deltaText(metrics[target] - metrics[index])
-        let rival = rows[target]
         let name = rival.handle.isEmpty ? LeaderboardStandingText.ordinal(rival.rank) : rival.handle
         nextPlace = "\(delta) to pass \(name)"
     }
     return .ranked(
-        identity, row: (row.rank, row.isTied), total: rows.count,
+        identity, row: (row.rank, row.isTied), total: entries.count,
         best: ViewerBest(
             label: "Your best", text: row.metricText, reachedAt: entries[index].reachedAt ?? Date(),
             nextPlaceText: nextPlace))
 }
 
-/// A round robin's standings as the page shows them: every row, the list the
+/// A round robin's standings as the page shows them: the rows, the list the
 /// viewer is shown, and their own card.
 struct StandingsBoard: Sendable {
+    /// Every row, best first, for a board built with `showAll`; else only the
+    /// rows the window shows, best first. `rankedCount` counts every row.
     let rows: [StandingRow]
     let items: [LeaderboardWindowItem<StandingRow>]
     let you: ViewerStanding?
@@ -685,8 +776,17 @@ func buildStandingsBoard(
     let identities = try await AvatarIdentity.load(
         userIDs: ranked.map(\.standing.userID), courseID: setup.courseID, on: db)
 
-    var rows: [StandingRow] = []
-    for entry in ranked where identities.isOnRoster(entry.standing.userID) {
+    // As in `buildLeaderboard`: a student's default view builds only the
+    // window's rows and their own. Every standing kept here is on the roster,
+    // so `presentation` returns a row for each, and a standing's index is its
+    // row's index.
+    let onRoster = ranked.filter { identities.isOnRoster($0.standing.userID) }
+    let viewerIndex = onRoster.firstIndex { $0.standing.userID == viewer.id }
+    let windowSlots = showAll ? nil : LeaderboardWindow.slots(ranks: onRoster.map(\.rank), viewerIndex: viewerIndex)
+    let toBuild = windowSlots.map { leaderboardRowIndices(of: $0, plus: [viewerIndex]) }
+
+    var rowByIndex: [Int: StandingRow] = [:]
+    for (index, entry) in onRoster.enumerated() where toBuild?.contains(index) ?? true {
         let standing = entry.standing
         let rank = entry.rank
         let isTied = entry.isTied
@@ -695,7 +795,7 @@ func buildStandingsBoard(
                 for: standing.userID, includeName: isStaff, fallbackLabel: "Student \(rank)",
                 size: .roster, on: db)
         else { continue }
-        rows.append(
+        rowByIndex[index] =
             StandingRow(
                 rank: rank,
                 rankText: LeaderboardStandingText.rankText(rank: rank, isTied: isTied),
@@ -707,33 +807,33 @@ func buildStandingsBoard(
                     "P \(standing.played) · W \(standing.wins) · D \(standing.draws) · L \(standing.losses)",
                 valueText: formatLeaderboardMetric(standing.averageScore),
                 isViewer: standing.userID == viewer.id,
-                avatar: identity.avatar))
+                avatar: identity.avatar)
     }
 
-    let viewerIndex = rows.firstIndex(where: \.isViewer)
-    let items = leaderboardWindowItems(
-        rows: rows, ranks: rows.map(\.rank), viewerIndex: viewerIndex, showAll: showAll)
+    let rows = onRoster.indices.compactMap { rowByIndex[$0] }
+    let items =
+        windowSlots.map { leaderboardWindowItems(slots: $0) { rowByIndex[$0] } }
+        ?? leaderboardWindowItems(rows: rows, ranks: rows.map(\.rank), viewerIndex: nil, showAll: true)
     var you: ViewerStanding?
     if !isStaff, let identity = try await ViewerIdentity.load(viewer: viewer, setup: setup, on: db) {
-        if let viewerIndex {
-            let row = rows[viewerIndex]
+        if let row = viewerIndex.flatMap({ rowByIndex[$0] }) {
             you = .ranked(
-                identity, row: (row.rank, row.isTied), total: rows.count,
+                identity, row: (row.rank, row.isTied), total: onRoster.count,
                 best: ViewerBest(label: "Your average", text: row.valueText, reachedAt: nil, nextPlaceText: ""))
         } else {
             you = .notRanked(identity)
         }
     }
-    return StandingsBoard(rows: rows, items: items, you: you, rankedCount: rows.count)
+    return StandingsBoard(rows: rows, items: items, you: you, rankedCount: onRoster.count)
 }
 
 /// A metric as the page prints it: an integer stays an integer ("1234"), a
 /// fraction keeps up to three decimals with no trailing zeros ("0.75").
 func formatLeaderboardMetric(_ metric: Double) -> String {
     if metric == metric.rounded(), abs(metric) < 1e15 {
-        return String(format: "%.0f", metric)
+        return String(cFormat: "%.0f", metric)
     }
-    var text = String(format: "%.3f", metric)
+    var text = String(cFormat: "%.3f", metric)
     while text.hasSuffix("0") { text.removeLast() }
     if text.hasSuffix(".") { text.removeLast() }
     return text

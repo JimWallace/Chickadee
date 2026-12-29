@@ -16,6 +16,9 @@ enum HealthRule: String, CaseIterable, Codable, Sendable {
     case deployerUnhealthy
     case unclaimableJobs
     case diskSpaceLow
+    case courseKeyShadowed
+    case courseCodeNotURLSafe
+    case collationVersionMismatch
 
     var humanReadable: String {
         switch self {
@@ -31,6 +34,9 @@ enum HealthRule: String, CaseIterable, Codable, Sendable {
         case .deployerUnhealthy: return "Auto-deploy not healthy"
         case .unclaimableJobs: return "Jobs no runner can grade"
         case .diskSpaceLow: return "Disk nearly full"
+        case .courseKeyShadowed: return "Course links shadowed by a page address"
+        case .courseCodeNotURLSafe: return "Course code not usable in a link"
+        case .collationVersionMismatch: return "Database collation version changed"
         }
     }
 
@@ -56,19 +62,20 @@ enum HealthRule: String, CaseIterable, Codable, Sendable {
         // Warning, not critical: it fires while there is still room to act.
         // The outage it predicts is what `databaseUnreachable` reports.
         case .diskSpaceLow: return "warning"
+        // Warning: students following the course's links reach a 404 or the
+        // wrong page until an admin renames the course.
+        case .courseKeyShadowed: return "warning"
+        // Warning for the same reason: every link to the course is a 404.
+        case .courseCodeNotURLSafe: return "warning"
+        // Warning, not critical: reads and writes go on, but a text index
+        // may miss rows or admit a duplicate until it is rebuilt.
+        case .collationVersionMismatch: return "warning"
         case .queueBackedUp: return "warning"
         case .errorRateSpike: return "warning"
         case .editorKernelUnrecoverable: return "warning"
         case .brightspaceSyncFailing: return "warning"
         }
     }
-
-    /// Whether a firing of this rule pages the operator webhook. Informational
-    /// rules (`info` severity) still surface on `/admin/alerts` and via the
-    /// `get_health_alerts` admin tool, but they are advisory and do not page — so
-    /// a low-stakes signal like a runner being a release behind never reads as an
-    /// outage.
-    var pagesOperator: Bool { severity != "info" }
 }
 
 struct AlertMessage: Content, Sendable {

@@ -14,24 +14,27 @@ final class AssignmentHelpersUtilityTests {
 
     @Test func gradePercentFromCollectionJSONPrefersWeightedPointsAndFallsBackToCounts() {
         #expect(
-            gradePercentFromCollectionJSON(
-                #"{"earnedPoints":7,"totalPoints":8,"passCount":1,"totalTests":4}"#
-            ) == 88)
+            CollectionGradeFields(
+                json:
+                    #"{"earnedPoints":7,"totalPoints":8,"passCount":1,"totalTests":4}"#
+            )?.gradePercent == 88)
 
         // Fractional earnedPoints (partial credit) rounds correctly: 2.75/4 = 68.75% → 69.
         #expect(
-            gradePercentFromCollectionJSON(
-                #"{"earnedPoints":2.75,"totalPoints":4,"passCount":3,"totalTests":4}"#
-            ) == 69)
+            CollectionGradeFields(
+                json:
+                    #"{"earnedPoints":2.75,"totalPoints":4,"passCount":3,"totalTests":4}"#
+            )?.gradePercent == 69)
         #expect(CollectionGradeFields(json: #"{"earnedPoints":2.75,"totalPoints":4}"#)?.gradePoints == 2.75)
 
         #expect(
-            gradePercentFromCollectionJSON(
-                #"{"passCount":3,"totalTests":4}"#
-            ) == 75)
+            CollectionGradeFields(
+                json:
+                    #"{"passCount":3,"totalTests":4}"#
+            )?.gradePercent == 75)
 
-        #expect(gradePercentFromCollectionJSON(#"{"passCount":0,"totalTests":0}"#) == nil)
-        #expect(gradePercentFromCollectionJSON("not-json") == nil)
+        #expect(CollectionGradeFields(json: #"{"passCount":0,"totalTests":0}"#)?.gradePercent == nil)
+        #expect(CollectionGradeFields(json: "not-json")?.gradePercent == nil)
     }
 
     @Test func formatPointsTrimsTrailingZeros() {
@@ -142,7 +145,7 @@ final class AssignmentHelpersUtilityTests {
         let zipPath = tempRoot.appendingPathComponent("setup.zip").path
         let notebookPath = tempRoot.appendingPathComponent("starter.ipynb").path
         try Data("{}".utf8).write(to: URL(fileURLWithPath: notebookPath))
-        try await ahMakeZip(
+        try await writeZipFixture(
             at: zipPath,
             entries: [
                 ("assignment.ipynb", "{}"),
@@ -284,7 +287,7 @@ final class AssignmentHelpersUtilityTests {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let zipPath = tempRoot.appendingPathComponent("draft.zip").path
-        try await ahMakeZip(
+        try await writeZipFixture(
             at: zipPath,
             entries: [
                 ("test_existing.py", "print('existing')"),
@@ -355,7 +358,7 @@ final class AssignmentHelpersUtilityTests {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         let draftZipPath = tempRoot.appendingPathComponent("draft.zip").path
-        try await ahMakeZip(
+        try await writeZipFixture(
             at: draftZipPath,
             entries: [
                 ("test_existing.py", "print('existing test')")

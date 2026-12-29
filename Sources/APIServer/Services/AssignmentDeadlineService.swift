@@ -21,10 +21,13 @@ enum AssignmentSubmissionGateError: AbortError, Equatable {
     /// joined one of its sessions. Every student joins by the code on the
     /// screen.
     case notInGroupSession
+    /// The setup holds a lecture notebook (docs/lecture-notebooks.md), which
+    /// is not graded.
+    case lectureNotebook
 
     var status: HTTPResponseStatus {
         switch self {
-        case .closed, .activityNotYetOpen, .activityClosed, .notInGroupSession:
+        case .closed, .activityNotYetOpen, .activityClosed, .notInGroupSession, .lectureNotebook:
             return .forbidden
         }
     }
@@ -39,6 +42,8 @@ enum AssignmentSubmissionGateError: AbortError, Equatable {
             return "This class activity closed at \(closedAtText)."
         case .notInGroupSession:
             return "This activity runs in your lab. Enter the code on the screen at /join to take part."
+        case .lectureNotebook:
+            return "This is a lecture notebook. It is not graded, so there is nothing to submit."
         }
     }
 }
@@ -264,13 +269,29 @@ func isAssignmentEffectivelyOpenResolved(
 private func postDeadlineRevealDeadline(
     for assignment: APIAssignment,
     user: APIUser,
+    course: APICourse?,
     on db: any Database,
     now: Date = Date()
 ) async throws -> Date? {
     let extensionDueAt = try await studentExtensionDueAt(for: assignment, user: user, on: db)
-    let effective = laterDeadline(baseline: assignment.dueAt, extensionDueAt: extensionDueAt)
-    let ceiling = try await slipDayClaimWindowCeiling(
-        for: assignment, user: user, extensionDueAt: extensionDueAt, on: db, now: now)
+    let slipDay = try await slipDayClaimState(for: assignment, user: user, course: course, on: db)
+    return postDeadlineRevealDeadline(
+        dueAt: assignment.dueAt, extensionDueAt: extensionDueAt, slipDay: slipDay, now: now)
+}
+
+/// The pure form of `postDeadlineRevealDeadline`: the later of the effective
+/// (extension-aware) deadline and the slip-day claim-window ceiling, from
+/// inputs the caller has already loaded. The database form and the dashboard
+/// (which batch-loads the same inputs for every row) both resolve through
+/// this one body, so the two cannot disagree (#2665).
+func postDeadlineRevealDeadline(
+    dueAt: Date?,
+    extensionDueAt: Date?,
+    slipDay: SlipDayClaimState?,
+    now: Date
+) -> Date? {
+    let effective = laterDeadline(baseline: dueAt, extensionDueAt: extensionDueAt)
+    let ceiling = slipDay?.claimWindowCeiling(dueAt: dueAt, extensionDueAt: extensionDueAt, now: now)
     return laterDeadline(baseline: effective, extensionDueAt: ceiling)
 }
 
@@ -294,12 +315,42 @@ func releaseVisibilityDeadline(
     on db: any Database
 ) async throws -> Date? {
     guard let assignment else { return nil }
-    if let course = try await APICourse.find(assignment.courseID, on: db),
-        !course.slipDayPolicy.releaseRevealHold
-    {
+    let course = try await APICourse.find(assignment.courseID, on: db)
+    if let course, !course.slipDayPolicy.releaseRevealHold {
         return try await effectiveDueAt(for: assignment, user: user, on: db)
     }
-    return try await postDeadlineRevealDeadline(for: assignment, user: user, on: db)
+    // The course is read once, here, and handed to the slip-day state.
+    return try await postDeadlineRevealDeadline(for: assignment, user: user, course: course, on: db)
+}
+
+/// A student viewer's two post-deadline reveal gates on one result page,
+/// from one read of the course, the extension and the slip-day state:
+/// `releaseVisibilityDeadline` and `solutionVisibleToStudent`, through the
+/// same pure bodies. `course` is `assignment`'s course (nil when missing).
+/// The slip-day state is read only when one of the gates needs it, as each
+/// database form does.
+func studentRevealGates(
+    for assignment: APIAssignment,
+    course: APICourse?,
+    user: APIUser,
+    on db: any Database,
+    now: Date = Date()
+) async throws -> (releaseDeadline: Date?, solutionVisible: Bool) {
+    let extensionDueAt = try await studentExtensionDueAt(for: assignment, user: user, on: db)
+    // A missing course holds release output, as `releaseVisibilityDeadline` does.
+    let holdsRelease = course.map(\.slipDayPolicy.releaseRevealHold) ?? true
+    var slipDay: SlipDayClaimState?
+    if holdsRelease || solutionRevealStateAllows(assignment, now: now) {
+        slipDay = try await slipDayClaimState(for: assignment, user: user, course: course, on: db)
+    }
+    let releaseDeadline =
+        holdsRelease
+        ? postDeadlineRevealDeadline(
+            dueAt: assignment.dueAt, extensionDueAt: extensionDueAt, slipDay: slipDay, now: now)
+        : laterDeadline(baseline: assignment.dueAt, extensionDueAt: extensionDueAt)
+    let solutionVisible = solutionVisibleToStudent(
+        assignment: assignment, extensionDueAt: extensionDueAt, slipDay: slipDay, now: now)
+    return (releaseDeadline, solutionVisible)
 }
 
 /// The reveal gate for serving a reference solution to a non-staff viewer:
@@ -342,14 +393,41 @@ func solutionVisibleToStudent(
     on db: any Database,
     now: Date = Date()
 ) async throws -> Bool {
-    guard assignment.solutionVisibility == .afterDue else { return false }
-    guard !assignmentDeadlineOverrideIsActive(assignment) else { return false }
-    guard assignmentVisibleToStudentByState(assignment, now: now) else { return false }
+    // The state conditions need no query; settle them before loading the
+    // deadline inputs. The full rule is the pure form below.
+    guard solutionRevealStateAllows(assignment, now: now) else { return false }
+    let extensionDueAt = try await studentExtensionDueAt(for: assignment, user: user, on: db)
+    let slipDay = try await slipDayClaimState(for: assignment, user: user, on: db)
+    return solutionVisibleToStudent(
+        assignment: assignment, extensionDueAt: extensionDueAt, slipDay: slipDay, now: now)
+}
+
+/// The pure form of `solutionVisibleToStudent`, from inputs the caller has
+/// already loaded: the student's raw extension date and their slip-day
+/// position. The one body of the reveal rule (#2665). The database form
+/// loads the inputs and calls it; the dashboard passes its batch-loaded
+/// values, so it can never offer a Solution link the serving routes refuse.
+func solutionVisibleToStudent(
+    assignment: APIAssignment,
+    extensionDueAt: Date?,
+    slipDay: SlipDayClaimState?,
+    now: Date
+) -> Bool {
+    guard solutionRevealStateAllows(assignment, now: now) else { return false }
     guard
-        let revealAt = try await postDeadlineRevealDeadline(
-            for: assignment, user: user, on: db, now: now)
+        let revealAt = postDeadlineRevealDeadline(
+            dueAt: assignment.dueAt, extensionDueAt: extensionDueAt, slipDay: slipDay, now: now)
     else { return true }
     return revealAt <= now
+}
+
+/// The first three reveal conditions, which read only the assignment: the
+/// policy is `.afterDue`, no deadline override is active, and the assignment
+/// is student-visible by its own state.
+private func solutionRevealStateAllows(_ assignment: APIAssignment, now: Date) -> Bool {
+    assignment.solutionVisibility == .afterDue
+        && !assignmentDeadlineOverrideIsActive(assignment)
+        && assignmentVisibleToStudentByState(assignment, now: now)
 }
 
 @discardableResult

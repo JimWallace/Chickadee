@@ -25,6 +25,15 @@ import Testing
         }
     }
 
+    @Test func aNegativeOffsetOrAnotherPrefixIsRejected() {
+        // Each is valid base64 of text that holds a number, so only the prefix
+        // check and the sign check refuse it.
+        for text in ["offset:-1", "cursor:5"] {
+            #expect(MCPListPagination.offset(fromCursor: Data(text.utf8).base64EncodedString()) == nil)
+        }
+        #expect(MCPListPagination.page([.int(0)], cursor: Data("offset:-1".utf8).base64EncodedString()) == nil)
+    }
+
     @Test func pageWalksAList() throws {
         let entries = (0..<5).map { JSONValue.int($0) }
 
@@ -69,7 +78,7 @@ import Testing
     /// size of 100.  Zero-padded names keep the registry's name-sort stable.
     private let dispatcher = MCPDispatcher(
         serverInfo: MCPServerInfo(name: "Chickadee MCP", version: "test"),
-        tools: ToolRegistry((1...150).map { stubTool(named: String(format: "stub_%03d", $0)) })
+        tools: ToolRegistry((1...150).map { stubTool(named: String(cFormat: "stub_%03d", $0)) })
     )
 
     private func toolsList(params: JSONValue?) async throws -> JSONRPCResponse {
@@ -115,6 +124,15 @@ import Testing
     @Test func toolsListRejectsNonStringCursor() async throws {
         let response = try await toolsList(params: .object(["cursor": .int(7)]))
         #expect(response.error?.code == -32_602)
+    }
+
+    /// The two refusals tell the client what is wrong: a cursor that is not a
+    /// string, or a string that does not parse as a cursor.
+    @Test func eachCursorRefusalNamesItsOwnFault() async throws {
+        let garbage = try await toolsList(params: .object(["cursor": .string("garbage")]))
+        #expect(garbage.error == .invalidParams("Invalid cursor."))
+        let number = try await toolsList(params: .object(["cursor": .int(7)]))
+        #expect(number.error == .invalidParams("\"cursor\" must be a string."))
     }
 
     // MARK: - Helpers

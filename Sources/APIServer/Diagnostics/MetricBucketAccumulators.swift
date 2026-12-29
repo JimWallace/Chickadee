@@ -49,17 +49,9 @@ struct BucketWindow: Sendable, Equatable {
     }
 }
 
-struct RunnerBucketAccumulator: Sendable, Equatable {
-    var sampleCount = 0
-    var activeRunnerTotal = 0
-    var utilizationValues: [Int] = []
-}
-
-/// Per-bucket runner summary used to build the time-series response.  Decouples
-/// the wire response from *how* the runner stats were aggregated: the SQLite /
-/// test path summarizes raw `RunnerBucketAccumulator`s in Swift, while Postgres
+/// Per-bucket runner summary used to build the time-series response. SQL
 /// computes these three values directly in the database (see
-/// `runnerTimeseriesSummaries`).  Both paths must produce identical summaries.
+/// `runnerTimeseriesSummaries`).
 struct RunnerBucketSummary: Sendable, Equatable {
     var avgUtilizationPercent: Int?
     var maxUtilizationPercent: Int?
@@ -88,36 +80,31 @@ struct JobBucketAccumulator: Sendable, Equatable {
 ///
 /// Each `accumulate*` function takes the raw model rows already loaded from
 /// the database and returns one accumulator per bucket. `buildBucketResponses`
-/// collapses three parallel accumulator arrays into the wire response. None of
+/// collapses the runner summaries and the two accumulator arrays into the wire
+/// response. None of
 /// these functions touch the database; they exist to make the bucket-window
 /// math testable in isolation.
 enum MetricBucketAccumulators {
-    static func accumulateRunnerSnapshots(
-        _ snapshots: [RunnerSnapshot],
-        window: BucketWindow
-    ) -> [RunnerBucketAccumulator] {
-        var buckets = Array(repeating: RunnerBucketAccumulator(), count: window.bucketCount)
-        for snapshot in snapshots {
-            guard let index = window.bucketIndex(for: snapshot.recordedAt) else { continue }
-            buckets[index].sampleCount += 1
-            buckets[index].activeRunnerTotal += 1
-            if snapshot.maxJobs > 0 {
-                let utilization = Int((Double(snapshot.activeJobs) / Double(snapshot.maxJobs) * 100).rounded())
-                buckets[index].utilizationValues.append(min(100, max(0, utilization)))
-            }
-        }
-        return buckets
-    }
-
     static func accumulateRequestMetrics(
         _ metrics: [APIRequestMetric],
         window: BucketWindow
     ) -> [RequestBucketAccumulator] {
+        accumulateRequestTimings(
+            metrics.map { RequestTiming(finishedAt: $0.finishedAt, durationMs: $0.durationMs) }, window: window)
+    }
+
+    /// `accumulateRequestMetrics` over plain rows: the metrics series reads
+    /// the two columns through SQLKit, not as Fluent models, because a 72-hour
+    /// window holds tens of thousands of requests.
+    static func accumulateRequestTimings(
+        _ timings: [RequestTiming],
+        window: BucketWindow
+    ) -> [RequestBucketAccumulator] {
         var buckets = Array(repeating: RequestBucketAccumulator(), count: window.bucketCount)
-        for metric in metrics {
-            guard let index = window.bucketIndex(for: metric.finishedAt) else { continue }
+        for timing in timings {
+            guard let index = window.bucketIndex(for: timing.finishedAt) else { continue }
             buckets[index].requestCount += 1
-            buckets[index].durationValues.append(metric.durationMs)
+            buckets[index].durationValues.append(timing.durationMs)
         }
         return buckets
     }
@@ -154,25 +141,6 @@ enum MetricBucketAccumulators {
             }
         }
         return buckets
-    }
-
-    /// Collapse raw per-bucket accumulators into the lighter per-bucket
-    /// summaries the response is built from.  Used by the SQLite / test path;
-    /// the Postgres path computes equivalent summaries directly in SQL.
-    static func summarizeRunnerBuckets(
-        _ accumulators: [RunnerBucketAccumulator]
-    ) -> [RunnerBucketSummary] {
-        accumulators.map { runner in
-            let avgActiveRunners =
-                runner.sampleCount > 0
-                ? Int((Double(runner.activeRunnerTotal) / Double(runner.sampleCount)).rounded())
-                : 0
-            return RunnerBucketSummary(
-                avgUtilizationPercent: average(runner.utilizationValues),
-                maxUtilizationPercent: runner.utilizationValues.max(),
-                avgActiveRunners: avgActiveRunners
-            )
-        }
     }
 
     static func buildBucketResponses(
@@ -217,5 +185,17 @@ enum MetricBucketAccumulators {
     static func percentile95(_ values: [Int]) -> Int? {
         guard !values.isEmpty else { return nil }
         return percentile(values.sorted(), percentile: 0.95)
+    }
+}
+
+/// One request's finish time and duration: the two columns of
+/// `request_metrics` the metrics series reads.
+struct RequestTiming: Decodable, Sendable {
+    let finishedAt: Date
+    let durationMs: Int
+
+    enum CodingKeys: String, CodingKey {
+        case finishedAt = "finished_at"
+        case durationMs = "duration_ms"
     }
 }

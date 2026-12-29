@@ -74,10 +74,10 @@ import VaporTesting
         ("Assignments", "status", "slides", "#i-eye"),
         ("Enrollment", "roster", "outline", "#i-list"),
         ("Users & roles", "roster", "outline", "#i-list"),
-        ("Grading", "grade", "graded", "#i-calendar-check"),
-        ("Submissions", "grade", "graded", "#i-calendar-check"),
-        ("Courses", "other", "link", "#i-link"),
-        ("Something new", "other", "link", "#i-link"),
+        ("Grading", "grade", "graded", "#i-clipboard-check"),
+        ("Submissions", "grade", "graded", "#i-clipboard-check"),
+        ("Courses", "other", "link", "#i-activity"),
+        ("Something new", "other", "link", "#i-activity"),
     ])
     func categoriesMapToTiles(category: String, key: String, kind: String, icon: String) {
         let tile = TimelineCategoryTile.tile(forCategory: category)
@@ -97,7 +97,7 @@ import VaporTesting
     // MARK: - Page
 
     @Test func personSelectListsEveryoneThenStaff() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let ta = try await arInsertStudent(username: "act_ta", displayName: "Ada TA", on: app)
@@ -116,7 +116,7 @@ import VaporTesting
     }
 
     @Test func theActorParameterRoundTripsIntoTheSelect() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let ta = try await arInsertStudent(username: "act_rt", displayName: "Round Trip", on: app)
@@ -131,7 +131,7 @@ import VaporTesting
     }
 
     @Test func aFormerStaffMemberInTheFilterStillGetsAnOption() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let html = try await getHTML("/instructor/activity?actor=gone_person", cookie: cookie, on: app)
             #expect(html.contains("<option value=\"gone_person\" selected>gone_person</option>"))
@@ -139,7 +139,7 @@ import VaporTesting
     }
 
     @Test func rowsRenderUnderADayHeadingWithATileAndTime() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let request = makeTestRequest(on: app)

@@ -15,8 +15,8 @@ assignment.
 
 Every part of issue #1508 is shipped. These activity kinds exist:
 `beatTheInstructor`, `bestMetric`, `kingOfTheHill`, `roundRobin`,
-`elimination`, `testsVersusImplementations` and `classComposite`. The
-`bugHunt` kind is in the same family. Browser-graded bot challenges, the
+`elimination`, `testsVersusImplementations`, `classComposite` and `bugHunt`
+(`docs/bug-hunt-code-map.md`). Browser-graded bot challenges, the
 live-session window, the class corpus run and the projector arena are shipped
 too.
 
@@ -45,9 +45,14 @@ describes it now.
 ## Design decisions
 
 1. **An activity is an assignment, not a new content type.** Content items are
-   ungraded. An activity needs grading, achievements, freeze and the LEARN push,
-   and all of that hangs off an assignment. The manifest gains an optional
-   `activity` block; `nil` means ordinary assignment behaviour at every branch.
+   ungraded. An activity needs grading, achievements and freeze, and all of
+   that hangs off an assignment. The manifest gains an optional `activity`
+   block; `nil` means ordinary assignment behaviour at every branch. The
+   assignment's declared type decides the rest (docs/assignment-types.md): a
+   Class activity must carry the block, and its points stay in Chickadee for
+   the leaderboard and achievements, with no LEARN or LTI push and no slip
+   days. A Lab may carry an activity too (HLTH 230 Lab 4b) and keeps a Lab's
+   push and slip days.
 2. **Two orthogonal axes, hidden behind named kinds.** Internally an activity is
    an *opponent source* (what else is in the workspace when the script runs, and
    how many times it runs) plus a *class aggregation* (how the class's results
@@ -86,7 +91,7 @@ describes it now.
 | `kingOfTheHill` | `champion` (whoever holds the hill; the bundled bot until a student does) | `leaderboard` | `record` on `highestMetric`, `record` on `champion` |
 | `roundRobin` | `classmates` (every classmate's latest submission; the bundled bot until one exists) | `standings` | `record` on `tournamentWinner`; `standing` / `matchesWon` badges are authored |
 | `elimination` | `paired` (the one entrant a schedule pairs the job with; the bot for a student's own submission) | `bracket` | `record` on `tournamentWinner` |
-| `bugHunt` | `variants` (instructor's seeded variants) | `union` | see `docs/collaborative-class-assignments.md` |
+| `bugHunt` | `none` (each seeded variant is an ordinary suite entry) | `coverage` — the share of the listed items the class's tests cover, with an optional code map | nothing; the projector's board is the reward surface (see `docs/bug-hunt-code-map.md`) |
 | `testsVersusImplementations` | `classmates` (the same matrix a round robin plays) | `union` — every match read twice, as a kill and as a fault | nothing; the page is the reward surface |
 | `classComposite` | `none` | `composite` — one image from each dealt slot's contribution | nothing; the composed image is the reward surface (see `docs/class-composite.md`) |
 
@@ -123,7 +128,7 @@ before. This applies to the planned `trialsPerMatch`, `schedule` and
 `postDeadlineRevealDeadline` so the slip-day claim window is honoured. The
 `window` block is described under "Live-session controls".
 
-The block is **server-side only**. `runnerSanitized()` strips it, and that is
+The block is **server-side only**. `runnerManifest()` strips it, and that is
 what protects a runner: an `ActivityKind` case a runner's build predates would
 throw in the enum decoder and take the whole manifest with it. A match learns
 what it needs from the job, never from an enum it may not know.
@@ -172,6 +177,34 @@ staff test run never takes a place. The `highestMetric` class record follows the
 same event, higher wins, awarded outside the 100% gate the other four records
 sit behind.
 
+**Results that land together cannot undo each other.** A browser-graded
+activity has every student post their result inside the same few seconds, and
+each request writes its own row. So the leaderboard rows and the ranked class
+records that ingest raises (`highestMetric`, and the 100% records `fastest` and
+`shortest` through `updateRecordBadge`) move only through one
+`INSERT … ON CONFLICT … DO UPDATE … WHERE` statement that inserts the first
+value and replaces a stored one only where the new value is strictly better
+(`writeBestSoFar`). The database decides the comparison, and the order the
+results land in does not matter. Two other writers of `class_achievements` are
+still read-then-write: the recompute a retest runs (`storeRecordHolder`) and
+the held records (`setRecordHolder`, the hill and the standings leader). Neither
+runs on an ordinary student result.
+
+**A lost write is repaired, on a course-wide board.** The leaderboard write is
+best effort, because it must never fail a stored grade. When it fails (a
+database pool that ran short during the burst), it schedules
+`repairLeaderboardEntries` for the assignment (`LeaderboardRepairQueue`). The
+repair reads the stored results and offers each student's best one to the same
+`recordLeaderboardEntry`, gates and all, so it only adds what is missing, and it
+stamps the row with the submission's time so a late row keeps its place in a
+tie. Asks that arrive while one is waiting join it. It waits 30 s first, so it
+does not compete with the burst, and retries with backoff for about seven
+minutes. The queue is in-process: a restart drops a waiting repair, and the next
+failed write schedules another. The repair reads stored collections, which a
+page poll must never do, so it runs only after a failure. A per-group board is
+not repaired: staff removing a student deletes their row on purpose, and a
+student who rejoined would make a repair bring it back.
+
 The page, `GET /testsetups/:id/leaderboard` (vanity
 `/:courseCode/:assignmentSlug/leaderboard`), names a student by their per-course
 handle and their chickadee, never by name. The avatar is the identity primitive
@@ -195,7 +228,7 @@ would be without an activity. A match uses the same `executeSuites` and
 once per classmate is described under "Round robin".
 
 **What the runner is told, and why it is not the enum.** The `activity` block
-never reaches the runner (`runnerSanitized()` strips it), so a match's needs
+never reaches the runner (`runnerManifest()` strips it), so a match's needs
 travel on the job: `Job.opponent` (`Core/JobOpponent.swift`) is structural — the
 support file to stage and the seed — and names no kind and no source. A later
 source adds a field beside `supportFile`, not a case an old runner's decoder
@@ -453,7 +486,8 @@ then the earlier row; whoever leads holds the `tournamentWinner` record
 **What the page shows.** The leaderboard page switches on
 `ActivityKind.aggregation`: a standings kind shows played, won, drawn, lost
 and average by handle and bird, best first, instead of the metric table
-(`buildStandingRows`, sharing `AvatarIdentity` with the metric rows), and
+(`buildStandingsBoard` in `WebRoutes+Leaderboard.swift`, building
+`StandingRow`s from `LeaderboardContexts.swift`, sharing `AvatarIdentity` with the metric rows), and
 `recordLeaderboardEntry` writes no metric row for it. `set_activity` seeds the
 `standings_leader` record INSTEAD of the leaderboard record and swaps them
 back when the kind changes to a metric kind.
@@ -739,7 +773,7 @@ projects it.
     `recordTournamentMatch`, all in one transaction. The transaction starts
     with one conditional update that claims the match (`claimArenaMatch`), so
     of two presenters who post one match at once, one lands it and the other
-    gets a 409, on SQLite and Postgres alike. A failure rolls the claim back,
+    gets a 409. A failure rolls the claim back,
     so the match waits again and the presenter can replay it.
 - **Limits.** The arena runs in one browser, one match at a time. A bracket of
   `n` entrants plays `n - 1` matches. The match runs with the presenter's
@@ -759,7 +793,7 @@ Every change to class activities keeps these rules.
 |---|---|
 | Suite rebuilds | `makeWorkerManifestJSON(preserving:)` copies the decoded manifest and replaces only the suite (#1655), so `activity` survives every rebuild without being named; the create paths, which build from nothing, pass it. `AssignmentHelpersManifestTests` pins the round trip. This is the same trap as `languageDeclared`. |
 | Surgical edits | `setManifestActivity` is a `mutateManifest` edit like `setManifestMinimumRunnerVersion`: a typed edit of the decoded manifest, stored with the stable encoder, so no other field is touched. |
-| Old runners | `runnerSanitized()` drops the block. `RunnerActivityGate` keeps a match job away from a runner not advertising the source's token — `activity-match` for a bot, `activity-opponent-submission` for a hill and for a tournament's paired match (the same contract), `activity-matrix` for a round robin and for tests-and-code (the same contract); a new opponent source adds a FIELD to `JobOpponent` (or a list of them, `Job.opponents`) and a token to `requiredRunnerCapability`, never an enum the runner decodes. A runner's report may carry `matches`; a server reads them optionally. |
+| Old runners | `runnerManifest()` drops the block. `RunnerActivityGate` keeps a match job away from a runner not advertising the source's token — `activity-match` for a bot, `activity-opponent-submission` for a hill and for a tournament's paired match (the same contract), `activity-matrix` for a round robin and for tests-and-code (the same contract); a new opponent source adds a FIELD to `JobOpponent` (or a list of them, `Job.opponents`) and a token to `requiredRunnerCapability`, never an enum the runner decodes. A runner's report may carry `matches`; a server reads them optionally. |
 | Browser grading | A bot challenge and a bracket entrant's practice run may be browser-graded: the browser runner stages the bot (not grader-only) and the match seed. A champion or classmates opponent plus `gradingMode: browser` is refused at every door that refuses `graderOnlyFiles`. A `bestMetric` assignment may be browser-graded; the metric rides the same collection. |
 | Visibility, opponent and window edits | `withLeaderboardVisibility` / `withOpponentFile` / `withWindow` / `withComposite` / `withRunsPerGroup` each rebuild the block from the stored one, so no surface's edit can drop another's field — one rule for every rebuild. A new field of the block passes through all of them. The edit page's kind select carries the stored block forward when the kind is unchanged. |
 | Setup cache | The key hashes the manifest. Assignments without `activity` keep their key. |

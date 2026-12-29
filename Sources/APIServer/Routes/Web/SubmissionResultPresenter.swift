@@ -10,6 +10,21 @@ import Fluent
 import Foundation
 import Vapor
 
+/// The points cell of one result row, always as "earned / possible"
+/// (UI audit #3424, finding 2): "2 / 2 pts" on a pass, "0 / 2 pts" on a fail,
+/// an error or a skip, and "1.5 / 2 pts" for partial credit (#548), so one
+/// number never means points earned on one row and points possible on the
+/// next. A weighted assignment labels every row, 1-point tests included. An
+/// unweighted one labels only partial credit, because there every test is
+/// worth 1 point and the mark already says whether it was earned.
+func outcomePointsLabel(_ outcome: TestOutcome, weighted: Bool) -> String? {
+    let isPartial = outcome.score > 0 && outcome.score < 1
+    guard weighted || isPartial else { return nil }
+    let earned = formatPoints(outcome.score * Double(outcome.points))
+    let unit = outcome.points == 1 ? "pt" : "pts"
+    return "\(earned) / \(outcome.points) \(unit)"
+}
+
 /// Groups a flat outcome list into per-section buckets for the student
 /// submission view.  Sections are emitted in `sections` order; an
 /// outcome whose originating entry had no `sectionID` (or a stale one)
@@ -62,14 +77,7 @@ func maskedSecretRows(_ outcomes: [TestOutcome], weighted: Bool) -> [OutcomeRow]
             case .error: ("Error", "error")
             case .timeout: ("Timeout", "timeout")
             }
-        let pointsLabel: String? = {
-            if outcome.score > 0, outcome.score < 1 {
-                let earned = formatPoints(outcome.score * Double(outcome.points))
-                let unit = outcome.points == 1 ? "pt" : "pts"
-                return "\(earned) / \(outcome.points) \(unit)"
-            }
-            return weighted && outcome.points > 1 ? "\(outcome.points) pts" : nil
-        }()
+        let pointsLabel = outcomePointsLabel(outcome, weighted: weighted)
         return OutcomeRow(
             testName: "hidden test \(index + 1)",
             tier: TestTier.secret.rawValue,
@@ -229,15 +237,21 @@ extension WebRoutes {
             processed.secretOutcomes = collection.outcomes.filter { $0.tier == .secret }
         }
 
-        // Grade spans every tier (matches `gradePercentFromCollectionJSON` on
+        // Grade spans every tier (matches `CollectionGradeFields.gradePercent` on
         // the dashboard); only the itemized rows are tier-filtered.
         processed.buildFailed = collection.buildStatus == .failed
         processed.compilerOutput = collection.compilerOutput
         processed.warnings = collection.warnings
         processed.passCount = collection.passCount
-        processed.failCount = collection.failCount
-        processed.errorCount = collection.errorCount
-        processed.timeoutCount = collection.timeoutCount
+        // The count tiles partition the tests (#3007, finding 2): a test
+        // skipped behind a failed prerequisite carries a `fail` status, so it
+        // is counted as skipped and not as failed too. Counted over every tier,
+        // like the grade, because the masked secret rows are on the page too.
+        let tiles = ResultCountTiles(collection: collection)
+        processed.failCount = tiles.failed
+        processed.errorCount = tiles.errors
+        processed.timeoutCount = tiles.timedOut
+        processed.skippedCount = tiles.skipped
         processed.totalTests = collection.totalTests
         processed.executionTimeMs = collection.executionTimeMs
         processed.totalPoints = collection.totalPoints
@@ -269,9 +283,6 @@ extension WebRoutes {
                 viewerIsStaff: viewer.isStaff
             )
         }
-        // Counted from the rendered rows: "skipped" is a short-result pattern
-        // rather than a status, so the collection cannot report it.
-        processed.skippedCount = processed.outcomes.count(where: \.isSkipped)
         // Open the first failure's output and leave the rest closed.
         if let first = processed.outcomes.firstIndex(where: {
             $0.status != "pass" && !$0.isSkipped && $0.longResult != nil
@@ -345,19 +356,7 @@ extension WebRoutes {
             let isPass = (outcome.status == .pass)
             return (!wasPass && isPass, wasPass && !isPass)
         }()
-        // Partial credit (#548): when a test earned a fraction of its points
-        // (0 < score < 1, typically a script that emitted an explicit footer
-        // `score`), surface it as "1.5 / 2 pts" so the student sees the credit
-        // even though the status badge reads Fail. Full credit / no credit keep
-        // the plain weight label, shown only on weighted assignments.
-        let pointsLabel: String? = {
-            if outcome.score > 0, outcome.score < 1 {
-                let earned = formatPoints(outcome.score * Double(outcome.points))
-                let unit = outcome.points == 1 ? "pt" : "pts"
-                return "\(earned) / \(outcome.points) \(unit)"
-            }
-            return weighted && outcome.points > 1 ? "\(outcome.points) pts" : nil
-        }()
+        let pointsLabel = outcomePointsLabel(outcome, weighted: weighted)
         // Surface the instructor hint only on a genuine failure (not pass, not
         // a skipped/blocked test — there the blocker message is the guidance).
         // Hints are shown for failing release rows too, even before the deadline.
@@ -464,7 +463,9 @@ extension WebRoutes {
         let secretReveal = decorations.secretReveal
         let overrideGradePercent = decorations.overrideGradePercent
         let badges = decorations.badges
-        let isPending = submission.statusValue == .pending || submission.statusValue == .assigned
+        // The one definition of "waiting" (`SubmissionStatus.awaitsResult`),
+        // shared with the state poller, so the page and the poll agree.
+        let isPending = submission.statusValue?.awaitsResult ?? false
         let isBrowserComplete = false  // browser submissions now go straight to "complete"
         let pathExt = URL(fileURLWithPath: submission.zipPath).pathExtension.lowercased()
         let nameExt = (submission.filename ?? "").lowercased()
@@ -536,23 +537,15 @@ private func classGoalCoverageSummary(_ row: (any ClassGoalSnapshot)?) -> String
     return coverageFoundSummary(covered: covered, total: required)
 }
 
-/// Loads an assignment's class-goal achievements joined with their latest
-/// `APIAchievementResult` snapshot, for the student-facing "Achievements"
-/// section.  Returns `[]` when the manifest carries no class goals.  Takes the
-/// caller's already-decoded manifest (#1128) instead of re-fetching the setup.
-/// For an activity that runs per lab group, the goals show the progress of
-/// `userID`'s lab (docs/lab-groups.md, slice 5).
-func loadClassGoalViews(
-    testSetupID: String, props: TestProperties?, userID: UUID?, on db: any Database
-) async throws -> [ClassGoalView] {
-    guard let props else { return [] }
-    let goals = props.achievements.filter(\.isClassGoal)
-    guard !goals.isEmpty else { return [] }
-
-    let rowByAchievement = try await LabGoalGroups.snapshots(
-        testSetupID: testSetupID, props: props, userID: userID, on: db)
-
-    return goals.map { goal in
+/// The "Achievements" section's rows for `goals` (the manifest's class
+/// goals), from their snapshots by achievement, already read. A goal with no
+/// snapshot yet shows no progress.
+func classGoalViews(
+    goals: [Achievement], snapshots rowByAchievement: [String: any ClassGoalSnapshot]
+)
+    -> [ClassGoalView]
+{
+    goals.map { goal in
         let row = rowByAchievement[goal.id]
         let progress = row?.progress ?? 0
         let rewardLabel: String
@@ -579,6 +572,48 @@ func loadClassGoalViews(
 
 // Internal (was private): built here, consumed by `submissionPage` in
 // WebRoutes+Submission.swift.
+/// The result page's count tiles, as one partition of the tests: every test is
+/// in exactly one of passed, failed, errors, timed out and skipped (UI audit
+/// #3007, finding 2). A dependency skip carries a `fail` status, so the
+/// collection's own counts would show it twice. A collection stored without
+/// its outcomes keeps its own counts, with nothing skipped.
+struct ResultCountTiles: Equatable {
+    var failed: Int
+    var errors: Int
+    var timedOut: Int
+    var skipped: Int
+
+    init(collection: TestOutcomeCollection) {
+        guard !collection.outcomes.isEmpty else {
+            self.init(
+                failed: collection.failCount, errors: collection.errorCount,
+                timedOut: collection.timeoutCount, skipped: 0)
+            return
+        }
+        var tiles = ResultCountTiles(failed: 0, errors: 0, timedOut: 0, skipped: 0)
+        for outcome in collection.outcomes {
+            if outcome.status != .pass, parseSkip(shortResult: outcome.shortResult).isSkipped {
+                tiles.skipped += 1
+                continue
+            }
+            switch outcome.status {
+            case .pass: break
+            case .fail: tiles.failed += 1
+            case .error: tiles.errors += 1
+            case .timeout: tiles.timedOut += 1
+            }
+        }
+        self = tiles
+    }
+
+    init(failed: Int, errors: Int, timedOut: Int, skipped: Int) {
+        self.failed = failed
+        self.errors = errors
+        self.timedOut = timedOut
+        self.skipped = skipped
+    }
+}
+
 /// All values derived from decoding & filtering the chosen
 /// `TestOutcomeCollection`.  Bundled into a struct so the per-helper signatures
 /// stay readable.
@@ -589,16 +624,14 @@ struct ProcessedCollection {
     var warnings: [String]
     var outcomes: [OutcomeRow]
     var passCount: Int
-    /// The other three outcome states, for the count tiles.  Deliberately the
-    /// four states `TestOutcomeStatus` actually has — "skipped" is derived from
-    /// a short-result pattern, not a status, so it is not a tile.
+    /// The other count tiles (`ResultCountTiles`): tests that ran and failed,
+    /// errored or timed out. A test skipped behind a failed prerequisite is in
+    /// none of them.
     var failCount: Int
     var errorCount: Int
     var timeoutCount: Int
-    /// Rows whose short result matches the dependency-skip pattern.  Unlike the
-    /// other three this is not a `TestOutcomeStatus` — it is derived per row —
-    /// so it is counted from the rendered rows rather than read off the
-    /// collection.
+    /// Tests whose short result matches the dependency-skip pattern, over
+    /// every tier. Not a `TestStatus`: it is derived per outcome.
     var skippedCount: Int
     var totalTests: Int
     var totalPoints: Int

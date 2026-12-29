@@ -7,7 +7,7 @@ name: Mirror CI images
 # noble line once SwiftLint publishes a bundle that runs on resolute.
 #
 # Mirrors the Docker Hub images our CI jobs run in (swift:6.4-resolute job
-# container, postgres:16 service) into GHCR, so the test workflows never
+# container, postgres service) into GHCR, so the test workflows never
 # pull from registry-1.docker.io at job time.
 # Unauthenticated Docker Hub pulls from shared Actions runner IPs are
 # rate-limited and were the single largest source of red CI on main
@@ -27,9 +27,9 @@ name: Mirror CI images
 # derived image is a plain single-arch (amd64 — all Actions runners) build.
 #
 # When the toolchain pin changes (e.g. swift:6.5), add the new tag here and
-# in ci-image/Dockerfile's BASE_IMAGE default FIRST, run this workflow, and
-# only then point swift-tests.yml / test-coverage.yml / docker-build.yml at
-# the new mirrored tags.
+# in ci-image/Dockerfile's BASE_IMAGE default (tag and digest) FIRST, run
+# this workflow, and only then point swift-tests.yml / test-coverage.yml /
+# docker-build.yml at the new mirrored tags.
 
 on:
   schedule:
@@ -45,9 +45,9 @@ on:
       - ".github/workflows/mirror-images.yml"
       - ".github/docker/ci-image/**"
 
-permissions:
-  contents: read
-  packages: write
+# Write scopes are granted per job, not here, so a job added later starts
+# with none (OpenSSF Scorecard TokenPermissions).
+permissions: {}
 
 concurrency:
   group: mirror-ci-images
@@ -55,6 +55,9 @@ concurrency:
 
 jobs:
   mirror:
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     # 60, not 30: the derived-image build apt-installs a heavy set (r-base,
     # python3-pandas, python3-matplotlib, and now nodejs/npm's ~40-package
@@ -67,10 +70,12 @@ jobs:
     timeout-minutes: 60
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Log in to GHCR
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -97,6 +102,10 @@ jobs:
           mirror docker.io/library/swift:6.4-resolute swift:6.4-resolute
           mirror docker.io/library/swift:6.4-noble swift:6.4-noble
           mirror docker.io/library/postgres:16 postgres:16
+          # 16 stays as the starting point of the upgrade test
+          # (db-major-upgrade.yml), which moves a 16 cluster to 18. Drop it
+          # with that test's next bump.
+          mirror docker.io/library/postgres:18 postgres:18
 
       - name: Build and push the derived CI test image
         # After the mirror step on purpose: the derived image builds FROM the
@@ -106,6 +115,15 @@ jobs:
           owner="$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')"
           base="ghcr.io/${owner}/chickadee/swift:6.4-resolute"
           dst="ghcr.io/${owner}/chickadee/swift-ci:6.4-resolute"
+          # Build FROM the digest just mirrored, not the tag: the tag can move
+          # between this read and the build, a digest cannot.
+          digest="$(docker buildx imagetools inspect "${base}" --format '{{json .Manifest}}' \
+            | python3 -c 'import json,sys; print(json.load(sys.stdin)["digest"])')"
+          case "$digest" in
+            sha256:????????????????????????????????????????????????????????????????) ;;
+            *) echo "::error::No registry digest for ${base}: '${digest}'."; exit 1 ;;
+          esac
+          base="${base}@${digest}"
           echo "Building ${dst} from ${base}"
           for attempt in 1 2 3 4 5; do
             if docker buildx build \

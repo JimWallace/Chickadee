@@ -1,6 +1,6 @@
 # Visual regression harness (#1136)
 
-Boots a real `chickadee-server` on an ephemeral SQLite DB, seeds a course +
+Boots a real `chickadee-server` on a throwaway Postgres database, seeds a course +
 assignment + student + pending submission over the real HTTP API, screenshots
 the key pages in **both** colour schemes with Chromium, and diffs the PNGs
 against the committed baselines in `baselines/`.
@@ -17,7 +17,7 @@ One representative per page-anatomy family (see "Page archetypes" in
 `docs/ui-design.md`): `login`, `student-dashboard`, `student-submit`,
 `submission-pending`, `submission-graded`, `student-account`, `error-404`,
 `instructor-assignments`, `instructor-students`, `instructor-slip-days`,
-`admin-dashboard`, `admin-users`, `admin-alerts`, `admin-course-new`,
+`admin-dashboard`, `admin-users`, `admin-alerts`, `admin-deployment`, `admin-course-new`,
 `admin-course`, `composite-leaderboard`, `composite-tile` — each
 as `--light` and `--dark`. Page names are the baseline filenames; the list
 lives in `pages.mjs`, shared by the capture and the a11y scan so the two
@@ -55,6 +55,23 @@ The fixture suite is weighted and spans three tiers on purpose: points labels
 render only on a weighted assignment, and the masked hidden-test block only
 when secret tests exist. A single unweighted public test draws neither.
 
+## The Deployment page
+
+`admin-deployment` reads the deploy daemon's state folder, which a test
+server does not have. `run-visual.sh` and `run-a11y.sh` copy `deploy-state/`
+(a fixed `status.json` and `history.jsonl`) into the run's temporary folder,
+add an empty `requests/`, and point the existing `CHICKADEE_DEPLOY_STATE_DIR`
+at it. The history holds image digests and a log path on purpose: a list
+fixture with only short strings never tests the row's edges.
+
+## Layout assertions
+
+Before the screenshots, `capture.mjs` checks every page at 320 px for a
+sideways page scroll. At 320 and 1280 px it also checks that no text runs past
+the edge of its table cell, unless an element between them scrolls or clips.
+A fixed-layout table clips, so an overrun there never scrolls the page; this
+is the check that sees it, on pages with or without a baseline.
+
 ## Running locally
 
 ```bash
@@ -64,17 +81,27 @@ npm ci
 ./run-visual.sh
 ```
 
+The server runs on a throwaway Postgres database, the same way as the editor
+smoke harness (`Tools/editor-smoke-test/README.md`), so a local Postgres must
+be running.
+
 Exit 1 on drift, with `*.diff.png` / `*.actual.png` evidence. In CI
 (`visual-regression.yml`, path-filtered, not a required check) the evidence
 uploads as the `visual-diffs` artifact.
 
+The path filter can miss a change that alters a page from outside its paths.
+So the same job also runs each Thursday on `main`, against the baselines that
+`main` carries. A red run there files one issue labelled
+`scheduled-check-failed` (key `visual-main`) with a brief, and the next green
+run closes it. The weekly digest lists the newest scheduled run.
+
 ## When the check fails on a PR
 
-`.github/workflows/visual-diff-explainer.yml` then comments on the PR with
-one row per changed page: what changed, and whether the PR's UI diff explains
-it (`intended`), does not (`regression`) or cannot be told (`unclear`). It
-reads the `visual-diffs` artifact and the PR's own baselines. It is a report:
-the baselines still change only when a person regenerates them.
+Download the `visual-diffs` artifact and compare each `*.diff.png` with the
+PR's UI diff: is each change intended, a regression, or unclear? A model
+workflow used to post that comparison; it was removed in 2026-11 because it
+needed an API key. The baselines still change only when a person regenerates
+them.
 
 ## Captures for the UI audit
 
@@ -83,9 +110,8 @@ the baselines still change only when a person regenerates them.
 ```
 
 captures the pages in `pages.mjs` into `visual-captures/` at the repository root and does
-not compare. The `ui-audit` agent (`.claude/agents/ui-audit.md`) reads these
-screenshots; the monthly `ui-audit.yml` workflow runs this mode and passes
-the result to the agent.
+not compare. The `ui-audit` agent (`.claude/agents/ui-audit.md`) runs this
+mode in a session and reads the screenshots.
 
 ## Intentional UI change?
 

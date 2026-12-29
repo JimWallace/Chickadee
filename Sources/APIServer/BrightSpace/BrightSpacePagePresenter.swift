@@ -24,8 +24,6 @@ enum BrightSpacePagePresenter {
     struct Flashes {
         let success: String?
         let error: String?
-
-        static let none = Flashes(success: nil, error: nil)
     }
 
     /// How the active course's grade-sync identity is shown: the display
@@ -125,7 +123,9 @@ enum BrightSpacePagePresenter {
         // A TA reaches this tab, but the course-level actions are `.instructor`
         // (#2710). Hide what the handlers refuse; disconnect stays.
         let canManage =
-            try await evaluateCourseWrite(user: user, courseID: courseUUID, atLeast: .instructor, db: db).denial == nil
+            try await evaluateCourseWrite(
+                user: user, courseID: courseUUID, atLeast: CourseRoleFloor.brightSpaceBinding, db: db
+            ).denial == nil
         let facts = learnPageFacts(
             LearnFactsInput(
                 usesServiceAccount: application.brightSpaceUsesServiceAccount,
@@ -274,7 +274,7 @@ enum BrightSpacePagePresenter {
         // The rollups still power the per-assignment counts and the roster
         // panel; the page-level summary/readiness cards were removed from the
         // template in c747962, so those aggregates are discarded (#1114).
-        let (_, perSetupCounts) = try await syncSummary(courseUUID: courseUUID, setupIDs: setupIDs, on: db)
+        let (_, perSetupCounts) = try await syncSummary(setupIDs: setupIDs, on: db)
         let rows = assignmentRows(
             assignments: assignments, latestBySetup: latestBySetup,
             perSetupCounts: perSetupCounts, fmt: fmt)
@@ -311,7 +311,8 @@ enum BrightSpacePagePresenter {
                 syncDetailText: syncDetailText(
                     status: last?.status ?? "none", detail: last?.detail,
                     at: last?.attemptedAt.map { fmt.string(from: $0) }),
-                hasSyncError: last?.status == "error")
+                hasSyncError: last?.status == "error",
+                assignmentType: a.assignmentType)
         }
     }
 
@@ -356,11 +357,17 @@ enum BrightSpacePagePresenter {
 
     /// One student's most-recent grade-sync attempt for a test setup, used to
     /// dedupe the per-assignment counts down to distinct students.
-    private struct LatestSyncState {
+    struct LatestSyncState {
         var attemptedAt: Date
         var error: String?
         var syncedAt: Date?
         var pending: Bool
+    }
+
+    /// One student on one assignment: the unit the sync summary counts.
+    struct StudentKey: Hashable {
+        let setupID: String
+        let userID: UUID
     }
 
     /// Computes the per-assignment Synced/Failed rollup and the headline summary,
@@ -370,51 +377,11 @@ enum BrightSpacePagePresenter {
     /// grade push; a no-submission student's grade rides on the override row, so
     /// that row's state is used when no result covers them.
     static func syncSummary(
-        courseUUID: UUID,
         setupIDs: [String],
         on db: any Database
     ) async throws -> (BrightspaceSyncSummary, [String: SetupSyncCounts]) {
         // (setupID, userID) → that student's most-recent sync state.
-        struct StudentKey: Hashable {
-            let setupID: String
-            let userID: UUID
-        }
-        var latestByStudent: [StudentKey: LatestSyncState] = [:]
-
-        // Map each student submission to its (setup, student) so a result row
-        // resolves to the student whose grade it carries.
-        let submissions =
-            setupIDs.isEmpty
-            ? []
-            : try await APISubmission.query(on: db)
-                .filter(\.$testSetupID ~~ setupIDs)
-                .filter(\.$kind == APISubmission.Kind.student)
-                .all()
-        var keyBySubmissionID: [String: StudentKey] = [:]
-        for submission in submissions {
-            if let id = submission.id, let userID = submission.userID {
-                keyBySubmissionID[id] = StudentKey(setupID: submission.testSetupID, userID: userID)
-            }
-        }
-
-        // Keep each student's latest result row (highest `receivedAt`).
-        let submissionIDs = Array(keyBySubmissionID.keys)
-        let results =
-            submissionIDs.isEmpty
-            ? []
-            : try await APIResult.query(on: db)
-                .filter(\.$submissionID ~~ submissionIDs)
-                .all()
-        for result in results {
-            guard let key = keyBySubmissionID[result.submissionID] else { continue }
-            let received = result.receivedAt ?? Date.distantPast
-            if let existing = latestByStudent[key], existing.attemptedAt >= received { continue }
-            latestByStudent[key] = LatestSyncState(
-                attemptedAt: received,
-                error: result.brightspaceSyncError,
-                syncedAt: result.brightspaceSyncedAt,
-                pending: result.brightspaceSyncPending == true)
-        }
+        var latestByStudent = try await latestResultSyncStates(setupIDs: setupIDs, on: db)
 
         // Override-only students (no submissions) — their grade rides on the
         // override row. Skip any already covered by a result row: the latest

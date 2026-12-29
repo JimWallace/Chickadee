@@ -5,6 +5,7 @@
 // All routes here require admin role (enforced in routes.swift).
 //
 //   GET  /admin                              → AdminPage  (the admin Overview)
+//   GET  /admin/users?page=N&q=…             → AdminUsersPage (one bounded page, #2829)
 //   POST /admin/users/:id/role               → change a user's role
 //   POST /admin/courses/:courseID/copy       → duplicate course (setups + assignments, no enrolments)
 
@@ -70,6 +71,11 @@ struct AdminRoutes: RouteCollection {
         admin.get("github", use: githubPage)
         admin.get("github", "callback", use: githubCallback)
         admin.post("github", "delete", use: deleteGitHubApp)
+        admin.get("deployment", use: deploymentPage)
+        admin.post("deployment", "approve", use: approveDeployment)
+        admin.post("deployment", "mode", use: setDeploymentMode)
+        admin.post("deployment", "pause", use: pauseDeployment)
+        admin.post("deployment", "resume", use: resumeDeployment)
     }
 
     // MARK: - GET /admin
@@ -114,13 +120,17 @@ struct AdminRoutes: RouteCollection {
         // first paint; the client swaps windows / polls via GET /admin/activity.
         let activityChart = try await UserActivityChartService.chartData(
             window: .day, on: req.db)
+        // Cached for a minute; never throws, so the page renders whatever
+        // the database answers (DatabaseProfileService).
+        let database = await DatabaseProfileService.snapshot(app: req.application)
 
         return HTMLResponse {
             AdminPage(
                 page: PageRequestContext(request: req),
                 workers: workerRows.map(AdminRunnerRow.init),
                 courses: courseRows,
-                activityChart: activityChart
+                activityChart: activityChart,
+                database: database
             )
         }
     }
@@ -141,34 +151,47 @@ struct AdminRoutes: RouteCollection {
 
     // MARK: - GET /admin/users
 
+    /// One bounded page of people (#2829): `?page=N`, 1-based.
     @Sendable
     func usersPage(req: Request) async throws -> HTMLResponse<AdminUsersPage> {
-        let userRows = try await fetchUserRows(on: req.db, viewerID: req.auth.get(APIUser.self)?.id)
+        let directory = try await AdminUserDirectory.page(
+            requestedUsersPage(req) ?? 1, search: req.query[String.self, at: "q"], on: req.db)
+        let userRows = try await pagedUserRows(directory, viewerID: req.auth.get(APIUser.self)?.id, on: req.db)
         return HTMLResponse {
             AdminUsersPage(
                 page: PageRequestContext(request: req),
                 users: userRows,
-                userCount: userRows.count,
-                adminCount: userRows.count(where: { $0.role == UserRole.admin.rawValue })
+                userCount: directory.total,
+                adminCount: directory.adminCount,
+                pager: AdminUsersPager(directory)
             )
         }
     }
 
     // MARK: - GET /admin/users-data
     //
-    // JSON feed backing the Users tab's auto-refresh poll.  Returns the same
-    // rows `usersPage` renders so the client can repaint the table in place.
-    // Polls send the `X-Background-Refresh` header so they don't count as
-    // session activity (see UserActivityMiddleware).
+    // Feed backing the Users tab's auto-refresh poll. Polls send the
+    // `X-Background-Refresh` header so they don't count as session activity
+    // (see UserActivityMiddleware).
 
-    /// Two representations, one query: `?fragment=rows` renders `UserRows`
-    /// — the SAME view the page renders, so the poll cannot drift from the
-    /// page — and anything else keeps the JSON array unchanged for other
-    /// consumers.
+    /// Two representations: `?fragment=rows` renders `UserRows` — the SAME
+    /// view the page renders, so the poll cannot drift from the page — for
+    /// one bounded page (`?page=N`, default 1, and `?q=` to search, #2829).
+    /// Anything else is the JSON array. With no `page` and no `q` it is every
+    /// user, in the old order, as before, for other consumers. With either it
+    /// is that one page (new in #2829).
     @Sendable
     func usersData(req: Request) async throws -> Response {
-        let rows = try await fetchUserRows(on: req.db, viewerID: req.auth.get(APIUser.self)?.id)
-        guard req.query[String.self, at: "fragment"] == "rows" else {
+        let viewerID = req.auth.get(APIUser.self)?.id
+        let wantsRows = req.query[String.self, at: "fragment"] == "rows"
+        let requestedPage = requestedUsersPage(req)
+        let search = AdminUserDirectory.normalizedSearch(req.query[String.self, at: "q"])
+        if !wantsRows && requestedPage == nil && search == nil {
+            return try await fetchAllUserRows(on: req.db, viewerID: viewerID).encodeResponse(for: req)
+        }
+        let directory = try await AdminUserDirectory.page(requestedPage ?? 1, search: search, on: req.db)
+        let rows = try await pagedUserRows(directory, viewerID: viewerID, on: req.db)
+        guard wantsRows else {
             return try await rows.encodeResponse(for: req)
         }
         let csrfToken = PageRequestContext(request: req).csrfToken
@@ -176,10 +199,26 @@ struct AdminRoutes: RouteCollection {
         return Response.pollFragment(html: html, csrfToken: csrfToken, for: req)
     }
 
+    /// The `page` query value, or nil when the request names none or one that
+    /// is not a number.
+    private func requestedUsersPage(_ req: Request) -> Int? {
+        req.query[Int.self, at: "page"]
+    }
+
+    /// The rows for one bounded page. The staff set is read for this page's
+    /// users only, so its `IN` list is at most one page long.
+    private func pagedUserRows(
+        _ directory: AdminUserDirectoryPage, viewerID: UUID?, on db: any Database
+    ) async throws -> [AdminUserRow] {
+        let staff = try await AvatarStore.courseStaff(among: directory.users.compactMap(\.id), on: db)
+        return try await userRows(for: directory.users, staff: staff, viewerID: viewerID, on: db)
+    }
+
     /// Loads every user, ordered most-recently-seen first (NULL last_seen
     /// rows sink to the bottom, then username, then join date), and maps
-    /// them to the wire/template row shape.
-    private func fetchUserRows(on db: any Database, viewerID: UUID?) async throws -> [AdminUserRow] {
+    /// them to the wire/template row shape. Only the unpaged JSON feed reads
+    /// this; the page and its poll read `AdminUserDirectory.page`.
+    private func fetchAllUserRows(on db: any Database, viewerID: UUID?) async throws -> [AdminUserRow] {
         let users = try await APIUser.query(on: db)
             .all()
             .sorted { lhs, rhs in
@@ -203,9 +242,18 @@ struct AdminRoutes: RouteCollection {
                 return lhsCreated < rhsCreated
             }
 
+        // Every user is on this list, so the staff set is read whole rather
+        // than through an IN list of every user ID (#2777).
+        let staff = try await AvatarStore.allCourseStaff(on: db)
+        return try await userRows(for: users, staff: staff, viewerID: viewerID, on: db)
+    }
+
+    /// Maps users to the wire/template row shape, in the order given.
+    private func userRows(
+        for users: [APIUser], staff: Set<UUID>, viewerID: UUID?, on db: any Database
+    ) async throws -> [AdminUserRow] {
         // This list belongs to no one course, so the staff ring means "teaches
         // somewhere", as on the account page (docs/student-wardrobe.md).
-        let staff = try await AvatarStore.courseStaff(among: users.compactMap(\.id), on: db)
         var rows: [AdminUserRow] = []
         for user in users {
             // Each person's own seeded bird, the one their account page shows.
@@ -400,7 +448,10 @@ struct AdminRoutes: RouteCollection {
             _ = try await monitor.dispatchTestAlert(application: req.application)
             return req.redirect(to: adminNoticeRedirect("/admin/alerts", ok: "Test alert dispatched to webhook."))
         } catch {
-            return req.redirect(to: adminNoticeRedirect("/admin/alerts", error: "Test alert failed: \(error)"))
+            req.logger.warning("Test alert dispatch failed: \(error)")
+            return req.redirect(
+                to: adminNoticeRedirect(
+                    "/admin/alerts", error: "The test alert was not delivered. Check the webhook URL and try again."))
         }
     }
 
@@ -473,17 +524,16 @@ struct AdminRoutes: RouteCollection {
         let deletedUsername = user.username
         let deletedRole = user.role
 
-        // The columns that name a user with NO foreign key on either backend
-        // are cleared here, before the row goes (docs/operational-diagnostics.md
-        // "User-row foreign-key cascade"). Every other reference is a declared
-        // FK, which both backends enforce: SQLite because `configureDatabase`
-        // turns foreign keys on. `UserReferenceScanTests` lists the FK-less
+        // The columns that name a user with NO foreign key are cleared here,
+        // before the row goes (docs/operational-diagnostics.md "User-row
+        // foreign-key cascade"). Every other reference is a declared FK.
+        // `UserReferenceScanTests` lists the FK-less
         // columns, so a new one must be cleared here or kept on purpose there
         // (#1808).
         //
         // `class_achievements.user_id` and `submissions.retested_by_user_id`
-        // gained an FK on Postgres only (`AddUserFKConstraints`); SQLite cannot
-        // add one after the fact, so both are cleared here for both backends.
+        // gained their FKs late (`AddUserFKConstraints`), and the cleanup from
+        // before that, when SQLite could not add them, agrees with them.
         try await APIClassAchievement.query(on: req.db)
             .filter(\.$userID == uuid)
             .delete()
@@ -548,11 +598,9 @@ func adminNoticeRedirect(_ path: String, ok: String? = nil, error: String? = nil
 
 func assignmentCountsByCourse(on db: any Database) async throws -> [UUID: Int] {
     // DB-side grouped COUNT rather than loading every assignment row into
-    // memory and tallying in Swift. Falls back to the in-memory tally on the
-    // (currently nonexistent) non-SQL driver.
+    // memory and tallying in Swift.
     guard let sql = db as? (any SQLDatabase) else {
-        let assignments = try await APIAssignment.query(on: db).all()
-        return assignments.reduce(into: [:]) { $0[$1.courseID, default: 0] += 1 }
+        throw AppError.internalFailure(reason: "The assignment counts need a SQL database.")
     }
 
     let rows = try await sql.select()

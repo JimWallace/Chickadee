@@ -9,11 +9,16 @@ This is a complete, one-row-per-tool inventory of the MCP capability surface,
 walked from the live registry (`MCPToolCatalog.live`,
 `Sources/APIServer/MCP/Transport/MCPServerRegistration.swift`) down to each
 tool's handler. As of the 2026-07 refresh (plus `delete_support_file`) the content catalog
-registers **54 tools** (the table below plus the six-tool addendum), and a second,
-admin-only diagnostic surface (`AdminMCPToolCatalog.live`) registers
+registered **54 tools** (the table below plus the six-tool addendum), and a second,
+admin-only diagnostic surface (`AdminMCPToolCatalog.live`) registered
 **20 read-only tools** — inventoried in the addendum. The registries are the
 source of truth; a census re-count is required whenever either changes
 (remediation P2-3).
+
+> **Note (2026-11):** the per-tool table stops at the 2026-07 refresh. At
+> v0.5.854 `MCPToolCatalog.live` registered 71 content tools; the 17 added by
+> then are not yet inventoried here. `begin_upload` (73 tools) has its row. The
+> admin count (20) is current.
 
 ## How to read this table
 
@@ -39,14 +44,16 @@ source of truth; a census re-count is required whenever either changes
 | `list_courses` | `ListCoursesTool.swift:23` | — | eligible-only → enrolled filter | `APICourseEnrollment`, `APICourse` | enrolled courses (code, name, term, key) |
 | `list_course_sections` | `CourseSectionTools.swift:38` | `courseCode` | course-enrol | `APICourse`, `APICourseSection` | section list |
 | `list_assignments` | `ListAssignmentsTool.swift:30` | `courseCode` | course-enrol (`:89`) | `APICourse`, `APIAssignment` | assignment list (id, title, state) |
-| `get_assignment` | `GetAssignmentTool.swift:39` | `assignmentPublicID` | course-enrol (`:87`) | `APIAssignment`, `APICourseSection` | metadata, grading mode, section |
-| `get_suite` | `GetSuiteTool.swift:79` | `assignmentPublicID` | course-enrol (`:187`) | `APITestSetup` manifest + zip | full suite: script bodies, family specs, checks |
+| `get_assignment` | `GetAssignmentTool.swift:39` | `assignmentPublicID` | course-enrol (`:87`) | `APIAssignment`, `APICourseSection`, `APITestSetup` manifest | metadata, grading mode, section, GitHub submission setting (read-only) |
+| `get_suite` | `GetSuiteTool.swift:79` | `assignmentPublicID` | course-enrol (`:187`) | `APITestSetup` manifest + zip; the solution notebook's definition names (anchors only) | full suite: script bodies, notebook-cell anchors, family specs, checks |
 | `get_notebook` | `GetNotebookTool.swift:32` | `assignmentPublicID` | course-enrol (`:62`) | `APITestSetup` starter notebook | starter `.ipynb` |
 | `get_solution` | `GetSolutionTool.swift:34` | `assignmentPublicID` | course-enrol (`:68`) | validation/solution submission (`kind==.validation`) | **reference solution `.ipynb`** |
 | `get_support_files` | `GetSupportFilesTool.swift:53` | `assignmentPublicID` | course-enrol (`:111`) | `APITestSetup` zip helper files | support file bodies |
 | `get_global_inputs` | `GetGlobalInputsTool.swift:27` | `assignmentPublicID` | course-enrol (`:78`) | `APITestSetup` manifest (inputs) | global + section inputs |
 | `get_achievements` | `GetAchievementsTool.swift:25` | `assignmentPublicID` | course-enrol (`:61`) | `APITestSetup` manifest (achievements) | composable awards (built-in defaults until curated) |
+| `get_course_achievements` | `CourseAchievementsTools.swift:31` | `courseCode` | course-enrol (`:48`) | `APICourse.achievements` | course achievements; no ledger, no student |
 | `preview_personalization` | `PreviewPersonalizationTool.swift:53` | `assignmentPublicID` | course-enrol (`:116`) + eligible (`:161`) | manifest; runs `python3` eval subprocess | per-seed resolved values |
+| `check_assignment` | `CheckAssignmentTool.swift:39` | `assignmentPublicID` | course-enrol (`:78`) | manifest; starter notebook; support-file names (setup zip listing); validation, variant (`kind==.validation`) and starter (`kind==.starterValidation`) results via `MCPStudentDataBoundary`; runs the expression eval subprocess per variant seed | authoring-check findings (script filenames, failing test names, expression errors; no script bodies) |
 | `validate_assignment` | `ValidateAssignmentTool.swift:36` | `assignmentPublicID` | course-enrol (`:82`) | enqueues validation run; reads `validationStatus` | passed/failed/no-runner |
 | `get_validation_result` | `GetValidationResultTool.swift:69` | `assignmentPublicID` | course-enrol (`:113`) | validation submission + its `APIResult` only | per-test outcomes (no student identity) |
 
@@ -61,9 +68,10 @@ source of truth; a census re-count is required whenever either changes
 | `set_submission_mode` | `SetSubmissionModeTool.swift:36` | `assignmentPublicID` | course-enrol (`:76`) | `APITestSetup` manifest (submission mode) |
 | `set_assignment_language` | `SetAssignmentLanguageTool.swift:39` | `assignmentPublicID` | course-enrol (`:87`) | `APITestSetup` manifest (declared language) |
 | `set_assignment_concept` | `SetAssignmentConceptTool.swift` | `assignmentPublicID` | course-enrol write (instructor) | `APIAssignment` (`concept`: the lab concept for a wardrobe ring; authoring data, not student data) |
-| `set_activity` | `SetActivityTool.swift:16` | `assignmentPublicID` | course-enrol (`:96`) | `APITestSetup` manifest (activity block + seeded record achievement) |
+| `set_activity` | `SetActivityTool.swift:16` | `assignmentPublicID` | course-enrol (`:96`) | `APITestSetup` manifest (activity block + seeded record achievement); with `prepareReference`, one reference grading job per composite slot from the reference solution (owner pool) |
 | `run_tournament` | `RunTournamentTool.swift:16` | `assignmentPublicID` | course-enrol (`:88`) | on the owner pool (`ToolContext.mainDB`): new `tournament_runs` / `tournament_matches` rows; new `tournamentMatch` `APISubmission` rows (frozen copies of entrants' uploads, never a grade of record) |
-| `update_suite` | `UpdateSuiteTool.swift:46` | `assignmentPublicID` | course-enrol (`:116`) | `APITestSetup` manifest (suite metadata) |
+| `update_suite` | `UpdateSuiteTool.swift:46` | `assignmentPublicID` | course-enrol (`:116`) | `APITestSetup` manifest (suite metadata, cell pins) |
+| `begin_upload` | `BeginUploadTool.swift` | `courseCode` | course-enrol write (TA+) | `MCPUpload` row on the owner pool; the bytes arrive later at `PUT /mcp/uploads/:uploadID` with the upload token as a bearer header | uploadID, the upload URL, the single-use upload token, cap, expiry |
 | `author_script` | `AuthorScriptTool.swift:58` | `assignmentPublicID` + `filename` | course-enrol (`:194`) | **verbatim file into setup zip** (escape hatch — see below) |
 | `delete_suite_item` | `DeleteSuiteItemTool.swift:49` | `assignmentPublicID` + item | course-enrol (`:103`) | `APITestSetup` manifest + zip |
 | `delete_support_file` | `DeleteSupportFileTool.swift:49` | `assignmentPublicID` + `filename` | course-enrol (`:110`) | `APITestSetup` manifest + zip |
@@ -75,6 +83,7 @@ source of truth; a census re-count is required whenever either changes
 | `update_solution` | `UpdateSolutionTool.swift:39` | `assignmentPublicID` | course-enrol (`:90`) + eligible (`:94`) | **reference solution** submission |
 | `update_global_inputs` | `UpdateGlobalInputsTool.swift:38` | `assignmentPublicID` | course-enrol (`:113`) + eligible (`:118`) | `APITestSetup` manifest (inputs) |
 | `update_achievements` | `UpdateAchievementsTool.swift:35` | `assignmentPublicID` | course-enrol (`:81`) | `APITestSetup` manifest (achievements; display-only, no regrade/close) |
+| `update_course_achievements` | `CourseAchievementsTools.swift:67` | `courseCode` | course-enrol, TA+ (`:101`) | `APICourse.achievements` (no regrade) |
 | `update_section_variables` | `UpdateSectionVariablesTool.swift:35` | `assignmentPublicID` | course-enrol (`:115`) + eligible (`:118`) | `APITestSetup` manifest (section vars) |
 | `create_suite_section` | `SuiteSectionTools.swift:39` | `assignmentPublicID` | course-enrol (`:84`) | `APITestSetup` manifest (sections) |
 | `rename_suite_section` | `SuiteSectionTools.swift:115` | `assignmentPublicID` | course-enrol (`:164`) | `APITestSetup` manifest (sections) |
@@ -90,6 +99,8 @@ source of truth; a census re-count is required whenever either changes
 | `create_content_item` | `CourseContentItemTools.swift` | `courseCode` | course-enrol (`resolveCourseForWrite`, TA+) | new `APICourseContentItem` |
 | `update_content_item` | `CourseContentItemTools.swift` | content-item id | course-enrol (`authorizeCourseWriteAccess`, TA+) | `APICourseContentItem` |
 | `delete_content_item` | `CourseContentItemTools.swift` | content-item id | course-enrol (`authorizeCourseWriteAccess`, TA+) | `APICourseContentItem` |
+| `get_lecture_notebook` | `LectureNotebookTools.swift` | content-item id | course-enrol (`authorizeCourseAccess`) | `APICourseContentItem`, `APITestSetup` (read) |
+| `attach_content_item` | `CourseContentItemTools.swift` | content-item id + `assignmentPublicID` | course-enrol (`authorizeCourseWriteAccess`, TA+); assignment looked up in the item's course only | `APICourseContentItem` (`assignment_id`, `section_id`) |
 | `reorder_content_items` | `CourseContentItemTools.swift` | `courseCode` | course-enrol (`resolveCourseForWrite`, TA+) | `APICourseContentItem` order (`sort_order`) |
 
 ## Escape-hatch / general-capability audit
@@ -154,7 +165,7 @@ authorization chokepoints (pinned registry-wide by
 | `restore_assignment_version` | `RestoreAssignmentVersionTool.swift` | `assignmentPublicID`, version id | course-enrol write (TA+) | `APIAssignmentVersion`, `APITestSetup` | restored content; closes + revalidates via `finalizeContentEdit` |
 | `set_dataset` | `SetDatasetTool.swift` | `assignmentPublicID`, filename | course-enrol write (TA+) | `APITestSetup` manifest (`TestProperties.datasets`) | dataset specs after edit (file, sampleSize) |
 | `set_time_limit` | `SetTimeLimitTool.swift` | `assignmentPublicID` | course-enrol write (TA+) | `APITestSetup` manifest (`timeLimitSeconds`) | updated limit |
-| `set_minimum_runner_version` | `SetMinimumRunnerVersionTool.swift` | `assignmentPublicID` | course-enrol write (TA+) | `APIAssignmentRequirement` | updated requirement |
+| `set_minimum_runner_version` | `SetMinimumRunnerVersionTool.swift` | `assignmentPublicID` | course-enrol write (TA+) | `APITestSetup` (manifest `minimumRunnerVersion`) | updated requirement |
 
 All six return instructor-authored content or configuration only; none touches
 a student-data model (enforced by `MCPStudentDataWallTests`, whose scan now
@@ -172,11 +183,11 @@ blobs on disk. None reads a student's rows, a seed or a student-data model.
 
 | Tool | Handler (`file`) | Resource arg | Authz | Reads / touches | Output |
 |------|------------------|--------------|-------|-----------------|--------|
-| `list_datasets` | `CourseDatasetReadTools.swift` | `courseCode` | course-enrol (`resolveCourse`) | `APICourseDataset`, `APICourseDatasetVersion`, setup manifests (usage) | datasets with versions, dictionary, usage |
-| `get_dataset` | `CourseDatasetReadTools.swift` | `courseCode`, slug | course-enrol (`resolveCourse`) | as `list_datasets`, plus one version's blob | one dataset, plus the header and first rows of the uploaded file |
+| `list_datasets` | `CourseDatasetReadTools.swift` | `courseCode` | course-enrol (`resolveCourse`) | `APICourseDataset`, `APICourseDatasetVersion`, setup manifests (usage) | datasets with format, versions, dictionary (or the FHIR summary), usage |
+| `get_dataset` | `CourseDatasetReadTools.swift` | `courseCode`, slug | course-enrol (`resolveCourse`) | as `list_datasets`, plus one version's blob | one dataset, plus the header and first rows of the uploaded file (FHIR: the first resource lines) |
 | `create_dataset` | `CourseDatasetWriteTools.swift` | `courseCode` (and `assignmentPublicID` to promote) | course-enrol write (TA+) | `APICourseDataset`, `APICourseDatasetVersion`, blob store; a promote also writes the `APITestSetup` manifest | the new dataset |
-| `update_dataset` | `CourseDatasetWriteTools.swift` | `courseCode`, slug | course-enrol write (TA+) | `APICourseDataset`, `APICourseDatasetVersion` (dictionary prose) | the dataset after the edit |
-| `add_dataset_version` | `CourseDatasetWriteTools.swift` | `courseCode`, slug | course-enrol write (TA+) | `APICourseDatasetVersion`, blob store (fetch under the SSRF guard) | the new version number, dropped columns, the dataset |
+| `update_dataset` | `CourseDatasetWriteTools.swift` | `courseCode`, slug | course-enrol write (TA+) | `APICourseDataset`, `APICourseDatasetVersion` (dictionary prose; for FHIR, entry prose and the example in `summary_json`) | the dataset after the edit |
+| `add_dataset_version` | `CourseDatasetWriteTools.swift` | `courseCode`, slug | course-enrol write (TA+) | `APICourseDatasetVersion`, blob store (fetch under the SSRF guard, or a staged `begin_upload` upload) | the new version number, dropped columns, the dataset |
 | `attach_dataset` | `DatasetAttachmentTools.swift` | `assignmentPublicID`, slug | course-enrol write (TA+) | `APITestSetup` zip and manifest; re-grade and re-validate via `applyContentEditEffects` | the attached spec, action, re-queued count |
 | `detach_dataset` | `DatasetAttachmentTools.swift` | `assignmentPublicID`, filename | course-enrol write (TA+) | `APITestSetup` zip and manifest; re-grade and re-validate | file, removed flag, re-queued count |
 

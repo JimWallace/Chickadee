@@ -88,30 +88,36 @@ extension WebRoutes {
     /// visible (read-only review) and keep their Edit link.  Empty for
     /// instructors/admins — they already see every setup in the course.  The
     /// two engagement reads are independent and run concurrently.
+    ///
+    /// `isActiveCourseStaff` is the caller's staff test for the active
+    /// course, the course every assignment of `allAssignments` belongs to.
     static func loadPreviouslyOpenedSetupIDs(
         user: APIUser,
+        isActiveCourseStaff: Bool,
         allAssignments: [APIAssignment],
         db: any Database
     ) async throws -> Set<String> {
-        guard let userID = user.id, let courseID = allAssignments.first?.courseID else { return [] }
+        guard let userID = user.id, !allAssignments.isEmpty else { return [] }
         // Staff (TA+ or admin) of the course already see every setup, so they
         // need no per-student engagement set (#417 Slice G — was the global
         // `user.isInstructor`).
-        if try await isCourseStaff(user, inCourse: courseID, db: db) { return [] }
+        if isActiveCourseStaff { return [] }
         let allSetupIDs = Set(allAssignments.map(\.testSetupID))
         let setupIDByAssignmentID = setupIDByAssignmentID(allAssignments)
 
+        // One row per setup, one column: the set below is all that is read.
         async let submittedFetch = APISubmission.query(on: db)
             .filter(\.$userID == userID)
             .filter(\.$testSetupID ~~ allSetupIDs)
             .filter(\.$kind == APISubmission.Kind.student)
-            .all()
+            .unique()
+            .all(\.$testSetupID)
         async let participationsFetch = APIAssignmentParticipation.query(on: db)
             .filter(\.$userID == userID)
             .filter(\.$assignmentID ~~ Set(setupIDByAssignmentID.keys))
             .all()
 
-        var opened = Set(try await submittedFetch.map(\.testSetupID))
+        var opened = Set(try await submittedFetch)
         for row in try await participationsFetch {
             if let setupID = setupIDByAssignmentID[row.assignmentID] {
                 opened.insert(setupID)
@@ -138,10 +144,16 @@ extension WebRoutes {
         db: any Database
     ) async throws -> [APITestSetup] {
         if isActiveCourseStaff {
+            // A lecture notebook's setup has no assignment row, so it would
+            // show as a draft. Its content item is its row instead
+            // (docs/lecture-notebooks.md). Staff only: a student's setups all
+            // come from assignments, so the student page sends no extra read.
+            let lectureSetupIDs = try await LectureNotebookService.setupIDs(inCourse: activeCourseUUID, on: db)
             return try await APITestSetup.query(on: db)
                 .filter(\.$courseID == activeCourseUUID)
                 .sort(\.$createdAt, .descending)
                 .all()
+                .filter { !lectureSetupIDs.contains($0.id ?? "") }
         }
         let now = Date()
         var visibleSetupIDs = Set(
@@ -183,6 +195,28 @@ extension WebRoutes {
             }
         }
         return hasNotebookBySetupID
+    }
+
+    /// The kernels whose boot files the dashboard warms in the browser cache
+    /// (`Public/kernel-prewarm.js`): one per vendored kernel that an open
+    /// notebook assignment on the page boots in the editor. Browser-graded
+    /// or not, opening the notebook boots the editor's kernel, and that boot
+    /// is the download a class pays at once. Ordered by environment name.
+    static func kernelPrewarmLists(
+        rows: [TestSetupRow], setups: [APITestSetup], lists: KernelAssetLists?
+    ) -> [KernelAssetList] {
+        guard let lists else { return [] }
+        let warmable = Set(
+            rows.filter { $0.isOpen && $0.hasNotebook && $0.submissionMode == SubmissionMode.notebook.rawValue }
+                .map(\.id))
+        var byEnv: [String: KernelAssetList] = [:]
+        for setup in setups {
+            guard let id = setup.id, warmable.contains(id),
+                let list = lists.forManifest(json: setup.manifest)
+            else { continue }
+            byEnv[list.env] = list
+        }
+        return byEnv.values.sorted { $0.env < $1.env }
     }
 
     /// Sections for the active course, used to group the dashboard rows.
@@ -242,13 +276,22 @@ extension WebRoutes {
     /// group now carries two row types and a section with content items but no
     /// visible assignments must still render — the fold's
     /// `includeEmptySections: false` would drop it.
+    ///
+    /// A content item attached to an assignment is not a section item: its
+    /// buttons go onto that assignment's row (`TestSetupRow.materialActions`).
+    /// Staff see every attached item; a student sees one only once its
+    /// assignment has opened (`ContentItemVisibility`).
     static func buildIndexDisplayGroups(
         rows: [TestSetupRow],
         setupKeyByID: [String: SectionItemSortKey],
         contentItems: [APICourseContentItem],
         allAssignments: [APIAssignment],
-        allSections: [APICourseSection]
+        allSections: [APICourseSection],
+        isActiveCourseStaff: Bool,
+        now: Date = Date()
     ) -> [IndexDisplayGroup] {
+        let materialsBySetupID = attachedMaterials(
+            contentItems: contentItems, allAssignments: allAssignments, now: now)
         // Lookup: testSetupID → section UUID.
         let sectionBySetupID: [String: UUID] = Dictionary(
             allAssignments.compactMap { a -> (String, UUID)? in
@@ -268,13 +311,20 @@ extension WebRoutes {
                 ungroupedKeyed.append(keyed)
             }
         }
-        for row in rows {
+        for var row in rows {
             let key =
                 setupKeyByID[row.id]
                 ?? SectionItemSortKey(sortOrder: nil, createdAt: nil, stableID: row.id)
+            // A student who can complete the assignment (`row.isOpen`, an
+            // extension included) sees its material; staff see all of it.
+            let materials = (materialsBySetupID[row.id] ?? [])
+                .filter { isActiveCourseStaff || row.isOpen || $0.visibleByState }
+                .map(\.row)
+            row.materialActions = materials.flatMap(\.actions)
+            row.materialTitles = materials.map(\.title)
             place(sectionBySetupID[row.id], (key, .assignment(row)))
         }
-        for item in contentItems {
+        for item in contentItems where item.assignmentID == nil {
             let key = SectionItemSortKey(
                 sortOrder: item.sortOrder, createdAt: item.createdAt,
                 stableID: item.id?.uuidString ?? "")
@@ -294,6 +344,29 @@ extension WebRoutes {
                 IndexDisplayGroup(name: nil, items: mergedBySectionItemOrder(ungroupedKeyed)))
         }
         return displayGroups
+    }
+
+    /// The published attached content items, keyed by the test setup of the
+    /// assignment each is attached to, in the items' lane order, each with
+    /// whether a student sees it by the assignment's state alone. The caller
+    /// adds the per-student half (`TestSetupRow.isOpen`) and the staff bypass.
+    /// Students' items arrive filtered to published ones (the content query);
+    /// staff see hidden ones too.
+    static func attachedMaterials(
+        contentItems: [APICourseContentItem], allAssignments: [APIAssignment], now: Date
+    ) -> [String: [(row: ContentItemRow, visibleByState: Bool)]] {
+        let assignmentByID = Dictionary(
+            allAssignments.compactMap { assignment in assignment.id.map { ($0, assignment) } },
+            uniquingKeysWith: { first, _ in first })
+        var materialsBySetupID: [String: [(row: ContentItemRow, visibleByState: Bool)]] = [:]
+        for item in contentItems {
+            guard let assignmentID = item.assignmentID, let assignment = assignmentByID[assignmentID] else {
+                continue
+            }
+            let visibleByState = ContentItemVisibility.isVisibleToStudents(item, attachedTo: assignment, now: now)
+            materialsBySetupID[assignment.testSetupID, default: []].append((ContentItemRow(from: item), visibleByState))
+        }
+        return materialsBySetupID
     }
 
     private static func setupIDByAssignmentID(

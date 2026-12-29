@@ -1,3 +1,4 @@
+// @ts-check
 // Public/achievements-editor.js
 //
 // The composable Achievements editor.  Every achievement — individual badges,
@@ -27,7 +28,7 @@
     function dimLabel(value) {
         if (!DIM_LABEL) {
             DIM_LABEL = {};
-            var tpl = document.getElementById('achievement-editor-template');
+            var tpl = /** @type {HTMLTemplateElement | null} */ (document.getElementById('achievement-editor-template'));
             var root = tpl && tpl.content ? tpl.content : document;
             var opts = root.querySelectorAll('#am-recordDimension option');
             Array.prototype.forEach.call(opts, function (o) {
@@ -55,8 +56,23 @@
     function presenterCtx() {
         return {
             signalMeta: SIGNAL_META, sectionNames: sectionNames(), esc: esc, dimLabel: dimLabel,
-            targetLabel: targetLabel, achievementName: achievementName
+            targetLabel: targetLabel, achievementName: achievementName, itemLabel: itemLabel
         };
+    }
+
+    // wardrobe item raw value -> its name, off the Item select in the editor
+    // template, so WardrobeItem.grantable stays the one list.
+    var ITEM_LABEL = null;
+    function itemLabel(value) {
+        if (!ITEM_LABEL) {
+            ITEM_LABEL = {};
+            var tpl = /** @type {HTMLTemplateElement | null} */ (document.getElementById('achievement-editor-template'));
+            var root = tpl && tpl.content ? tpl.content : document;
+            Array.prototype.forEach.call(root.querySelectorAll('#am-rewardItem option'), function (o) {
+                ITEM_LABEL[o.value] = o.textContent.trim();
+            });
+        }
+        return ITEM_LABEL[value] || n(value);
     }
 
     // "courseSection:<id>" -> "Unit 2", read off the course target select in
@@ -65,7 +81,7 @@
     function targetLabel(cond) {
         if (!TARGET_LABEL) {
             TARGET_LABEL = {};
-            var tpl = document.getElementById('achievement-condition-template');
+            var tpl = /** @type {HTMLTemplateElement | null} */ (document.getElementById('achievement-condition-template'));
             var root = tpl && tpl.content ? tpl.content : document;
             Array.prototype.forEach.call(root.querySelectorAll('.js-am-cond-target option'), function (o) {
                 TARGET_LABEL[o.value] = o.textContent.trim();
@@ -80,7 +96,7 @@
     function achievementName(id) {
         if (!ACHIEVEMENT_NAME) {
             ACHIEVEMENT_NAME = {};
-            var tpl = document.getElementById('achievement-condition-template');
+            var tpl = /** @type {HTMLTemplateElement | null} */ (document.getElementById('achievement-condition-template'));
             var root = tpl && tpl.content ? tpl.content : document;
             Array.prototype.forEach.call(root.querySelectorAll('.js-am-cond-achref option'), function (o) {
                 if (o.value) ACHIEVEMENT_NAME[o.value] = o.textContent.trim();
@@ -147,8 +163,8 @@
         // from the assignment.
         var url = block.getAttribute('data-url')
             || (assignmentID ? '/instructor/' + encodeURIComponent(assignmentID) + '/achievements' : '');
-        var template = document.getElementById('achievement-editor-template');
-        var condTemplate = document.getElementById('achievement-condition-template');
+        var template = /** @type {HTMLTemplateElement} */ (document.getElementById('achievement-editor-template'));
+        var condTemplate = /** @type {HTMLTemplateElement} */ (document.getElementById('achievement-condition-template'));
         if (!tbody || !url || !template || !condTemplate) return;
         if (!ChickadeeUI.wireOnce(block, 'achievements')) return;
         var status = document.getElementById('achievements-status');
@@ -183,7 +199,8 @@
             tbody.innerHTML = '';
             state.forEach(function (row, i) {
                 var tr = document.createElement('tr');
-                tr.setAttribute('data-i', i);
+                // setAttribute stringifies the index.
+                tr.setAttribute('data-i', /** @type {any} */ (i));
                 tr.innerHTML =
                     '<td><strong>' + esc(row.name) + '</strong></td>'
                     + '<td>' + esc(Core.SCOPE_LABEL[row.scope] || row.scope) + '</td>'
@@ -402,6 +419,19 @@
             el('am-classPercent').value = n(row.classPercent);
             el('am-points').value = n(row.points);
             el('am-recordDimension').value = row.recordDimension || 'firstToSolve';
+            // The Reward control is on the assignment editor only.
+            var rewardSel = el('am-rewardType');
+            var itemSel = el('am-rewardItem');
+            var itemBox = host.querySelector('.js-am-reward-item');
+            function showRewardItem() {
+                if (itemBox) itemBox.hidden = rewardSel.value !== 'wardrobe';
+            }
+            if (rewardSel) {
+                rewardSel.value = Core.grantsItem(row) ? 'wardrobe' : 'badge';
+                if (row.rewardItem) itemSel.value = row.rewardItem;
+                rewardSel.addEventListener('change', showRewardItem);
+                showRewardItem();
+            }
             (row.conditions || []).forEach(function (c) { addConditionRow(conditionsBox, c); });
             showScopeFields();
 
@@ -440,7 +470,9 @@
                     conditions: conditions,
                     classPercent: el('am-classPercent').value,
                     points: el('am-points').value,
-                    recordDimension: el('am-recordDimension').value
+                    recordDimension: el('am-recordDimension').value,
+                    rewardType: rewardSel ? rewardSel.value : '',
+                    rewardItem: itemSel ? itemSel.value : ''
                 }, index >= 0 ? state[index] : null);
                 if (!built.ok) {
                     st.textContent = built.error;
@@ -472,9 +504,9 @@
         if (addBtn) addBtn.addEventListener('click', function () { expand(-1); });
 
         block.addEventListener('click', function (e) {
-            var edit = e.target.closest && e.target.closest('.js-ach-edit');
+            var edit = /** @type {Element} */ (e.target).closest && /** @type {Element} */ (e.target).closest('.js-ach-edit');
             if (edit) { expand(Number(edit.getAttribute('data-i'))); return; }
-            var rm = e.target.closest && e.target.closest('.js-ach-remove');
+            var rm = /** @type {Element} */ (e.target).closest && /** @type {Element} */ (e.target).closest('.js-ach-remove');
             if (rm) {
                 var ri = Number(rm.getAttribute('data-i'));
                 var snapshot = state.slice();
@@ -489,9 +521,7 @@
             }
         });
 
-        ChickadeeUI.fetchJSON(url, {
-            errorMessage: function (text, status) { return 'HTTP ' + status; }
-        })
+        ChickadeeUI.fetchJSON(url)
             .then(function (body) {
                 state = (body && body.achievements) || [];
                 loaded = true;
@@ -500,11 +530,12 @@
             .catch(function (err) {
                 // A failed load used to render an empty table whose next Save
                 // PUT that emptiness wholesale, destroying every achievement.
+                // fetchJSON logs the status; the page says what to do.
+                console.error('[achievements-editor] Load error:', err);
                 render();
                 setStatus(
-                    'Could not load achievements ('
-                    + ((err && err.message) ? err.message : err)
-                    + ') — editing is disabled; refresh the page.', 'error');
+                    'Could not load achievements, so editing is disabled. Reload the page.',
+                    'error');
             });
     }
 

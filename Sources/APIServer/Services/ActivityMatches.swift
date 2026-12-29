@@ -19,10 +19,28 @@ import Vapor
 
 /// The opponent a challenger plays, as the claim path chose it.
 struct ChosenOpponent {
+    /// The two columns of the opponent's submission that a job and its match
+    /// row read: the id it is downloaded and recorded by, and the filename it
+    /// is staged under.
+    struct Submission: Sendable {
+        let id: String?
+        let filename: String?
+    }
+
     /// The champion's submission, or nil when the bot (or nobody) holds the hill.
-    let champion: APISubmission?
+    let champion: Submission?
     /// `JobOpponent.submissionIdentity` / `supportFileIdentity` / `noOpponentIdentity`.
     let identity: String
+
+    init(champion: APISubmission?, identity: String) {
+        self.champion = champion.map { Submission(id: $0.id, filename: $0.filename) }
+        self.identity = identity
+    }
+
+    init(classmate: LatestStudentSubmission, identity: String) {
+        self.champion = Submission(id: classmate.id, filename: classmate.filename)
+        self.identity = identity
+    }
 }
 
 /// Who a challenger plays right now: the current champion's submission,
@@ -61,23 +79,42 @@ func chooseOpponent(
 /// disagree about which submission represents a student.
 func latestStudentSubmissionsByUser(
     setup: APITestSetup, excluding excluded: UUID? = nil, on db: any Database
-) async throws -> [UUID: APISubmission] {
+) async throws -> [UUID: LatestStudentSubmission] {
     guard let setupID = setup.id else { return [:] }
     var studentSet = try await CourseRoster.studentIDs(in: setup.courseID, on: db)
     if let excluded { studentSet.remove(excluded) }
     let students = Array(studentSet)
     guard !students.isEmpty else { return [:] }
-    let candidates = try await APISubmission.query(on: db)
-        .filter(\.$testSetupID == setupID)
-        .filter(\.$kind == APISubmission.Kind.student)
-        .filter(\.$status == SubmissionStatus.complete.rawValue)
-        .filter(\.$userID ~~ students)
-        .sort(\.$submittedAt, .descending)
-        .all()
+    guard let sql = db as? (any SQLDatabase) else {
+        throw AppError.internalFailure(reason: "The latest student submissions read needs a SQL database.")
+    }
+    // One statement picks the newest per student and reads the five columns
+    // the readers use: the claim path runs this per job, and a setup's
+    // complete submissions are every attempt of the term. `DESC` keeps the
+    // old order (Postgres puts a NULL `submitted_at` first, as the Fluent sort
+    // did); `id` breaks ties.
+    let rows = try await sql.raw(
+        """
+        SELECT DISTINCT ON (user_id) id, user_id, submitted_at, filename, zip_path
+        FROM \(unsafeRaw: APISubmission.schema)
+        WHERE test_setup_id = \(bind: setupID) AND kind = \(bind: APISubmission.Kind.student)
+          AND status = \(bind: SubmissionStatus.complete.rawValue) AND user_id = ANY(\(bind: students))
+        ORDER BY user_id, submitted_at DESC, id DESC
+        """
+    ).all(decoding: LatestStudentSubmission.self)
+    return Dictionary(rows.map { ($0.userID, $0) }, uniquingKeysWith: { first, _ in first })
+}
+
+/// The pick behind `latestStudentSubmissionsByUser`: the first complete
+/// submission of each student in `students`. `rows` must be the setup's
+/// `.student` submissions, newest first (`submitted_at` descending); they may
+/// include other statuses and other users, which are passed over. The union
+/// read model calls this on the one submission list it already reads.
+func latestStudentSubmissions(from rows: [APISubmission], students: Set<UUID>) -> [UUID: APISubmission] {
     var latestByUser: [UUID: APISubmission] = [:]
-    for candidate in candidates {
-        guard let userID = candidate.userID, latestByUser[userID] == nil else { continue }
-        latestByUser[userID] = candidate
+    for row in rows where row.status == SubmissionStatus.complete.rawValue {
+        guard let userID = row.userID, students.contains(userID), latestByUser[userID] == nil else { continue }
+        latestByUser[userID] = row
     }
     return latestByUser
 }
@@ -108,12 +145,8 @@ func chooseClassmates(
     // Stable order — by submission ID — so two claims of one submission
     // stage the same opponents in the same order.
     return latestByUser.values
-        .sorted { ($0.id ?? "") < ($1.id ?? "") }
-        .compactMap { classmate in
-            classmate.id.map {
-                ChosenOpponent(champion: classmate, identity: JobOpponent.submissionIdentity($0))
-            }
-        }
+        .sorted { $0.id < $1.id }
+        .map { ChosenOpponent(classmate: $0, identity: JobOpponent.submissionIdentity($0.id)) }
 }
 
 /// The students who play in the session `submission` was made in: its
@@ -141,24 +174,88 @@ func openMatch(
         .filter(\.$opponentIdentity == opponent.identity)
         .first()
     if let existing {
-        existing.score = nil
-        existing.metric = nil
-        existing.won = nil
-        existing.completedAt = nil
-        existing.createdAt = Date()
-        existing.seed = seed
-        existing.round = round
+        reopen(existing, seed: seed, round: round)
         try await existing.update(on: db)
     } else {
-        // Ignore the conflict: two claims of one submission at once, first
-        // insert wins — the same shape as `awardImmutableBadge`.
-        let row = APIMatchResult(
-            testSetupID: testSetupID, submissionID: submissionID,
-            opponentSubmissionID: opponent.champion?.id, opponentIdentity: opponent.identity,
-            seed: seed, createdAt: Date())
-        row.round = round
-        try? await row.save(on: db)
+        // Ignore the conflict only: two claims of one submission at once,
+        // first insert wins — the same shape as `awardImmutableBadge`. Any
+        // other failure is thrown, so a lost connection no longer drops the
+        // match row in silence (#2776).
+        try await newMatchRow(
+            testSetupID: testSetupID, submissionID: submissionID, opponent: opponent, seed: seed, round: round
+        ).createIgnoringConflict(on: db)
     }
+}
+
+/// `openMatch` for every opponent of one matrix job (round robin), in one
+/// read of the rows already open and one multi-row insert of the rest,
+/// instead of two round trips per classmate on the claim path. The rows are
+/// the ones `openMatch` writes, one per (submission, opponent identity).
+/// When an insert hits the unique key (two claims of one submission at
+/// once), its rows are inserted one by one with the conflict ignored, which
+/// is `openMatch`'s first-insert-wins result. Not for a transaction: a
+/// failed insert would abort it.
+func openMatches(
+    testSetupID: String, submissionID: String, opponents: [(opponent: ChosenOpponent, seed: String)],
+    on db: any Database
+) async throws {
+    guard !opponents.isEmpty else { return }
+    var existingByIdentity: [String: APIMatchResult] = [:]
+    for chunk in chunkedForInFilter(opponents.map(\.opponent.identity)) {
+        let rows = try await APIMatchResult.query(on: db)
+            .filter(\.$submissionID == submissionID)
+            .filter(\.$opponentIdentity ~~ chunk)
+            .all()
+        for row in rows where existingByIdentity[row.opponentIdentity] == nil {
+            existingByIdentity[row.opponentIdentity] = row
+        }
+    }
+    var fresh: [APIMatchResult] = []
+    for (opponent, seed) in opponents {
+        if let existing = existingByIdentity[opponent.identity] {
+            // A re-claim: reopen the row in place, as `openMatch` does.
+            reopen(existing, seed: seed, round: nil)
+            try await existing.update(on: db)
+        } else {
+            fresh.append(
+                newMatchRow(
+                    testSetupID: testSetupID, submissionID: submissionID, opponent: opponent, seed: seed,
+                    round: nil))
+        }
+    }
+    // Chunked so that one statement stays well under the bind-parameter limit.
+    for start in stride(from: 0, to: fresh.count, by: 1000) {
+        let batch = Array(fresh[start..<min(start + 1000, fresh.count)])
+        do {
+            try await batch.create(on: db)
+        } catch  where isInsertConflict(error) {
+            for row in batch { try await row.createIgnoringConflict(on: db) }
+        }
+    }
+}
+
+/// Resets a match row for a re-test against the same opponent: open again,
+/// with the new job's seed and round.
+private func reopen(_ row: APIMatchResult, seed: String, round: Int?) {
+    row.score = nil
+    row.metric = nil
+    row.won = nil
+    row.completedAt = nil
+    row.createdAt = Date()
+    row.seed = seed
+    row.round = round
+}
+
+/// A new open match row against `opponent`.
+private func newMatchRow(
+    testSetupID: String, submissionID: String, opponent: ChosenOpponent, seed: String, round: Int?
+) -> APIMatchResult {
+    let row = APIMatchResult(
+        testSetupID: testSetupID, submissionID: submissionID,
+        opponentSubmissionID: opponent.champion?.id, opponentIdentity: opponent.identity,
+        seed: seed, createdAt: Date())
+    row.round = round
+    return row
 }
 
 /// Voids a submission's completed matrix rows before a re-claim opens the
@@ -195,15 +292,17 @@ func voidCompletedMatrixRows(submissionID: String, on db: any Database) async th
 /// - A **loss to the current champion** counts one defence.
 /// - Only a `.student` in the setup's own course can hold the hill, so a
 ///   staff validation run completes its row and changes nothing.
+///
+/// Takes the loaded setup: the result path reads it once for every effect.
 func recordActivityMatch(
-    testSetupID: String,
+    setup: APITestSetup,
     userID: UUID,
     submissionID: String,
     outcomes: [TestOutcome],
     matches: [MatchReport]? = nil,
     on db: any Database
 ) async throws {
-    guard let setup = try await APITestSetup.find(testSetupID, on: db),
+    guard let testSetupID = setup.id,
         let activity = setup.decodedManifest()?.activity
     else { return }
     switch activity.kind.opponentSource {
@@ -273,14 +372,6 @@ func recordActivityMatch(
         current.defences += 1
         try await current.update(on: db)
     }
-}
-
-/// Inserts the first champion row of a setup's course-wide hill
-/// (`Hill.crownFirst`).
-func crownFirstChampion(
-    testSetupID: String, userID: UUID, submissionID: String, on db: any Database
-) async throws -> Bool {
-    try await Hill.course(testSetupID: testSetupID).crownFirst(userID: userID, submissionID: submissionID, on: db)
 }
 
 // MARK: - Round robin
@@ -385,10 +476,8 @@ private func recordMatrixMatches(
 /// Two results landing together each wrote their own row, read the leader
 /// without the other's row, and set the record, so the later write could
 /// name a student the standings did not show first (#2192, the #1752
-/// family). A no-op `UPDATE` of the setup row takes that row's lock on
-/// Postgres and the write lock on SQLite. The second ingest waits for the
-/// first to commit (or, on SQLite, is retried by the caller's
-/// `withTransientDatabaseLockRetry`) and then reads both rows.
+/// family). A no-op `UPDATE` of the setup row takes that row's lock, so the
+/// second ingest waits for the first to commit and then reads both rows.
 private func lockStandings(of setupID: String, on db: any Database) async throws {
     guard let sql = db as? (any SQLDatabase) else { return }
     try await sql.raw(
@@ -537,10 +626,4 @@ func standingSignals(
         testSetupID: testSetupID, courseID: setup.courseID, groupID: isPerGroup ? own.groupID : nil, on: db)
     guard let row = ranked.first(where: { $0.standing.userID == userID }) else { return nil }
     return (row.rank, row.standing.wins)
-}
-
-/// The course-wide hill's current holder; nil when the bot or nobody holds
-/// it. A lab group's hill is read through `Hill.group`.
-func currentChampion(testSetupID: String, on db: any Database) async throws -> APIActivityChampion? {
-    try await Hill.course(testSetupID: testSetupID).holder(on: db) as? APIActivityChampion
 }

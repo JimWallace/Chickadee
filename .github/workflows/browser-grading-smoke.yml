@@ -47,9 +47,10 @@ jobs:
     outputs:
       run_smoke: ${{ steps.decide.outputs.relevant }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
+          fetch-depth: 1
 
       # The per-language prefixes are a PATTERN, not a list. The list they
       # replaced had already gone stale — it named r/python/lua grading and
@@ -104,10 +105,12 @@ jobs:
           # silently be graded against Octave's plotting function.
           - { language: octave, mode: eval }
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       # `.node-version` is the one Node pin of the repository (#1985).
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
 
@@ -144,8 +147,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           sparse-checkout: .github/actions/gate
       - uses: ./.github/actions/gate
         with:

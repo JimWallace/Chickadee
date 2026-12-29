@@ -1,3 +1,4 @@
+// @ts-check
 // Public/notebook.js
 //
 // Chickadee notebook submission page.
@@ -27,18 +28,47 @@
         return ChickadeeNotebookCore;
     }
 
-    const frame      = document.getElementById('jl-frame');
+    // The JupyterLite editor iframe. It is same-origin, so the page reads the
+    // app off its window and marks its window and document with the flags
+    // below, so that each patch runs once per (re)load.
+    /**
+     * @typedef {Window & {
+     *   jupyterapp?: any,
+     *   _chickadeeOpenPatched?: boolean,
+     *   URL?: typeof URL
+     * }} JupyterLiteWindow
+     * `jupyterapp` is JupyterLab's application object (third-party, so `any`).
+     * `URL` is the iframe realm's own constructor.
+     */
+    /**
+     * @typedef {Document & {
+     *   _chickadeeActivityBound?: boolean,
+     *   __chickadeeReadOnlyKeyHandler?: (event: KeyboardEvent) => void
+     * }} JupyterLiteDocument
+     */
+    const frame      = /** @type {HTMLIFrameElement & { contentWindow: JupyterLiteWindow, contentDocument: JupyterLiteDocument }} */ (document.getElementById('jl-frame'));
     const statusEl   = document.getElementById('nb-status');
-    const submitBtn  = document.getElementById('nb-submit');
+    const submitBtn  = /** @type {HTMLButtonElement | null} */ (document.getElementById('nb-submit'));
     const resultsEl  = document.getElementById('nb-results');
+
+    // An Error whose message is written for the student. Other errors
+    // (the browser runner, a kernel, the browser itself) carry raw text,
+    // which goes to the console only (UI audit #3424).
+    const plainErrors = new WeakSet();
+    function plainError(message, cause) {
+        const err = cause === undefined ? new Error(message) : new Error(message, { cause });
+        plainErrors.add(err);
+        return err;
+    }
+
     // The .ipynb upload inputs: the failure panel's, the slow-boot notice's
     // (#2028) and the toolbar ⋯ menu's. One handler serves all three
     // (section 3 below).
     const uploadFiles = ['nb-upload-file', 'nb-slow-upload-file', 'nb-menu-upload-file']
-        .map(function (id) { return document.getElementById(id); })
+        .map(function (id) { return /** @type {HTMLInputElement | null} */ (document.getElementById(id)); })
         .filter(Boolean);
     // Course-staff authoring control; absent for students (see NotebookBody).
-    const saveAssignmentBtn = document.getElementById('nb-save-assignment');
+    const saveAssignmentBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('nb-save-assignment'));
     // `let`, not `const`: the workbench can switch which notebook is open
     // without reloading the page, which re-reads these off the same iframe
     // element (see `readFrameConfig` / `chickadeeRemountNotebook` below).
@@ -97,7 +127,7 @@
             try { freezeCsrf = ChickadeeUI.getCsrfToken(); } catch (_) { /* no token */ }
             let freezeAppVersion = '';
             try {
-                const vm = document.querySelector('meta[name="app-version"]');
+                const vm = /** @type {HTMLMetaElement | null} */ (document.querySelector('meta[name="app-version"]'));
                 freezeAppVersion = (vm && vm.content) ? String(vm.content).slice(0, 32) : '';
             } catch (_) { /* no meta — fine */ }
             freezeWorker.postMessage({
@@ -282,6 +312,43 @@
     let kernelDiagForwarded = 0;
     const KERNEL_DIAG_MAX = 24;   // the collector self-caps; this bounds POSTs
 
+    // --- Cold-load measurement (kernel-asset-telemetry.js) -------------
+    //
+    // How much of this page's kernel boot came over the network. The kernel
+    // fetches its files from a worker inside the iframe, whose resource
+    // timings this page cannot read, so the probe asks the HTTP cache: once
+    // before the iframe mounts, and again for the missing files once the
+    // kernel is idle. The iframe's collector sends the shell's own timings
+    // (`shell_assets`) just before kernel_idle. One `asset_load` breadcrumb
+    // per page load; nothing here can affect the editor.
+    let kernelAssetProbe = null;
+    let kernelAssetReported = false;
+    let editorShellEntries = null;
+
+    function startKernelAssetProbe() {
+        try {
+            const assets = window.ChickadeeKernelAssets;
+            if (kernelAssetProbe || !assets) return;
+            const list = assets.parseList(frame.dataset.kernelAssets || '');
+            if (!list) return;
+            kernelAssetProbe = assets.editorProbe(list, window.fetch.bind(window));
+        } catch (_) { /* telemetry must never break the page */ }
+    }
+
+    function reportKernelAssets(idleMessage) {
+        try {
+            const assets = window.ChickadeeKernelAssets;
+            if (!kernelAssetProbe || kernelAssetReported || !assets || !failures || !failures.reportEvent) return;
+            kernelAssetReported = true;
+            kernelAssetProbe.finish({
+                bootMs: assets.elapsedFrom(idleMessage),
+                shellEntries: editorShellEntries || [],
+            }).then(function (message) {
+                if (message) failures.reportEvent({ kind: 'asset_load', source: 'editor', message: message });
+            }).catch(function () { /* best-effort */ });
+        } catch (_) { /* telemetry must never break the page */ }
+    }
+
     // Validate + forward one postMessage from the in-iframe collector. Returns
     // true if it was forwarded (test seam). Accepts only same-origin messages
     // carrying our `ck` tag and one of the two expected kinds; event.source is
@@ -293,11 +360,18 @@
             if (!e || e.origin !== window.location.origin) return false;
             const d = e.data;
             if (!d || d.ck !== 'kernel-diag') return false;
+            // The shell's resource timings: kept for the cold-load
+            // breadcrumb, never forwarded on their own.
+            if (d.kind === 'shell_assets') {
+                if (Array.isArray(d.entries)) editorShellEntries = d.entries.slice(0, 3000);
+                return false;
+            }
             if (d.kind !== 'kernel_phase' && d.kind !== 'kernel_error') return false;
             // The kernel reached idle — the editor is usable. Cancel the WebKit
             // slow-boot notice if it is still pending.
             if (d.kind === 'kernel_phase' && d.source === 'kernel_idle') {
                 markKernelEverReady();
+                reportKernelAssets(d.message);
             }
             // Self-heal: a post-idle exec_hang means the kernel booted then wedged
             // on execute (the boot-failure watchdog doesn't cover it). Trigger the
@@ -572,6 +646,10 @@
         // after SLOW_BOOT_NOTICE_MS without hiding the still-loading editor.
         armSlowBootNotice();
 
+        // Before the iframe loads, so the probe sees the cache as the kernel
+        // will find it. Once per page load.
+        startKernelAssetProbe();
+
         // The template renders the same URL into the iframe's src, so the
         // editor is already loading by the time the preflight resolves.
         // Re-assigning src aborts that in-flight navigation and starts it
@@ -585,10 +663,12 @@
         // Quick reachability check helps explain blank/failed editor loads.
         fetch(notebookURL, { method: 'GET' }).then((res) => {
             if (!res.ok) {
-                setStatus('error', `Notebook source unavailable (${res.status})`);
+                console.warn('[notebook] Notebook source failed with HTTP', res.status);
+                setStatus('error', 'The notebook could not be loaded. Reload the page and try again.');
             }
-        }).catch(() => {
-            setStatus('error', 'Notebook source unavailable');
+        }).catch((err) => {
+            console.warn('[notebook] Notebook source unreachable:', err);
+            setStatus('error', 'The notebook could not be loaded. Check the connection and reload the page.');
         });
 
         // --- Idle-watchdog activity bridge -------------------------------
@@ -1102,7 +1182,7 @@
 
                 if (gradingMode === 'browser') {
                     if (!window.BrowserRunner || typeof window.BrowserRunner.runAndSubmit !== 'function') {
-                        throw new Error('Browser grading is unavailable right now. Please reload and try again.');
+                        throw plainError('Browser grading is unavailable right now. Reload the page and try again.');
                     }
                     // Browser grading boots its own xeus kernel, separate from
                     // the editor kernel. Don't start it while the kernel is still
@@ -1132,11 +1212,8 @@
                 window.location.assign(`/submissions/${response.submissionID}`);
                 return;
             } catch (err) {
-                const msg = (err instanceof Error && err.message)
-                    ? err.message
-                    : String(err);
                 console.error('[notebook] Submit error:', err);
-                setStatus('error', `Error: ${msg}`);
+                setStatus('error', submitErrorText(err));
             } finally {
                 submitBtn.disabled = false;
             }
@@ -1156,7 +1233,7 @@
         if (apiNotebook) return apiNotebook;
 
         if (snapshotNotebook) return snapshotNotebook;
-        throw new Error('Failed to capture notebook contents');
+        throw plainError('The notebook could not be read from the editor. Try again.');
     }
 
     async function fetchNotebookSnapshot() {
@@ -1186,7 +1263,7 @@
     // and view it names. A capture at load saved a swapped-in solution
     // over the starter. A pane with no button (a preview) saves nothing.
     async function saveToAssignment() {
-        const saveAssignmentBtn = document.getElementById('nb-save-assignment');
+        const saveAssignmentBtn = /** @type {HTMLButtonElement | null} */ (document.getElementById('nb-save-assignment'));
         if (!saveAssignmentBtn) return true;
         const saveFileKind = saveAssignmentBtn.dataset.fileKind === 'solution' ? 'solution' : 'assignment';
         // Which working copy the editor is showing. The endpoint writes
@@ -1199,6 +1276,13 @@
         clearResults();
         setStatus('loading', 'Capturing notebook…');
         try {
+            // On the server drive the working copy is the editor's own draft
+            // (#2925). Saving it first makes the file hold what is on screen,
+            // so the server finds nothing to rewrite under the open editor and
+            // the next save raises no "File changed".
+            if (serverDriveActive()) {
+                await executeEditorCommand('docmanager:save');
+            }
             // Same capture chain the Submit button uses (live frame →
             // server snapshot → visible DOM → contents API), so a save
             // never silently stores stale bytes when the editor is slow.
@@ -1215,9 +1299,10 @@
                     body: JSON.stringify(notebook)
                 });
             if (!res.ok) {
-                let reason = '';
-                try { reason = (await res.json()).reason || ''; } catch (_) { /* non-JSON error */ }
-                throw new Error(reason || `Save failed (${res.status})`);
+                // The server's reason, else a plain next step. The status
+                // goes to the console only (UI audit #3424).
+                console.error('[notebook] Save-to-assignment failed with HTTP', res.status);
+                throw plainError(ChickadeeUI.errorMessage(await res.text()));
             }
             const payload = await res.json();
             setStatus('ok', payload.message || 'Saved to the assignment.');
@@ -1228,7 +1313,10 @@
             ChickadeeUI.notifyWorkbench('notebook-saved');
             return true;
         } catch (err) {
-            const msg = (err instanceof Error && err.message) ? err.message : String(err);
+            // Only a message written for the author is shown; an editor or
+            // browser exception goes to the console (UI audit #3424).
+            const msg = (err instanceof Error && plainErrors.has(err) && err.message)
+                ? err.message : ChickadeeUI.RETRY_TEXT;
             console.error('[notebook] Save-to-assignment error:', err);
             setStatus('error', `Could not save: ${msg}`);
             return false;
@@ -1521,8 +1609,22 @@
         }
     }
 
+    // True when the editor uses the server-backed drive (#469): on a frame the
+    // server marked data-server-drive="true" (a copy that holds the viewer's own
+    // work), unless this browser opted out with the ck_server_drive=0 cookie
+    // (JupyterLiteConfigFlagMiddleware.serverDriveEnabled reads it the same way;
+    // serverDrive.ts). The server is then the only copy, so there is no
+    // IndexedDB copy to reconcile, and every drive save moves the working
+    // copy's mtime, which the reset check below would read as a server reset
+    // on the next visit.
+    function serverDriveActive() {
+        if (!frame || frame.dataset.serverDrive !== 'true') return false;
+        return !/(?:^|;\s*)ck_server_drive=0(?:;|$)/.test(document.cookie || '');
+    }
+
     async function syncNotebookFromServerSnapshot() {
         if (!lockedNotebookPath || serverSyncInFlight || serverSyncComplete) return;
+        if (serverDriveActive()) { serverSyncComplete = true; return; }
         serverSyncInFlight = true;
         try {
             const snapshotRes = await fetch(notebookURL, { method: 'GET' });
@@ -1776,7 +1878,7 @@
                             const store = tx.objectStore(storeName);
                             const cursorReq = store.openCursor();
                             cursorReq.onsuccess = (e) => {
-                                const cursor = e.target.result;
+                                const cursor = /** @type {IDBRequest<IDBCursorWithValue | null>} */ (e.target).result;
                                 if (!cursor) return;
                                 if (matches(cursor.key)) {
                                     try { cursor.delete(); if (storeName === 'files') removedFile = true; } catch (_) { /* skip */ }
@@ -1929,11 +2031,19 @@
             try {
                 // Read the student's uploaded notebook.
                 const uploadedText     = await readFileAsText(file);
-                const uploadedNotebook = JSON.parse(uploadedText);
+                let uploadedNotebook;
+                try {
+                    uploadedNotebook = JSON.parse(uploadedText);
+                } catch (parseErr) {
+                    // The parser's own text ("Unexpected token…") means
+                    // nothing to a student; say what to do instead.
+                    console.warn('[notebook] Uploaded file is not JSON:', parseErr);
+                    throw plainError('This file is not a notebook. Choose an .ipynb file and try again.', parseErr);
+                }
 
                 if (gradingMode === 'browser') {
                     if (!window.BrowserRunner || typeof window.BrowserRunner.runAndSubmit !== 'function') {
-                        throw new Error('Browser grading is unavailable right now. Please reload and try again.');
+                        throw plainError('Browser grading is unavailable right now. Reload the page and try again.');
                     }
                     const { outcomes } = await submitBrowserNotebook(uploadedNotebook, setupID);
                     const passCount = outcomes.filter(o => o.status === 'pass').length;
@@ -1956,11 +2066,8 @@
                 window.location.assign(`/submissions/${response.submissionID}`);
                 return;
             } catch (err) {
-                const msg = (err instanceof Error && err.message)
-                    ? err.message
-                    : String(err);
                 console.error('[notebook] Upload error:', err);
-                setStatus('error', `Error: ${msg}`);
+                setStatus('error', submitErrorText(err));
             } finally {
                 if (submitBtn) submitBtn.disabled = false;
                 // Reset so the same file can be re-selected.
@@ -1979,16 +2086,31 @@
         formData.append('testSetupID', testSetupID);
         formData.append('filename', filename);
 
-        const res = await fetch('/api/v1/submissions/runner-submit', {
-            method:  'POST',
-            headers: { 'x-csrf-token': ChickadeeUI.getCsrfToken() },
-            body:    formData,
-        });
+        let res;
+        try {
+            res = await fetch('/api/v1/submissions/runner-submit', {
+                method:  'POST',
+                headers: { 'x-csrf-token': ChickadeeUI.getCsrfToken() },
+                body:    formData,
+            });
+        } catch (netErr) {
+            console.error('[notebook] runner-submit unreachable:', netErr);
+            throw plainError(ChickadeeUI.NETWORK_TEXT, netErr);
+        }
         if (!res.ok) {
-            const text = await res.text();
-            throw new Error(`Server error ${res.status}: ${text}`);
+            // The server's reason (for example "This assignment is closed"),
+            // else a plain next step. The status goes to the console only.
+            console.error('[notebook] runner-submit failed with HTTP', res.status);
+            throw plainError(ChickadeeUI.errorMessage(await res.text(),
+                'The submission was not accepted. Try again.'));
         }
         return res.json();
+    }
+
+    // The status line for a failed submit or upload.
+    function submitErrorText(err) {
+        if (err instanceof Error && plainErrors.has(err) && err.message) return err.message;
+        return 'The submission did not go through. The problem is not in your work. Try again.';
     }
 
     async function submitBrowserNotebook(notebook, testSetupID) {
@@ -2263,6 +2385,7 @@
         testHooks.exports = {
             handleKernelDiagMessage,
             ensureDriveParentDirectories,
+            startKernelAssetProbe,
         };
     }
 })();

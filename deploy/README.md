@@ -41,32 +41,21 @@ Edit `.env`:
 | Variable | What to set |
 |---|---|
 | `RUNNER_SHARED_SECRET` | **Required for Docker Compose** — the runner container mounts no volumes, so this is the only channel by which it learns the secret, and Compose refuses to start without it. Generate one with `openssl rand -base64 32`. A server with no separate runner container may leave it unset and fall back to the auto-generated three-word `.worker-secret`. |
-| `DATABASE_BACKEND` | Optional. Leave unset or set to `sqlite` to keep the current default backend. Set to `postgres` to use PostgreSQL. |
-| `SQLITE_PATH` | Optional. Path to the SQLite file. Defaults to `/data/chickadee.sqlite` in the containerized deployment. |
-| `DATABASE_HOST` / `DATABASE_PORT` / `DATABASE_NAME` / `DATABASE_USER` / `DATABASE_PASSWORD` | Required only when `DATABASE_BACKEND=postgres`. |
-| `DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP` | Optional Fluent pool size per event loop. Defaults: 4 on Postgres, 1 on SQLite. Total Postgres connections is roughly this value times CPU cores; raise it if long admin reports overlap enough to produce `ConnectionPoolTimeoutError`, and keep the product under the Postgres `max_connections` budget shared with the runner and any second server process. |
+| `DATABASE_PASSWORD` | **Set before the first start.** The bundled `db` service creates its database with this password, and the server connects with it. Compose falls back to `change-me`. |
+| `DATABASE_HOST` / `DATABASE_PORT` / `DATABASE_NAME` / `DATABASE_USER` | Optional with Compose: they default to the bundled `db` service (`db`, `5432`, `chickadee`, `chickadee`). Set them to use another Postgres. Outside Compose all five `DATABASE_*` variables are required. |
+| `DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP` | Optional Fluent pool size per event loop. Defaults to 4. Each server process opens up to this value times CPU cores, and as many again when `MCP_DATABASE_USER` is set. During a blue-green deploy two server processes run, so the peak is 2 × this value × cores (× 2 with the MCP pool), plus the runner. Keep that under the Postgres `max_connections` (200 in `docker-compose.yml`: enough for 24 cores at the default 4, or 12 with the MCP pool). Raise this value only if long admin reports overlap enough to produce `ConnectionPoolTimeoutError`. |
 | `AUTH_MODE` | `local` for username/password; `sso` for OIDC |
 | `PUBLIC_BASE_URL` | Your public URL, e.g. `https://chickadee.example.com` |
 
-### Database backend selection
+### The database
 
-SQLite remains the default backend for existing deployments. If you do nothing,
-Chickadee will continue to use the single-file SQLite database at
-`/data/chickadee.sqlite`.
+Chickadee stores everything in PostgreSQL. SQLite support was removed in 0.5,
+and nothing moves a SQLite database into Postgres. The Compose file starts a
+`db` service (Postgres 18) and points the server at it.
 
-To opt into PostgreSQL, set:
-
-```env
-DATABASE_BACKEND=postgres
-DATABASE_HOST=db
-DATABASE_PORT=5432
-DATABASE_NAME=chickadee
-DATABASE_USER=chickadee
-DATABASE_PASSWORD=change-me
-```
-
-If `DATABASE_BACKEND=postgres` is selected and any required setting is missing,
-the server now fails fast at startup with a clear configuration error.
+The server refuses to start unless `DATABASE_HOST`, `DATABASE_PORT`,
+`DATABASE_NAME`, `DATABASE_USER` and `DATABASE_PASSWORD` all have values. The
+error names each missing one.
 
 ### 2. Pull and start
 
@@ -84,8 +73,8 @@ The Compose runner mounts no volumes and receives the secret through
 server prefers over any persisted `.worker-secret` file.
 
 It used to mount the data volume read-only, purely to read
-`/data/.worker-secret`. That volume also holds the SQLite database, every
-submission, and the results tree — and a test script runs as the same uid as
+`/data/.worker-secret`. That volume also holds every submission and the
+results tree — and a test script runs as the same uid as
 the runner, so the secret file's `0600` mode was no barrier. A student script
 could read the HMAC secret and sign worker API calls, defeating the environment
 allowlist that withholds it. Enabling `--sandbox` would not have closed it: the
@@ -98,7 +87,8 @@ env var takes precedence over it.
 
 ### Test-script sandbox
 
-The Compose runner starts with `--sandbox`. Each test script then runs in its
+The runner sandboxes test scripts by default since 0.6.0; the Compose file
+still passes `--sandbox`, which changes nothing. Each test script runs in its
 own user, network and mount namespace: it has no network, no real privileges,
 and no view of the other jobs on the runner, because the work root is covered
 inside the namespace and only the job's own directories are bound back.
@@ -121,7 +111,7 @@ Everything a test script writes, in its working directory, `/tmp`,
 ends, so one job cannot fill the work root for the others. That tmpfs is
 memory, and it counts against the job's memory limit (see "Job cgroups"
 below). The overlay that holds it needs Linux 5.11 or later; on
-an older kernel the runner refuses to start with `--sandbox` and says why.
+an older kernel the sandboxed runner refuses to start and says why.
 
 The host must also allow unprivileged user namespaces, with mounts inside
 them. Check it before the first `docker compose up` with this file. The check
@@ -162,10 +152,10 @@ runner container its own AppArmor profile that permits `userns`, and use that
 profile in place of `apparmor=unconfined`.
 
 Then run the check again. It must print `sandbox OK` before you start the
-runner with `--sandbox`.
+runner.
 
 A runner that cannot start the sandbox does not start at all. Its log
-says `--sandbox is set, but this host cannot start the sandbox`, and the admin
+says `the sandbox is on, but this host cannot start the sandbox`, and the admin
 runner page shows it offline. It never grades without the sandbox it was told
 to use. When the deployer refreshes such a runner after a release, it records
 `runner-refresh failed` in its deploy history, with that log line.
@@ -183,15 +173,16 @@ docker compose logs runner | grep sandbox_mode
 The second command must show `"sandbox_mode":"sandboxed"`.
 
 A `docker-compose.override.yml` that sets `command:` for the runner replaces
-the command in this file. Add `--sandbox` to that command too. Look at the
-command that Compose will use:
+the command in this file. That command sandboxes too unless it passes
+`--no-sandbox`, so keep the two `unconfined` lines in `security_opt`. Look at
+the command that Compose will use:
 
 ```bash
 docker compose config | grep -n -e sandbox -e unconfined
 ```
 
-To run without the sandbox, remove `--sandbox` from the runner command and the
-two `unconfined` lines from its `security_opt`.
+To run without the sandbox, replace `--sandbox` with `--no-sandbox` in the
+runner command and remove the two `unconfined` lines from its `security_opt`.
 
 ### Job cgroups
 
@@ -275,27 +266,102 @@ The runner checks the cgroups at startup with one sandboxed command. Its
 docker compose logs runner | grep runner_configuration
 ```
 
-### Optional PostgreSQL service example
+### The Postgres service
 
-The default deployment path stays on SQLite. If you want to prepare a Postgres
-deployment without changing the default path, add a service like this to your
-Compose file and set the database env vars above on the `server` service:
+The `db` service in `docker-compose.yml` is required. It keeps its data in the
+`chickadee-postgres` volume and loads `pg_stat_statements` for the admin MCP
+tool `get_query_stats`. To use a Postgres outside Compose, set the five
+`DATABASE_*` variables to it. Compose still starts the bundled `db` service,
+because the server depends on it, but the server does not use it.
 
-```yaml
-services:
-  db:
-    image: postgres:16
-    restart: unless-stopped
-    environment:
-      POSTGRES_DB: chickadee
-      POSTGRES_USER: chickadee
-      POSTGRES_PASSWORD: change-me
-    volumes:
-      - chickadee-postgres:/var/lib/postgresql/data
+On a host that has been through a major-version upgrade, the image and volume
+in use are set by `docker-compose.db.yml` beside `docker-compose.yml`, not by
+the `db` block itself. `scripts/db-major-upgrade.sh` writes that file; do not
+edit it by hand. Every script here includes it automatically.
+
+#### PostgreSQL major upgrade
+
+Never change the `db` image tag on a host that already has data: a new major
+version cannot open an older one's data directory. (It fails safe, refusing to
+start rather than starting empty, but the app is down until it is undone.)
+Use the script, which dumps the database, restores it into a new volume on the
+new version, checks the result, and rolls back by itself on any failure.
+
+**On a host with the deploy daemon, the daemon runs it.** A release declares
+its PostgreSQL major in `deploy/db-target-major`. When a release raises it, the
+release waits for approval on the admin Deployment page, whatever the mode, and
+the approval runs the upgrade and then deploys the release
+(`docs/release-gate.md`, "Database major upgrades"). A failed upgrade rolls
+back and deploys nothing; the history names the run's log. Run the preflight
+by hand once before approving such a release, so that a blocked preflight
+(disk, password hashes, a leftover volume) shows up before the window. It
+changes nothing, so the daemon need not be paused for it:
+
+```bash
+scripts/db-major-upgrade.sh --to 18 --check --no-deployer-check
 ```
 
-This PR only makes backend selection configurable. It does not migrate any
-existing SQLite data into PostgreSQL for you.
+Manual use still works, on a host without the daemon or by choice:
+
+```bash
+# 1. Pause the deploy daemon (admin Deployment page). The script refuses otherwise.
+# 2. Preflight only: versions, disk, target volume, password hashes, image pull.
+scripts/db-major-upgrade.sh --to 18 --check
+# 3. The upgrade. Type UPGRADE to confirm; the app is down for a few minutes.
+scripts/db-major-upgrade.sh --to 18
+# 4. Resume the deploy daemon.
+```
+
+What it does, in order (each step logged to
+`backups/db-upgrade-<stamp>-pg<old>-to-pg<new>/upgrade.log`):
+
+1. Takes a snapshot (`--label pre-pg18`) while the app is still up.
+2. Stops every server container and the runner. nginx serves the maintenance
+   page meanwhile.
+3. Records an inventory of the old database: exact row counts, Fluent
+   migrations, roles and password hashes, schema, table and database grants,
+   row-level security and policies, columns, indexes, constraints, triggers,
+   functions, sequences, extensions and database settings.
+4. Dumps the roles (`pg_dumpall --globals-only`) and the database
+   (`pg_dump -Fc`). Roles matter: a database dump does not carry them, and
+   without `chickadee_mcp` its grants and RLS policies would not restore.
+5. Creates the volume `chickadee_chickadee-postgres-18`, points
+   `docker-compose.db.yml` at it and at `postgres:18`, and recreates `db`.
+   The new cluster has data checksums on.
+6. Restores the roles, then the database with `pg_restore --create` (which
+   keeps the database's own grants and settings), and runs `ANALYZE`.
+7. Takes the same inventory of the new database. Any difference fails the run.
+   Grants are compared as effective privileges. A table whose explicit grants
+   equal the owner defaults (left by a `GRANT` and a later `REVOKE`) restores
+   with no explicit grants, and this is not a difference.
+8. Starts the servers and runner and waits for `/health`.
+
+If any step from 2 on fails, the script points `docker-compose.db.yml` back at
+the old image and the old volume, which it never writes to, and restarts the
+app. The failed new volume is kept for inspection; re-run with
+`--replace-target` to discard it and try again. If the script itself is killed
+mid-run, `.db-upgrade.lock` stays behind and the next run refuses to start;
+`scripts/db-major-upgrade.sh --recover` rolls back to the old volume.
+
+After a successful run:
+
+- Check the app: log in, run one submission through a runner, and call the
+  admin MCP tools `get_query_stats` (confirms `pg_stat_statements`) and
+  `get_storage_usage`.
+- Going back to the old version loses every write made since the switch.
+  Decide within the maintenance window. To do it: stop the app, set
+  `docker-compose.db.yml` to the old image and volume the script printed,
+  run `docker compose up -d --no-deps --force-recreate db`, and start the app.
+- New snapshots are now dumps from the new version. Restoring one into an
+  older Postgres is not supported, so a staging host must be upgraded too.
+- After two quiet weeks, delete the old volume
+  (`docker volume rm chickadee_chickadee-postgres`).
+
+`scripts/db-major-upgrade.sh --pin-current` writes `docker-compose.db.yml`
+for the database that is running now, without restarting anything. Run it on
+an existing host whose `docker-compose.yml` names a newer image than the one
+it runs, so that a stray `docker compose up -d` cannot try the newer image on
+the old data.
 
 Check status:
 
@@ -402,9 +468,10 @@ merge to `main` reaches it with a blue-green deploy, and there is no manual
 step ([docs/zero-downtime-deploy.md](../docs/zero-downtime-deploy.md)).
 
 `scripts/server-deploy.sh` is the fallback for a host without the daemon. It
-backs up the SQLite database when present, pulls the new image, restarts the
-services, and confirms that the health check passes. Run it from the repository
-root:
+backs up the data volume, pulls the new image, restarts the services, and
+confirms that the health check passes. It does not back up the database:
+take a snapshot first with `scripts/snapshot.sh` (see "Snapshots and
+rollback"). Run it from the repository root:
 
 ```bash
 scripts/server-deploy.sh
@@ -444,6 +511,10 @@ Every push to `main` triggers `.github/workflows/docker-build.yml`, which:
    - `ghcr.io/jimwallace/chickadee:latest` — always the current `main` build
    - `ghcr.io/jimwallace/chickadee:sha-<commit>` — immutable, used for rollback
 3. On version tags (`v0.x.y`): also pushes `ghcr.io/jimwallace/chickadee:v0.x.y`
+
+A release commit (`chore(release): ...`) is the exception: its push to `main`
+builds nothing, because its version tag build pushes the same `:latest` and
+`:sha-<commit>` tags.
 
 Pull requests build the image but do **not** push, catching build failures
 before they reach `main`.
@@ -536,7 +607,9 @@ does not run. After a rollback on the server, the runner follows it back.
 The script uses the Compose file in the clone that holds it, with the
 `runner` service. The flags `--compose-dir`, `--service` and `--health-url`
 change these. The service must use the image
-`ghcr.io/jimwallace/chickadee:latest`, as the bundled Compose file does. Run it
+`ghcr.io/jimwallace/chickadee:latest`, as the bundled Compose file does, or the
+image that `--image-repo` names: an Apple Silicon host uses
+`ghcr.io/jimwallace/chickadee-runner` (`docs/mac-runner.md`). Run it
 as root, or as a user in the `docker` group, every 10 minutes:
 
 ```bash
@@ -552,14 +625,14 @@ Add this line, with the path to your clone:
 Cron sends mail only when the script prints a line, which is when it updates
 the runner or when it fails.
 
-On macOS with Docker Desktop, use the crontab of the user who runs Docker
-Desktop, not the root crontab, and write the log to a file that the user owns.
-The script needs no python3, flock or newer bash, and it finds `docker` in the
-directories where Docker Desktop and Homebrew install it:
-
-```
-*/10 * * * * /Users/NAME/Chickadee/deploy/chickadee-runner-update.sh --compose-dir DIR --service NAME >> /Users/NAME/Library/Logs/chickadee-runner-update.log 2>&1
-```
+On macOS with Docker Desktop, schedule the script with a launchd agent of the
+user who runs Docker Desktop, not with cron: installing a crontab on macOS
+waits for a permission dialog that an unattended session never answers. The
+agent, and the commands to load and stop it, are in `docs/mac-runner.md`
+("Keep it current"). The script needs no python3, flock or newer bash, and it
+finds `docker` in the directories where Docker Desktop and Homebrew install
+it. Run it from a clone of the repository, because it loads
+`scripts/lib/deployment-target.sh` from beside it.
 
 Docker Desktop runs the containers in a Linux VM. A service's `cpus` and
 `memory` limits cannot be larger than the CPUs and memory that Settings →
@@ -612,7 +685,7 @@ Backend-only observability is built in:
   assignment, result receipt, and job finalisation.
 - Structured runner logs cover startup, config, poll cycles, job acceptance,
   per-test execution, result submission, errors, timeouts, and shutdown.
-- SQLite now stores `job_execution_metrics` and `runner_snapshots`.
+- The database stores `job_execution_metrics` and `runner_snapshots`.
 - Authenticated admins can query `GET /admin/metrics` for queue depth, in-flight
   jobs, active runners, per-runner load, and recent timing/status summaries.
 
@@ -711,12 +784,15 @@ expired. Never commit `.mcp-signing-key`.
 
 ### Data persistence
 
-All persistent data lives in the `chickadee-data` named volume:
-- `chickadee.sqlite` — the default SQLite database
-- `submissions/`, `testsetups/`, `results/` — uploaded files
+Persistent data lives in two named volumes:
+- `chickadee-data` holds `submissions/`, `testsetups/`, `results/` and the
+  server's secrets and key files.
+- `chickadee-postgres` holds the database. After a major-version upgrade the
+  live database is in `chickadee-postgres-<major>` (see
+  [PostgreSQL major upgrade](#postgresql-major-upgrade)).
 
-If you switch to PostgreSQL, the server data volume still stores uploaded files
-and secrets, but the database itself lives in the Postgres data volume instead.
+The command below backs up the data volume only. For the database, take a
+snapshot (next section), which captures both.
 
 ```bash
 # Back up the data volume
@@ -729,17 +805,13 @@ docker run --rm \
 ### Snapshots and rollback
 
 `scripts/snapshot.sh` and `scripts/restore.sh` provide point-in-time snapshot
-and restore for **PostgreSQL deployments** (Docker Compose). Each snapshot
+and restore for Docker Compose deployments. Each snapshot
 captures the database (`pg_dump -Fc`) plus the on-disk artifacts that the
 database rows reference (`testsetups/`, `submissions/`, `results/`,
 `.worker-secret`, `.local-runner-autostart`, and the three key files
 `.mcp-signing-key`, `.lti-tool-key` and `.github-app-secrets`) into a timestamped directory
 under `backups/snapshot-<TS>[-<label>]/`. A `manifest.json` is written last
 so a partial snapshot can be detected and refused.
-
-> **SQLite deployments are not supported by these scripts** — the existing
-> `scripts/server-deploy.sh` already tars the entire data volume (including
-> `chickadee.sqlite`) before every deploy, which is sufficient.
 
 #### Taking a snapshot
 
@@ -749,8 +821,8 @@ scripts/snapshot.sh --label pre-appscan   # any [A-Za-z0-9._-]+ identifier
 ```
 
 The script:
-- verifies `DATABASE_BACKEND=postgres` and that the `db` service is
-  accepting connections,
+- verifies that `DATABASE_USER` and `DATABASE_NAME` are set and that the `db`
+  service is accepting connections,
 - dumps Postgres via `docker compose exec db pg_dump -Fc`,
 - archives the artifact paths from the `chickadee-data` volume,
 - writes `manifest.json` last (atomic-publish trick),
@@ -935,6 +1007,11 @@ sudo systemctl daemon-reload
 sudo systemctl enable chickadee-server chickadee-runner
 sudo systemctl start chickadee-server chickadee-runner
 ```
+
+The runner sandboxes test scripts by default, so the host must allow
+unprivileged user namespaces (see "Test-script sandbox" above). On a host that
+does not, the runner refuses to start and says why; add `--no-sandbox` to
+`ExecStart` only if running student code unsandboxed is acceptable there.
 
 Check status:
 ```bash

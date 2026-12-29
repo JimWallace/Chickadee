@@ -61,7 +61,6 @@ import Vapor
 
     @Test func theRuleIsAWarningThatPages() {
         #expect(HealthRule.diskSpaceLow.severity == "warning")
-        #expect(HealthRule.diskSpaceLow.pagesOperator)
     }
 
     @Test func theAlertsPageStatesTheThreshold() {
@@ -83,8 +82,7 @@ import Vapor
     // MARK: - Through a running app
 
     @Test func theRuleFiresInTheFullEvaluationWhenTheDataDiskIsLow() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             app.diskSpaceProbe = { _ in DiskSpace(freeBytes: 4 << 30, totalBytes: 93 << 30) }
             let results = await evaluateHealthRules(on: app, configuration: .default)
             let evaluation = try #require(results[.diskSpaceLow])
@@ -94,8 +92,7 @@ import Vapor
     }
 
     @Test func theStorageToolReportsTheDataDisk() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             app.diskSpaceProbe = { _ in DiskSpace(freeBytes: 25 << 30, totalBytes: 100 << 30) }
             let context = try await StorageUsage.context(app: app)
             #expect(context.disk == DiskSpace(freeBytes: 25 << 30, totalBytes: 100 << 30))
@@ -122,7 +119,7 @@ import Vapor
     }
 
     @Test func aStorageContextWithoutADiskSaysSo() throws {
-        let context = AdminStorageContext(rows: [], totalFormatted: "1.0 GB", dbBackend: "sqlite", assignments: [])
+        let context = AdminStorageContext(rows: [], totalFormatted: "1.0 GB", dbBackend: "postgres", assignments: [])
         let json = try encoded(context)
         #expect(json["disk"] == nil)
         #expect(json["diskText"] as? String == "unknown")

@@ -111,6 +111,11 @@ struct InstructorMCPPage: HTML {
 
     private var feedbackTable: some HTML {
         table(.class("results-table section-items")) {
+            colgroup {
+                col(.class("section-items-tile"))
+                col()
+                col(.class("section-items-status"))
+            }
             thead(.class("visually-hidden")) {
                 tr {
                     th(.custom(name: "scope", value: "col")) { "Type" }
@@ -122,7 +127,7 @@ struct InstructorMCPPage: HTML {
                 for row in agentAccess.feedbackAssignments {
                     tr {
                         td(.class("item-tile-cell")) {
-                            span(.class("item-tile"), .data("kind", value: "graded")) { Icon("i-calendar-check") }
+                            AssignmentTypeTile(type: row.assignmentType)
                         }
                         td(.class("item-main")) { div(.class("item-title")) { a(.href(row.reviewURL)) { row.title } } }
                         td(.class("item-status")) { span(.class("chip")) { "\(row.draftCount) to review" } }

@@ -10,6 +10,7 @@
 // UW_IMPORTANT_DATES_ENABLED=false (see UWDatesConfig), which unregisters
 // the /api/v1/uw-dates route that fronts this cache.
 
+import Core
 import Foundation
 import Vapor
 
@@ -75,10 +76,14 @@ func parseICSEvents(_ text: String) -> [UWImportantDate] {
 
 /// Extracts a line like DTSTART;VALUE=DATE:20260321 or DTSTART:20260321 → "2026-03-21"
 func extractICSDate(key: String, from block: String) -> String? {
-    for line in block.components(separatedBy: "\n") {
+    for line in textLines(block) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.hasPrefix(key) else { continue }
-        let colonIdx = trimmed.firstIndex(of: ":") ?? trimmed.endIndex
+        // A line with the key but no colon (for example a
+        // `DTSTART;TZID=...` line folded before its colon) is skipped:
+        // stepping past `endIndex` traps and stops the server. This parser
+        // does not unfold lines, so the date of such a line is not read.
+        guard let colonIdx = trimmed.firstIndex(of: ":") else { continue }
         let raw = String(trimmed[trimmed.index(after: colonIdx)...])
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let digits = raw.prefix(8)
@@ -93,7 +98,7 @@ func extractICSDate(key: String, from block: String) -> String? {
 
 /// Extracts SUMMARY, handling folded lines (continuation lines start with a space/tab).
 func extractICSSummary(from block: String) -> String? {
-    let lines = block.components(separatedBy: "\n")
+    let lines = textLines(block)
     var inSummary = false
     var accumulated = ""
     for line in lines {

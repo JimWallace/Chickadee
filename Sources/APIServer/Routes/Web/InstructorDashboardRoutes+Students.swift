@@ -41,6 +41,7 @@ extension InstructorDashboardRoutes {
         var showsGroups = false
         var courseEnrollmentMode = CourseEnrollmentMode.open.rawValue
         var courseIsArchived = false
+        var learnLinked = false
 
         if let activeCourseUUID = courseState.activeCourseUUID {
             let roster = try await loadEnrolledStudentRows(
@@ -54,6 +55,7 @@ extension InstructorDashboardRoutes {
             if let course = try await APICourse.find(activeCourseUUID, on: req.db) {
                 courseEnrollmentMode = course.enrollmentMode.rawValue
                 courseIsArchived = course.isArchived
+                learnLinked = Self.learnLinked(course, on: req.application)
             }
         }
 
@@ -99,9 +101,14 @@ extension InstructorDashboardRoutes {
                 courseEnrollmentMode: courseEnrollmentMode,
                 rosterReadOnly: courseIsArchived || !canManageRoster,
                 staffForm: StaffFieldsContext(
-                    idPrefix: "add-staff", placeholderAllowed: true, defaultRole: .ta,
+                    idPrefix: "add-staff", placeholderAllowed: req.application.staffPlaceholderAllowed,
+                    defaultRole: .ta,
                     errorQuery: req.query[String.self, at: "staffError"]),
-                showsGroups: showsGroups
+                showsGroups: showsGroups,
+                readOnlyNote: courseIsArchived
+                    ? "This course is archived and is read-only."
+                    : (canManageRoster ? nil : "Only this course's instructors can change its roster."),
+                learnImportAvailable: learnLinked
             )
         }
         .encodeResponse(for: req)

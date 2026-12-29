@@ -19,55 +19,86 @@ import Vapor
 
     @discardableResult
     private func makeSection(
-        on app: Application, name: String, mode: String, order: Int, courseID: UUID
+        on app: Application, name: String, order: Int, courseID: UUID
     ) async throws -> APICourseSection {
         let section = APICourseSection(
-            name: name, defaultGradingMode: mode, sortOrder: order, courseID: courseID)
+            name: name, sortOrder: order, courseID: courseID)
         try await section.save(on: app.db)
         return section
     }
 
-    @Test func renamesAndChangesGradingMode() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+    @Test func renamesASection() async throws {
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let section = try await makeSection(
-                on: app, name: "Labs", mode: "browser", order: 1, courseID: course.requireID())
+                on: app, name: "Labs", order: 1, courseID: course.requireID())
             let out = try await RenameCourseSectionTool().execute(
-                .init(
-                    courseSectionID: section.requireID().uuidString, name: "Assignments",
-                    defaultGradingMode: "worker"),
-                mcpContext(app))
+                .init(courseSectionID: section.requireID().uuidString, name: "Assignments"), mcpContext(app))
             #expect(out.name == "Assignments")
-            #expect(out.defaultGradingMode == "worker")
 
             let saved = try #require(try await APICourseSection.find(section.id, on: app.db))
             #expect(saved.name == "Assignments")
-            #expect(saved.defaultGradingMode == "worker")
         }
     }
 
-    @Test func renameRequiresAtLeastOneField() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+    @Test func renameRefusesABlankName() async throws {
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let section = try await makeSection(
-                on: app, name: "Labs", mode: "browser", order: 1, courseID: course.requireID())
+                on: app, name: "Labs", order: 1, courseID: course.requireID())
             await #expect(throws: MCPToolError.self) {
                 _ = try await RenameCourseSectionTool().execute(
-                    .init(courseSectionID: section.requireID().uuidString, name: nil, defaultGradingMode: nil),
-                    mcpContext(app))
+                    .init(courseSectionID: section.requireID().uuidString, name: "  "), mcpContext(app))
             }
         }
     }
 
+    /// A rename names its section by id. An id that does not parse and an id
+    /// that names no section are both refused with their own sentence, and
+    /// the existing section keeps its name.
+    @Test func renameRefusesABadOrUnknownSectionID() async throws {
+        try await withTestApp { app in
+            let course = try await fixture(on: app)
+            let section = try await makeSection(
+                on: app, name: "Labs", order: 1, courseID: course.requireID())
+            let unknown = UUID().uuidString
+            let cases = [
+                ("not-a-uuid", #"courseSectionID "not-a-uuid" is not a valid id."#),
+                (" \(unknown) ", #"No course section with id ""# + unknown + #""."#),
+            ]
+            for (id, sentence) in cases {
+                await #expect(throws: MCPToolError.invalidArguments(detail: sentence)) {
+                    _ = try await RenameCourseSectionTool().execute(
+                        .init(courseSectionID: id, name: "Assignments"), mcpContext(app))
+                }
+            }
+            let saved = try #require(try await APICourseSection.find(section.id, on: app.db))
+            #expect(saved.name == "Labs")
+        }
+    }
+
+    /// A delete with an id that does not parse is an error, not the
+    /// idempotent no-op of an unknown id. Nothing is removed.
+    @Test func deleteRefusesAMalformedSectionID() async throws {
+        try await withTestApp { app in
+            let course = try await fixture(on: app)
+            let section = try await makeSection(
+                on: app, name: "Labs", order: 1, courseID: course.requireID())
+            await #expect(
+                throws: MCPToolError.invalidArguments(detail: #"courseSectionID "labs" is not a valid id."#)
+            ) {
+                _ = try await DeleteCourseSectionTool().execute(.init(courseSectionID: "  labs "), mcpContext(app))
+            }
+            #expect(try await APICourseSection.find(section.id, on: app.db) != nil)
+        }
+    }
+
     @Test func deletesASectionAndUngroupsAssignments() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let courseID = try course.requireID()
             let section = try await makeSection(
-                on: app, name: "Labs", mode: "browser", order: 1, courseID: courseID)
+                on: app, name: "Labs", order: 1, courseID: courseID)
             let sectionID = try section.requireID()
             try await makeTestSetup(on: app, id: "setup_csm", courseID: courseID)
             let assignment = try await makeTestAssignment(
@@ -87,8 +118,7 @@ import Vapor
     }
 
     @Test func deleteUnknownSectionIsIdempotent() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             let out = try await DeleteCourseSectionTool().execute(
                 .init(courseSectionID: UUID().uuidString), mcpContext(app))
@@ -98,13 +128,12 @@ import Vapor
     }
 
     @Test func reordersSections() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let courseID = try course.requireID()
-            let a = try await makeSection(on: app, name: "A", mode: "browser", order: 1, courseID: courseID)
-            let b = try await makeSection(on: app, name: "B", mode: "browser", order: 2, courseID: courseID)
-            let c = try await makeSection(on: app, name: "C", mode: "browser", order: 3, courseID: courseID)
+            let a = try await makeSection(on: app, name: "A", order: 1, courseID: courseID)
+            let b = try await makeSection(on: app, name: "B", order: 2, courseID: courseID)
+            let c = try await makeSection(on: app, name: "C", order: 3, courseID: courseID)
 
             let out = try await ReorderCourseSectionsTool().execute(
                 .init(
@@ -123,12 +152,11 @@ import Vapor
     }
 
     @Test func reorderRejectsNonPermutation() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let course = try await fixture(on: app)
             let courseID = try course.requireID()
-            let a = try await makeSection(on: app, name: "A", mode: "browser", order: 1, courseID: courseID)
-            _ = try await makeSection(on: app, name: "B", mode: "browser", order: 2, courseID: courseID)
+            let a = try await makeSection(on: app, name: "A", order: 1, courseID: courseID)
+            _ = try await makeSection(on: app, name: "B", order: 2, courseID: courseID)
             await #expect(throws: MCPToolError.self) {
                 _ = try await ReorderCourseSectionsTool().execute(
                     .init(courseCode: "CS246", orderedSectionIDs: [try a.requireID().uuidString]),
@@ -138,15 +166,14 @@ import Vapor
     }
 
     @Test func deniesForeignCourseSection() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)  // tester enrolled only in CS246
             let other = try await makeTestCourse(on: app, code: "CS999", name: "Other")
             let foreign = try await makeSection(
-                on: app, name: "X", mode: "browser", order: 1, courseID: other.requireID())
+                on: app, name: "X", order: 1, courseID: other.requireID())
             await #expect(throws: MCPToolError.self) {
                 _ = try await RenameCourseSectionTool().execute(
-                    .init(courseSectionID: foreign.requireID().uuidString, name: "Y", defaultGradingMode: nil),
+                    .init(courseSectionID: foreign.requireID().uuidString, name: "Y"),
                     mcpContext(app))
             }
         }

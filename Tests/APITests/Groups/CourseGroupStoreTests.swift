@@ -46,8 +46,7 @@ import VaporTesting
     // MARK: - One group per set
 
     @Test func movingAStudentLeavesOneMembership() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
             try await CourseGroupStore.setMembership(
                 userID: f.students[0], groupID: f.labA.requireID(), in: f.set, on: app.db)
@@ -64,8 +63,7 @@ import VaporTesting
 
     /// The database itself refuses a second row for one person in one set.
     @Test func theDatabaseRefusesASecondMembershipInASet() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
             let setID = try f.set.requireID()
             try await APICourseGroupMembership(setID: setID, groupID: f.labA.requireID(), userID: f.students[0])
@@ -81,8 +79,7 @@ import VaporTesting
     // MARK: - Replace
 
     @Test func aReplaceMovesAStudentAndDropsTheAbsent() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
             let labA = try f.labA.requireID()
             let labB = try f.labB.requireID()
@@ -98,8 +95,7 @@ import VaporTesting
     // MARK: - Remove
 
     @Test func aRemovedGroupKeepsItsRowAndLosesItsMembers() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
             let setID = try f.set.requireID()
             try await CourseGroupStore.setMembership(
@@ -120,11 +116,55 @@ import VaporTesting
         }
     }
 
+    /// Removing a group deletes the pending placements of that group, and only
+    /// those: a pending placement in another course's set stays.
+    @Test func removingAGroupDeletesOnlyItsOwnPendingPlacements() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let setID = try f.set.requireID()
+            let pendingHere = APIPreEnrollment(courseID: f.courseID, username: "pending_ann")
+            try await pendingHere.save(on: app.db)
+            try await APIPendingGroupPlacement(
+                preEnrollmentID: pendingHere.requireID(), setID: setID, groupID: f.labA.requireID()
+            ).save(on: app.db)
+
+            let otherCourseID = try await makeTestCourse(on: app, code: "SYNCED102").requireID()
+            let synced = APICourseGroupSet(
+                courseID: otherCourseID, name: "LEARN labs", source: .learnSections, externalID: "124")
+            try await synced.save(on: app.db)
+            let syncedLab = APICourseGroup(
+                setID: try synced.requireID(), name: "Lab 201", sortOrder: 0, externalID: "201")
+            try await syncedLab.save(on: app.db)
+            let pendingThere = APIPreEnrollment(courseID: otherCourseID, username: "pending_ben")
+            try await pendingThere.save(on: app.db)
+            try await APIPendingGroupPlacement(
+                preEnrollmentID: pendingThere.requireID(), setID: synced.requireID(), groupID: syncedLab.requireID()
+            ).save(on: app.db)
+
+            try await CourseGroupStore.removeGroup(f.labA, of: f.set, on: app.db)
+
+            let left = try await APIPendingGroupPlacement.query(on: app.db).all()
+            #expect(left.map(\.preEnrollmentID) == [try pendingThere.requireID()])
+        }
+    }
+
+    /// Groups with the same sort order are listed by name, in natural order.
+    @Test func groupsWithOneSortOrderAreListedByName() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let setID = try f.set.requireID()
+            for name in ["Lab 10", "Lab 9"] {
+                try await APICourseGroup(setID: setID, name: name, sortOrder: 5).save(on: app.db)
+            }
+            let names = try await CourseGroupStore.groups(inSet: setID, on: app.db).map(\.name)
+            #expect(names == ["Lab 101", "Lab 102", "Lab 9", "Lab 10"])
+        }
+    }
+
     // MARK: - Refusals
 
     @Test func aDuplicateOrBlankGroupNameIsRefused() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
             await #expect(throws: CourseGroupError.duplicateGroupName("lab 101")) {
                 _ = try await CourseGroupStore.addGroup(named: "lab 101", to: f.set, on: app.db)
@@ -135,9 +175,24 @@ import VaporTesting
         }
     }
 
+    @Test func aGroupNameOverTheLimitIsRefusedWithTheLimit() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let limit = CourseGroupStore.nameLimit
+            let atLimit = String(repeating: "x", count: limit)
+            let kept = try await CourseGroupStore.addGroup(named: atLimit, to: f.set, on: app.db)
+            #expect(kept.name == atLimit)
+            await #expect(throws: CourseGroupError.nameTooLong(limit: limit)) {
+                _ = try await CourseGroupStore.addGroup(named: atLimit + "y", to: f.set, on: app.db)
+            }
+            #expect(
+                CourseGroupError.nameTooLong(limit: limit).description
+                    == "Use a name of at most \(limit) characters.")
+        }
+    }
+
     @Test func aPersonNotInTheCourseIsRefused() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
             let outsider = try await makeTestStudent(on: app, username: "outsider").requireID()
             await #expect(throws: CourseGroupError.notEnrolled) {
@@ -148,10 +203,13 @@ import VaporTesting
     }
 
     @Test func aGroupOfAnotherSetIsRefused() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
-            let other = try await CourseGroupStore.createSet(courseID: f.courseID, name: "Teams", on: app.db)
+            // A course has one set (`idx_course_group_sets_course`), so the
+            // other set is another course's.
+            let otherCourse = try await makeTestCourse(on: app, code: "TEAMS101")
+            let other = try await CourseGroupStore.createSet(
+                courseID: try otherCourse.requireID(), name: "Teams", on: app.db)
             let team = try await CourseGroupStore.addGroup(named: "Team 1", to: other, on: app.db)
             await #expect(throws: CourseGroupError.groupNotInSet) {
                 try await CourseGroupStore.setMembership(
@@ -161,11 +219,13 @@ import VaporTesting
     }
 
     @Test func aSyncedSetRefusesEdits() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
+            // The fixture's course has its one set already, so the synced set
+            // is another course's.
+            let syncedCourse = try await makeTestCourse(on: app, code: "SYNCED101")
             let synced = APICourseGroupSet(
-                courseID: f.courseID, name: "LEARN labs", source: .learnSections, externalID: "123")
+                courseID: try syncedCourse.requireID(), name: "LEARN labs", source: .learnSections, externalID: "123")
             try await synced.save(on: app.db)
             await #expect(throws: CourseGroupError.setNotEditable) {
                 _ = try await CourseGroupStore.addGroup(named: "Lab 1", to: synced, on: app.db)
@@ -179,8 +239,7 @@ import VaporTesting
     // MARK: - Import
 
     @Test func anImportMakesGroupsPlacesStudentsAndReportsTheRest() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
             let ta = try await makeTestUser(on: app, username: "tara", role: "student").requireID()
             try await APICourseEnrollment(userID: ta, courseID: f.courseID, role: .ta).save(on: app.db)
@@ -204,11 +263,24 @@ import VaporTesting
         }
     }
 
+    /// An import makes its new groups in natural order ("Lab 9" before
+    /// "Lab 10"), whatever the order of the file.
+    @Test func anImportMakesItsNewGroupsInNaturalOrder() async throws {
+        try await withTestApp { app in
+            let f = try await fixture(on: app)
+            let parsed = try GroupRosterCSV.parse(Data("ada,Lab 10\nalan,Lab 9\ngrace,Lab 9\n".utf8))
+            let result = try await CourseGroupStore.importRoster(parsed, into: f.set, on: app.db)
+
+            #expect(result.groupsCreated == ["Lab 9", "Lab 10"])
+            let names = try await CourseGroupStore.groups(inSet: f.set.requireID(), on: app.db).map(\.name)
+            #expect(names == ["Lab 101", "Lab 102", "Lab 9", "Lab 10"])
+        }
+    }
+
     // MARK: - Data export
 
     @Test func aStudentsDataExportListsTheirGroup() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let f = try await fixture(on: app)
             try await CourseGroupStore.setMembership(
                 userID: f.students[0], groupID: f.labB.requireID(), in: f.set, on: app.db)

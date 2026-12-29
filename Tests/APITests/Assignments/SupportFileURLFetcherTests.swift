@@ -1,10 +1,20 @@
-// APITests/SupportFileURLFetcherTests.swift
+// Tests/APITests/Assignments/SupportFileURLFetcherTests.swift
 //
 // The SSRF guard for author_script(sourceUrl:) is only as good as its IP-range
 // classification, so the pure `BlockedIPClassifier` is exercised exhaustively
-// here (no DNS, no network), alongside the URL validation. The actual fetch
-// (DNS + HTTP) is integration-territory and not covered by these unit tests.
+// here (no DNS, no network), alongside the URL validation.
+//
+// `SupportFileURLFetcherRefusalTests` covers the refusals that the classifier
+// tests do not reach: the error prose an agent reads, a URL that does not
+// parse, a host that `URL(string:)` reads differently from the checked host,
+// the real resolver (`getaddrinfo`), and `fetch` / `fetchData` refusing a
+// non-public host before any connection is made. No test here opens a
+// connection. The resolver tests ask only for `localhost` and numeric hosts,
+// which resolve from the local host table.
 
+import Foundation
+import Logging
+import Synchronization
 import Testing
 
 @testable import APIServer
@@ -76,6 +86,12 @@ import Testing
             "192.167.255.255", "192.169.0.1",  // either side of 192.168/16
             "100.63.255.255", "100.128.0.1",  // either side of 100.64/10
             "223.255.255.255",  // just below multicast
+            // Each range needs every octet it names: one octet alone is public.
+            "169.1.2.3", "8.254.1.1",  // half of 169.254/16
+            "198.20.0.1", "8.18.0.1",  // half of 198.18/15
+            "192.1.2.3", "8.0.2.8", "8.8.2.8",  // part of 192.0.2/24
+            "198.1.2.3", "8.51.100.8", "8.8.100.8",  // part of 198.51.100/24
+            "203.1.2.3", "8.0.113.8", "8.8.113.8",  // part of 203.0.113/24
         ])
     func allowedIPv4(_ ip: String) {
         #expect(!BlockedIPClassifier.isBlocked(ip), "\(ip) should be allowed")
@@ -88,6 +104,11 @@ import Testing
             "2001:4860:4860::8888",  // Google
             "2620:0:2d0:200::7",
             "::ffff:8.8.8.8",  // IPv4-mapped public
+            "::8.8.8.8",  // IPv4-compatible public: classified by the embedded address
+            // Only ::ffff:0:0/96 embeds an IPv4 address. A public address
+            // whose low 32 bits read as 10.0.0.1 is not 10.0.0.1.
+            "2606:4700::ffff:a00:1", "2606:4700::ff:a00:1",
+            "2a80::1",  // second byte 0x80, but no fe first byte: not fe80::/10
         ])
     func allowedIPv6(_ ip: String) {
         #expect(!BlockedIPClassifier.isBlocked(ip), "\(ip) should be allowed")
@@ -109,6 +130,10 @@ import Testing
         #expect(BlockedIPClassifier.isIPLiteral("2606:4700::1111"))
         #expect(!BlockedIPClassifier.isIPLiteral("example.com"))
         #expect(!BlockedIPClassifier.isIPLiteral("raw.githubusercontent.com"))
+        // Only a matched pair of brackets is removed before the parse.
+        #expect(BlockedIPClassifier.isIPLiteral("[::1]"))
+        #expect(!BlockedIPClassifier.isIPLiteral("[::1"))
+        #expect(!BlockedIPClassifier.isIPLiteral("::1]"))
     }
 
     // MARK: - URL validation
@@ -123,6 +148,15 @@ import Testing
     func validateStripsBrackets() throws {
         let host = try SupportFileURLFetcher.validate("https://[2606:4700::1111]/data.csv")
         #expect(host == "2606:4700::1111")
+    }
+
+    @Test("validate keeps a host with one percent-encoded bracket as it is")
+    func validateKeepsAnUnpairedBracket() throws {
+        // URLComponents decodes %5B and %5D into the host. Only a matched pair
+        // is an IPv6 literal, so one bracket must not cut a character from
+        // each end and give a different host name.
+        #expect(try SupportFileURLFetcher.validate("https://example.org%5D/data.csv") == "example.org]")
+        #expect(try SupportFileURLFetcher.validate("https://%5Bexample.org/data.csv") == "[example.org")
     }
 
     @Test(
@@ -150,6 +184,181 @@ import Testing
     func validateRejectsNoHost() {
         #expect(throws: SupportFileFetchError.self) {
             try SupportFileURLFetcher.validate("https:///data.csv")
+        }
+    }
+}
+
+// MARK: - Refusals
+
+@Suite(.timeLimit(.minutes(1)))
+struct SupportFileURLFetcherRefusalTests {
+
+    let logger = Logger(label: "SupportFileURLFetcherRefusalTests")
+
+    // MARK: - Error prose
+
+    @Test(
+        "each fetch error names its cause in the tool detail",
+        arguments: [
+            (SupportFileFetchError.invalidURL("ht tp://x"), "is not a valid URL: \"ht tp://x\""),
+            (.schemeNotAllowed("ftp"), "must be an https:// URL (got scheme \"ftp\")"),
+            (.credentialsInURL, "must not embed credentials"),
+            (.dnsFailed(host: "files.example.org"), "host \"files.example.org\" could not be resolved"),
+            (
+                .blockedAddress(host: "files.example.org", ip: "169.254.169.254"),
+                "host \"files.example.org\" resolves to a non-public address (169.254.169.254)"
+            ),
+            (.unexpectedStatus(302), "returned HTTP 302 (expected 200, and redirects are not followed)"),
+            (.tooLarge(maxBytes: SupportFileURLFetcher.maxBytes), "exceeds the 8 MB support-file limit"),
+            (.notUTF8, "is not valid UTF-8 text"),
+        ])
+    func toolDetailNamesTheCause(_ error: SupportFileFetchError, _ fragment: String) {
+        #expect(error.toolDetail.hasPrefix("sourceUrl "))
+        #expect(error.toolDetail.contains(fragment), "\(error.toolDetail)")
+    }
+
+    @Test("the blocked-address detail says which kinds of address are refused")
+    func blockedDetailListsTheRefusedKinds() {
+        let detail = SupportFileFetchError.blockedAddress(host: "h", ip: "10.0.0.1").toolDetail
+        #expect(detail.contains("loopback, private, link-local, or cloud-metadata addresses is refused"))
+    }
+
+    @Test("the size detail is in megabytes and follows maxBytes")
+    func tooLargeDetailFollowsTheCap() {
+        #expect(SupportFileFetchError.tooLarge(maxBytes: 3 * 1024 * 1024).toolDetail.contains("the 3 MB"))
+        #expect(
+            SupportFileFetchError.tooLarge(maxBytes: SupportFileURLFetcher.maxBytes).toolDetail
+                .contains("the \(SupportFileURLFetcher.maxBytesText) support-file limit"))
+    }
+
+    // MARK: - URL validation, exact errors
+
+    @Test(
+        "a string that does not parse as a URL is refused as invalid",
+        arguments: ["https://exa mple.com/data.csv", "https://%zz/data.csv", "https://[::1/data.csv"])
+    func unparseableURLIsInvalid(_ url: String) {
+        #expect(throws: SupportFileFetchError.invalidURL(url)) {
+            try SupportFileURLFetcher.validate(url)
+        }
+    }
+
+    @Test("the refused scheme is reported, and a URL with no scheme reports an empty one")
+    func refusedSchemeIsReported() {
+        #expect(throws: SupportFileFetchError.schemeNotAllowed("http")) {
+            try SupportFileURLFetcher.validate("http://files.example.org/data.csv")
+        }
+        #expect(throws: SupportFileFetchError.schemeNotAllowed("")) {
+            try SupportFileURLFetcher.validate("//files.example.org/data.csv")
+        }
+    }
+
+    @Test("an upper-case HTTPS scheme is accepted")
+    func upperCaseSchemeIsAccepted() throws {
+        #expect(try SupportFileURLFetcher.validate("HTTPS://files.example.org/data.csv") == "files.example.org")
+    }
+
+    @Test("a user name without a password is refused as embedded credentials")
+    func userWithoutPasswordIsRefused() {
+        #expect(throws: SupportFileFetchError.credentialsInURL) {
+            try SupportFileURLFetcher.validate("https://agent@files.example.org/data.csv")
+        }
+    }
+
+    // MARK: - The pinned host must be the host the client connects to
+
+    @Test("a host that URL(string:) reads differently from the checked host is refused without a lookup")
+    func hostMismatchIsRefused() async throws {
+        let url = "https://xn--e1afmkfd.com/data.csv"
+        let host = try SupportFileURLFetcher.validate(url)
+        try #require(URL(string: url)?.host != host, "the two parsers must disagree on this host")
+
+        let calls = Mutex(0)
+        await #expect(throws: SupportFileFetchError.invalidURL(url)) {
+            _ = try await SupportFileURLFetcher.pinnedDNSOverride(
+                urlString: url, host: host, logger: logger
+            ) { _ in
+                calls.withLock { $0 += 1 }
+                return ["93.184.216.34"]
+            }
+        }
+        #expect(calls.withLock { $0 } == 0)
+    }
+
+    // MARK: - The real resolver
+
+    @Test("localhost resolves only to blocked loopback addresses")
+    func localhostResolvesToLoopback() throws {
+        let addresses = try SupportFileURLFetcher.resolveHostAddresses("localhost")
+        #expect(!addresses.isEmpty)
+        #expect(addresses.allSatisfy { BlockedIPClassifier.isBlocked($0) })
+        #expect(addresses.contains { $0 == "127.0.0.1" || $0 == "::1" })
+    }
+
+    @Test("each address is returned once, though getaddrinfo lists one entry per socket type")
+    func resolvedAddressesAreUnique() throws {
+        let addresses = try SupportFileURLFetcher.resolveHostAddresses("127.0.0.1")
+        #expect(addresses == ["127.0.0.1"])
+    }
+
+    @Test(
+        "an obfuscated IPv4 host resolves to its canonical loopback address",
+        arguments: ["2130706433", "0x7f.0.0.1", "127.1"])
+    func obfuscatedLiteralIsCanonicalised(_ host: String) throws {
+        #expect(!BlockedIPClassifier.isIPLiteral(host))
+        let addresses = try SupportFileURLFetcher.resolveHostAddresses(host)
+        #expect(addresses == ["127.0.0.1"])
+    }
+
+    @Test("a name that does not resolve is a DNS failure")
+    func emptyNameIsADNSFailure() {
+        #expect(throws: SupportFileFetchError.dnsFailed(host: "")) {
+            try SupportFileURLFetcher.resolveHostAddresses("")
+        }
+    }
+
+    // MARK: - fetch and fetchData refuse before they connect
+
+    @Test("fetch refuses a URL whose host resolves to loopback")
+    func fetchRefusesLocalhost() async throws {
+        let app = try await makeTestingApplication { _ in }
+        try await withApp(app) { app in
+            let error = await #expect(throws: SupportFileFetchError.self) {
+                _ = try await SupportFileURLFetcher.fetch(
+                    urlString: "https://localhost/data.csv", on: makeTestRequest(on: app))
+            }
+            let loopbackRefusals = ["127.0.0.1", "::1"].map {
+                SupportFileFetchError.blockedAddress(host: "localhost", ip: $0)
+            }
+            let refusal = try #require(error)
+            #expect(loopbackRefusals.contains(refusal), "\(refusal)")
+        }
+    }
+
+    @Test("fetchData refuses an obfuscated loopback host")
+    func fetchDataRefusesObfuscatedLoopback() async throws {
+        let app = try await makeTestingApplication { _ in }
+        try await withApp(app) { app in
+            await #expect(throws: SupportFileFetchError.blockedAddress(host: "2130706433", ip: "127.0.0.1")) {
+                _ = try await SupportFileURLFetcher.fetchData(
+                    urlString: "https://2130706433/data.csv", on: makeTestRequest(on: app))
+            }
+        }
+    }
+
+    @Test("fetch and fetchData refuse a cloud-metadata literal and a non-https URL")
+    func fetchRefusesMetadataAndScheme() async throws {
+        let app = try await makeTestingApplication { _ in }
+        try await withApp(app) { app in
+            let request = makeTestRequest(on: app)
+            await #expect(
+                throws: SupportFileFetchError.blockedAddress(host: "169.254.169.254", ip: "169.254.169.254")
+            ) {
+                _ = try await SupportFileURLFetcher.fetchData(
+                    urlString: "https://169.254.169.254/latest/meta-data/", on: request)
+            }
+            await #expect(throws: SupportFileFetchError.schemeNotAllowed("http")) {
+                _ = try await SupportFileURLFetcher.fetch(urlString: "http://files.example.org/data.csv", on: request)
+            }
         }
     }
 }

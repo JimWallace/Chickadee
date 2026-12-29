@@ -27,7 +27,7 @@ extension InstructorDashboardRoutes {
             // hold a `.student` enrollment in this assignment's course.
             try await courseRole(of: studentID, inCourse: assignment.courseID, db: req.db) == .student
         else {
-            throw WebAssignmentError.notFound(resource: "Assignment or student")
+            throw AppError.notFound(resource: "Assignment or student")
         }
 
         let submissions = try await APISubmission.query(on: req.db)
@@ -41,15 +41,18 @@ extension InstructorDashboardRoutes {
         // roster the instructor clicked through from uses, so the two pages
         // can't show different numbers for the same submission (#1111; this
         // page used to show the worker-preferred grade instead).
-        let bestPercentBySubmissionID = try await bestGradePercentBySubmissionID(
-            for: submissionIDs,
-            on: req.db
-        )
+        // One load of every result row: the best grade, and where a browser
+        // grade and a native grade differ (a staff signal, D8 in
+        // docs/grading-integrity.md).
+        let grades = try await bestGradePercentAndSourceDisagreementBySubmissionID(
+            for: submissionIDs, on: req.db)
+        let bestPercentBySubmissionID = grades.best
 
         let fmt = waterlooDateTimeFormatter()
         let rows = assignmentSubmissionHistoryRows(
             submissions: submissions,
             bestPercentBySubmissionID: bestPercentBySubmissionID,
+            disagreementBySubmissionID: grades.disagreements,
             fmt: fmt)
 
         let studentName = accountIdentityName(
@@ -81,14 +84,14 @@ extension InstructorDashboardRoutes {
             let submissionID = req.parameters.get("submissionID"),
             let submission = try await APISubmission.find(submissionID, on: req.db)
         else {
-            throw WebAssignmentError.notFound(resource: "Submission")
+            throw AppError.notFound(resource: "Submission")
         }
 
         guard submission.testSetupID == assignment.testSetupID else {
-            throw WebAssignmentError.notFound(resource: "Submission")
+            throw AppError.notFound(resource: "Submission")
         }
         guard submission.kind == APISubmission.Kind.student else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "submissionID", reason: "Only student submissions can be re-tested.")
         }
 
@@ -107,8 +110,10 @@ extension InstructorDashboardRoutes {
     // assignment's test setup.  The manual sibling of the auto-retest
     // trigger in `saveEditedAssignment`.  Always runs with `force = true`
     // so an instructor click re-enqueues even the submissions currently
-    // being worked on (the queue can safely collapse duplicates at claim
-    // time; we'd rather over-trigger than silently skip on a retry).
+    // being worked on. The runner grading such a row under the old
+    // manifest still reports, and result ingest refuses that report because
+    // its claim is gone (`ResultClaimCheck`), so the row is graded once,
+    // by the retest.
     //
     // Bumps `setup.lastRetestedManifestHash` on success so a subsequent
     // cosmetic Save doesn't duplicate the work.
@@ -171,10 +176,10 @@ extension InstructorDashboardRoutes {
         guard let studentIDRaw = req.parameters.get("studentID"),
             let studentID = UUID(uuidString: studentIDRaw)
         else {
-            throw WebAssignmentError.notFound(resource: "Student")
+            throw AppError.notFound(resource: "Student")
         }
         guard let setup = try await APITestSetup.find(assignment.testSetupID, on: req.db) else {
-            throw WebAssignmentError.notFound(resource: "Test setup")
+            throw AppError.notFound(resource: "Assignment")
         }
 
         let isEnrolled =
@@ -183,14 +188,14 @@ extension InstructorDashboardRoutes {
             .filter(\.$userID == studentID)
             .count() > 0
         guard isEnrolled else {
-            throw WebAssignmentError.notFound(resource: "Enrolled student '\(studentIDRaw)'")
+            throw AppError.notFound(resource: "Enrolled student '\(studentIDRaw)'")
         }
 
         let starter: Data
         do {
             starter = try await notebookData(for: setup)
         } catch {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "setup",
                 reason: "Test setup has no starter notebook to reset to."
             )
@@ -233,12 +238,12 @@ extension InstructorDashboardRoutes {
         let assignmentIDRaw = assignment.publicID
         let student = try await resolveEnrolledStudent(req: req, assignment: assignment)
         guard let studentUUID = student.id else {
-            throw WebAssignmentError.notFound(resource: "Student")
+            throw AppError.notFound(resource: "Student")
         }
 
         let body = try await req.decodeContent(OverrideBody.self)
         guard let percent = body.overridePercent, (0...100).contains(percent) else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "overridePercent",
                 reason: "Provide a whole-number percent between 0 and 100."
             )
@@ -279,7 +284,7 @@ extension InstructorDashboardRoutes {
         let assignmentIDRaw = assignment.publicID
         let student = try await resolveEnrolledStudent(req: req, assignment: assignment)
         guard let studentUUID = student.id else {
-            throw WebAssignmentError.notFound(resource: "Student")
+            throw AppError.notFound(resource: "Student")
         }
 
         if try await clearGradeOverride(
@@ -313,7 +318,7 @@ extension InstructorDashboardRoutes {
         let assignmentIDRaw = assignment.publicID
         let student = try await resolveEnrolledStudent(req: req, assignment: assignment)
         guard let studentUUID = student.id else {
-            throw WebAssignmentError.notFound(resource: "Student")
+            throw AppError.notFound(resource: "Student")
         }
 
         if try await SecretRevealStore.regrantToken(
@@ -346,7 +351,7 @@ extension InstructorDashboardRoutes {
             let studentID = UUID(uuidString: studentIDRaw),
             let student = try await APIUser.find(studentID, on: req.db)
         else {
-            throw WebAssignmentError.notFound(resource: "Student")
+            throw AppError.notFound(resource: "Student")
         }
         // Student-ness is per-course now (#417 Slice G2): require a `.student`
         // enrollment in the assignment's course. This subsumes the old
@@ -355,7 +360,7 @@ extension InstructorDashboardRoutes {
         guard
             try await courseRole(of: studentID, inCourse: assignment.courseID, db: req.db) == .student
         else {
-            throw WebAssignmentError.notFound(resource: "Enrolled student")
+            throw AppError.notFound(resource: "Enrolled student")
         }
         return student
     }

@@ -23,17 +23,18 @@ import VaporTesting
 
     init() async throws {
         self.app = try await makeTestApp(prefix: "chickadee-parity")
-        app.storage[WorkerClaimQueueKey.self] = WorkerClaimQueue()
         await app.workerSecretStore.setRuntimeOverride(workerSecret)
     }
 
     private let workerSecret = "test-parity-secret"
 
-    /// Worker-mode manifest with a seed-dependent `=` expression, so the two
+    /// Browser-mode manifest with a seed-dependent `=` expression, so the two
     /// paths only agree if they resolve the same seed AND evaluate it the same
-    /// way (a constant expression would mask a seed mismatch).
+    /// way (a constant expression would mask a seed mismatch). Browser mode,
+    /// because a student reads the seed only on such a setup (#2763); the
+    /// worker still claims the submission, as it does for the failover.
     private let personalizedManifest = """
-        {"schemaVersion":1,"testSuites":[{"tier":"public","script":"test.sh"}],\
+        {"schemaVersion":1,"gradingMode":"browser","testSuites":[{"tier":"public","script":"test.sh"}],\
         "timeLimitSeconds":10,\
         "globalExpressions":[{"name":"k","expression":"seed % 9973"}]}
         """
@@ -52,7 +53,7 @@ import VaporTesting
                 courseID: try course.requireID())
             try await setup.save(on: app.db)
             let assignment = APIAssignment(
-                testSetupID: setupID, title: "Parity", isOpen: true,
+                testSetupID: setupID, title: "Parity", visibility: .open,
                 courseID: try course.requireID())
             try await assignment.save(on: app.db)
 

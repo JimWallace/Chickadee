@@ -24,6 +24,7 @@ import { chromium, webkit, firefox } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { seedAssignment } from "./seed.mjs";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 
 const BROWSERS = { chromium, webkit, firefox };
 const browserName = process.env.SMOKE_BROWSER || "chromium";
@@ -99,6 +100,7 @@ async function main() {
       if (d && typeof d.ck === "string" && (d.ck.startsWith("ck:") || d.ck === "kernel-diag")) window.__ck.push(d);
     });
   });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
   context.on("page", (p) => p.close().catch(() => {}));
   const finish = async (code) => { await browser.close(); process.exit(code); };
@@ -128,14 +130,17 @@ async function main() {
   try {
     await page.goto(`${baseURL}/testsetups/${seeded.setupID}/notebook`, { waitUntil: "domcontentloaded" });
     if (/\/login/.test(page.url())) return fail("redirected to login");
-    await waitFor("ck:kernel idle", async () => (await events("ck:kernel")).some((d) => d.status === "idle"), KERNEL_BOOT_MS);
+    await kernelBoot.guard(page, waitFor("ck:kernel idle", async () => (await events("ck:kernel")).some((d) => d.status === "idle"), KERNEL_BOOT_MS));
 
     // (1) The outline.
     await waitFor("outline rows", async () => (await rows().count()) === 3);
     const outline = await page.locator("#nb-outline").textContent();
     console.log(`outline: ${outline.replace(/\s+/g, " ").trim()}`);
     if (!outline.includes("Not submitted yet")) return fail("the attempt card does not say Not submitted yet");
-    if (!outline.includes("1. Count") || !outline.includes("2. Total")) return fail("the rows do not name the tasks");
+    // Each row shows the notebook heading, the same title as the editor's
+    // task header, with no number the page adds (docs/notebook-guide.md).
+    if (!outline.includes("Task 1: Count") || !outline.includes("Task 2: Total")) return fail("the rows do not name the tasks");
+    if (outline.includes("1. Task 1")) return fail("the outline numbers a row the notebook does not number");
     await shot("outline");
 
     // (2) Headers and checks lines in the editor.
@@ -154,7 +159,7 @@ async function main() {
     });
     const labels = await headers().locator(".ck-task-label").allTextContents();
     console.log(`headers: ${labels.join(" | ")}; pills: ${(await pills()).join(" | ")}`);
-    if (labels.join("|") !== "Task 1|Task 2|Reflection") return fail(`header labels ${labels}`);
+    if (labels.join("|") !== "Task 1: Count|Task 2: Total|Reflection") return fail(`header labels ${labels}`);
     // The header sits in the heading cell's own header widget.
     const inHeading = await editor().locator(".jp-MarkdownCell .jp-CellHeader .ck-task-header").count();
     if (inHeading !== 3) return fail(`${inHeading} headers sit in a markdown cell header, not 3`);

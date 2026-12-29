@@ -87,7 +87,7 @@ per value). The Swift return path parses that last line identically for both
 languages; only the driver bytes differ.
 
 This preserves the deliberate property that **expression source and the
-reference solution never reach the runner** (`TestProperties.runnerSanitized()`
+reference solution never reach the runner** (`TestProperties.runnerManifest()`
 still strips expressions from the `Job`). The accepted cost is `r-base` on the
 `chickadee-server` image — already present in the `Dockerfile` (the single final
 image carries both `python3` and `r-base` plus both binaries), so `Rscript` is
@@ -159,7 +159,7 @@ list cannot drift from the file the worker actually writes. Resolution order is
 
 A stale hint never wins: it must name an existing `.R` file or the scan takes
 over. That matters because the hint is produced by
-`legacyPreferredStudentModuleFilename`, which extracts a notebook to its
+`preferredStudentModuleFilename` (`Sources/Worker/SubmissionStaging.swift`), which extracts a notebook to its
 assignment's source language — an R job's `analysis.ipynb` becomes `analysis.R`,
 not `analysis.py`.
 
@@ -220,7 +220,7 @@ triggers one revision-retest fan-out for that assignment — a bounded, one-time
 cost, accepted so the language is never re-inferred.
 
 `TestProperties.language` is `encodeIfPresent` / `decodeIfPresent` and carried
-through `runnerSanitized()`. Nil means "written before the field existed": those
+through `runnerManifest()`. Nil means "written before the field existed": those
 manifests keep sniffing until their next save stamps a value. The two
 manifest-rebuild helpers (add-script / remove-script) pass the existing value
 through, so an unrelated edit can never silently drop it.
@@ -533,7 +533,7 @@ every R test into a pass.
 
 ## Verification
 
-- `Tests/CoreTests/JSONValueRLiteralTests.swift`,
+- `Tests/CoreTests/JSON/JSONValueRLiteralTests.swift`,
   `AssignmentLanguageTests.swift`, `AssignmentLanguageStrategyTests.swift` —
   `rLiteral`, resolution, the strategy methods, and the byte-exact
   `_ck_inputs.{py,R}` bodies.

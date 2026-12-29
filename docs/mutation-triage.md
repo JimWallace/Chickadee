@@ -37,6 +37,26 @@ applied faithfully — no mutation was recorded, the recorded original no longer
 appears in the file, or the mutated source did not build. Confirm by hand or
 skip; never approximate one.
 
+**A check by hand builds with the sweep's toolset.** The package turns
+warnings into errors. Many mutants delete a statement and make a warning: a
+deleted timing line leaves a value that is never used, and a deleted `merge`
+call leaves a `var` that is never mutated. With a plain `swift test`, that
+mutant does not compile, the build fails, and a red build looks like `KILLED`.
+In the triage of 2026-12-22, 7 of 14 survivors gave this false kill. The
+toolset `Tools/mutation/warnings-not-errors.json` changes warnings back to
+warnings, as the sweep does (`testArgs` in `Tools/mutation/config.json`). Run
+from the repository root, and give the same flag to each command:
+
+```
+swift build --toolset Tools/mutation/warnings-not-errors.json
+swift test --toolset Tools/mutation/warnings-not-errors.json --filter <Suite>
+```
+
+The verifier already does this: it reads `testArgs` from the config, which
+include the toolset. It also reports a build that fails as `UNVERIFIABLE`, not
+as `KILLED`. The trap is only in a check by hand. Before you accept a kill by
+hand, read the output for a failed test, not for `error: Build failed`.
+
 **A `KILLED` always names the suite that caught it.** If it says only
 `suite failed`, read that as a bug report against the verifier rather than a
 verdict — it is what a mis-applied mutation used to look like, and the reason
@@ -98,6 +118,15 @@ never inserted, and they always read as survived: 131 of 226 in the 2026-08-19
 run, 43 of 50 in one shard. `Tools/mutation/report.py` quarantines them against
 the guards actually present in the mutated copy. Read survivors from the run
 record or the issue's Survivors section, never from Muter's raw output.
+
+**A survivor that an existing test plainly kills is a phantom on a shared
+line until shown otherwise.** The filter used to ask only whether any schema
+sat at the reported line. Tournament.swift lines 179 and 180 held one inserted
+schema each, and Muter reported one killed and one survived row on each, so the
+survivor was the never-inserted sibling, and the pair stayed open for two weeks
+beside a test whose comment names both mutations. `report.py` now counts: a
+killed row is always real, so a site keeps at most `inserted - killed`
+survivors. Records written before that change still carry such phantoms.
 
 **A `Sources/Core` survivor is weaker evidence than a `Sources/RunnerCore` or
 `Sources/Worker` one.** The sweep skips `APITests` because it dominates the
@@ -181,6 +210,23 @@ and the macOS kqueue path for as long as the source lives. It is pinned where
 it is observable: `terminateSource(draining:)` hands the source back before it
 is resumed, and the test reads the disposition there.
 
+**Muter does not mutate SQL text.** A query in a string literal holds the
+logic of many services (`StudentSubmissionAggregates`,
+`BestGradePercentByStudentAndSetup`, `GradePercentSQL`), and Muter makes few
+or no mutants in such a file: 1 in `StudentSubmissionAggregates` and 0 in
+`GradePercentSQL` (2026-12-14). A high score there says nothing. Apply hand
+mutants one at a time: remove one `WHERE` filter, change a comparison or a
+constant, swap `MAX` and `MIN`, swap two `CASE` branches. Confirm that each
+one survives the old tests before you write the test that kills it. In those
+two batches, 18 of 26 hand mutants survived the old tests.
+
+**Run one mutation run at a time against the local test Postgres.** On
+2026-12-14 two runs (Muter and hand mutants) shared `chickadee-postgres`. Its
+backends ran out of memory three times and it reached its 100-connection
+limit. A test that fails on a database error counts as a killed mutant, so
+one run reported 17 of 17 killed; a quiet re-run gave 16 real kills and one
+phantom. Read each kill's log for an assertion failure before you trust it.
+
 ## What a finished survivor looks like
 
 Either a test that has been seen to fail under its mutation, or a sentence
@@ -215,8 +261,10 @@ suppression list:
 ## The number to watch is the queue, not the score
 
 There is no coverage target here, and the mutation percentage is not one either:
-some mutants are unkillable by construction, so a suite that drove it to 100%
-would be asserting things that cannot vary. Muter also reports outcomes that are
+some mutants are unkillable by construction, and a suite that tried to kill them
+would be asserting things that cannot vary. The trend's score leaves recorded
+equivalents out of both counts, so it reads 100% once the queue is empty; that is
+a consequence of the queue, not a target in its own right. Muter also reports outcomes that are
 not mutants at all — 134 phantoms and 9 inert no-ops in run 32265903112, against
 383 real ones.
 
@@ -225,15 +273,14 @@ Killed mutants leave the list on their own; phantoms, inert mutations and
 recorded equivalents are filtered into their own sections. What remains is the
 queue, and emptying it is the goal.
 
-## The automatic first pass
+## No automatic first pass
 
-When the sweep finishes, `.github/workflows/mutation-pretriage.yml` comments on
-the sweep issue with a first reading of each survivor, grouped by file: `gap`
-(with a one-line test sketch), `equivalent` (with a draft ledger argument),
-`api-only` (reached only through `APITests`, which the sweep skips) or
-`unclear`. It cannot run the verifier, so every reading is a hypothesis. Use it
-to decide where to start, then do the loop above in full. It writes no tests
-and opens no PR.
+`mutation-pretriage.yml` used to comment on the sweep issue with a model's
+first reading of each survivor. It was removed in 2026-11 because it needed an
+API key. To get the same first reading, ask a Claude Code session to read the
+sweep issue and sort each survivor into `gap`, `equivalent`, `api-only`
+(reached only through `APITests`, which the sweep skips) or `unclear`. Every
+such reading is a hypothesis: then do the loop above in full.
 
 ## Where things are
 

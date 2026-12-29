@@ -5,7 +5,7 @@
 //
 // The result-presentation pipeline (`processDisplayResult`,
 // `buildSectionedOutcomes`, the support structs, and the free helpers
-// `groupOutcomesBySection` / `buildHintByFilename` / `loadClassGoalViews`)
+// `groupOutcomesBySection` / `buildHintByFilename` / `classGoalViews`)
 // lives in SubmissionResultPresenter.swift.
 
 import Core
@@ -127,34 +127,6 @@ func submissionRejectionMessage(manifest: TestProperties?) -> String {
     "That file type is not accepted. " + submissionAcceptHintText(manifest: manifest)
 }
 
-/// Saves a student submission whose file is already stored, then runs what
-/// every student submission runs next. Shared by the upload form and a GitHub
-/// submission (docs/github-submissions.md slice 3), so the two cannot drift.
-func recordStudentSubmission(
-    _ submission: APISubmission, setup: APITestSetup, user: APIUser, req: Request
-) async throws {
-    // Attempt number is scoped to this student for this test setup,
-    // assigned race-free inside one transaction (concurrent submits used
-    // to share a number, corrupting the prior-attempt delta and the
-    // First-Try-Perfect badge).
-    try await saveSubmissionWithNextAttemptNumber(submission, userID: user.id, on: req.db)
-    await req.application.diagnostics.recordSubmissionCreated(
-        submission: submission, on: req.db, logger: req.logger
-    )
-
-    // Award Pathfinder to the first STUDENT in the class who submits.
-    // The shared helper carries the v0.4.127 role gate (an admin/TA/
-    // instructor testing the assignment must not lock in the immutable
-    // badge) and is the same code path the notebook submission routes use.
-    // Best effort: the submission is already stored (#1708).
-    if let uid = user.id {
-        await ResultIngestEffects(application: req.application, db: req.db, logger: req.logger)
-            .awardFirstToSubmit(setup: setup, userID: uid, submissionID: try submission.requireID())
-    }
-
-    await ensureLocalRunnerForSubmissionIfNeeded(req: req)
-}
-
 extension WebRoutes {
 
     // MARK: - GET /testsetups/:id/submit
@@ -166,7 +138,7 @@ extension WebRoutes {
             let setupID = req.parameters.get("testSetupID"),
             let setup = try await APITestSetup.find(setupID, on: req.db)
         else {
-            throw AppError.notFound(resource: "Test setup")
+            throw AppError.notFound(resource: "Assignment")
         }
         // Block cross-tenant info disclosure: an authenticated student
         // shouldn't be able to learn that a setupID exists in a course
@@ -182,8 +154,11 @@ extension WebRoutes {
         // Mirror the notebook page's closed-assignment gate: a student who has
         // never opened this (now-closed) upload-mode assignment is sent to
         // their dashboard rather than shown an upload form they cannot submit.
+        // One who did open it sees the page with a banner and no form, because
+        // the POST would refuse the upload (UI audit #3424, finding 4).
+        var isClosed = false
         if let userID = user.id, let assignment {
-            let isClosed = !(try await isAssignmentEffectivelyOpen(assignment, for: user, req: req))
+            isClosed = !(try await isAssignmentEffectivelyOpen(assignment, for: user, req: req))
             if let redirect = try await req.closedAssignmentRedirect(
                 user: user, userID: userID, assignment: assignment, isClosed: isClosed)
             {
@@ -219,7 +194,8 @@ extension WebRoutes {
                 githubSubmitURL: githubSubmitURL,
                 aiFeedbackNotice: aiFeedbackNotice,
                 datasets: (manifest?.datasets ?? []).map { SubmitDatasetLink(spec: $0, setupID: setupID) },
-                dataPageHref: dataPageHref
+                dataPageHref: dataPageHref,
+                isClosed: isClosed
             )
         }.encodeResponse(for: req)
     }
@@ -245,8 +221,12 @@ extension WebRoutes {
             let setupID = req.parameters.get("testSetupID"),
             let setup = try await APITestSetup.find(setupID, on: req.db)
         else {
-            throw AppError.notFound(resource: "Test setup")
+            throw AppError.notFound(resource: "Assignment")
         }
+        // Enrollment first, as on the form. `requireOpenStudentAssignment`
+        // checks it only when the setup has an assignment row, so a draft or a
+        // REST-uploaded setup would otherwise take a submission from anyone.
+        try await req.cachedRequireCourseEnrollment(caller: user, courseID: setup.courseID)
 
         // Browser-graded assignments must be submitted from the notebook page.
         let manifestData = Data(setup.manifest.utf8)
@@ -272,8 +252,8 @@ extension WebRoutes {
         {
             return req.redirect(to: "/testsetups/\(setupID)/submit?error=filetype")
         }
-        let subsDir = req.application.submissionsDirectory
-        let subID = freshShortID(prefix: "sub")
+        let intake = SubmissionIntake(req: req)
+        let subID = intake.submissionID
 
         // Decode the uploaded bytes. Vapor's File type captures the original
         // filename from the multipart Content-Disposition header automatically.
@@ -282,29 +262,14 @@ extension WebRoutes {
 
         // Detect whether the upload is a zip by checking PK magic bytes.
         let isZip = fileData.prefix(4) == Data([0x50, 0x4B, 0x03, 0x04])
-        let ext: String = {
-            if isZip { return "zip" }
-            return inferredRawSubmissionExtension(data: fileData, uploadFilename: uploadFilename)
-        }()
-        let storedExt = isZip ? "zip" : ext
-        let filePath = subsDir + "\(subID).\(storedExt)"
-        // Offloaded to the NIO thread pool, matching the API submission path: a
-        // synchronous write pins a cooperative-pool thread while the handler
-        // still holds the whole body in memory, and a deadline burst is exactly
-        // when this route is hot.
-        try await req.fileio.writeFile(.init(data: fileData), at: filePath)
+        let storedExt =
+            isZip ? "zip" : inferredRawSubmissionExtension(data: fileData, uploadFilename: uploadFilename)
         let fallbackFilename = isZip ? nil : (uploadFilename ?? "submission.\(storedExt)")
 
-        let submission = APISubmission(
-            id: subID,
-            testSetupID: setupID,
-            zipPath: filePath,
-            attemptNumber: 0,  // assigned by saveSubmissionWithNextAttemptNumber
-            filename: fallbackFilename,
-            userID: user.id,
-            kind: APISubmission.Kind.student
-        )
-        try await recordStudentSubmission(submission, setup: setup, user: user, req: req)
+        try await intake.accept(
+            setup: setup, owner: user,
+            artifact: .bytes(fileData, fileExtension: storedExt),
+            filename: fallbackFilename, status: .pending)
         return req.redirect(to: "/submissions/\(subID)")
     }
 
@@ -318,7 +283,7 @@ extension WebRoutes {
             let setupID = req.parameters.get("testSetupID"),
             try await APITestSetup.find(setupID, on: req.db) != nil
         else {
-            throw AppError.notFound(resource: "Test setup")
+            throw AppError.notFound(resource: "Assignment")
         }
 
         let fmt = waterlooDateTimeFormatter()
@@ -337,8 +302,11 @@ extension WebRoutes {
         // two staff history pages (#1709): a student and their TA read one grade.
         let bestPercentBySubmissionID = try await bestGradePercentBySubmissionID(
             for: submissions.compactMap(\.id), on: req.db)
+        // No source disagreement on the student's own page: it is a staff
+        // signal (docs/grading-integrity.md, D8).
         let historyRows = assignmentSubmissionHistoryRows(
-            submissions: submissions, bestPercentBySubmissionID: bestPercentBySubmissionID, fmt: fmt)
+            submissions: submissions, bestPercentBySubmissionID: bestPercentBySubmissionID,
+            disagreementBySubmissionID: [:], fmt: fmt)
 
         let rows = zip(submissions, historyRows).map { submission, history -> SubmissionHistoryRow in
             let subID = history.submissionID
@@ -375,17 +343,15 @@ extension WebRoutes {
         // Per-course staff (TA+ or admin) see instructor-level detail for this
         // submission's course; everyone else may view only their own
         // submission (#417 Slice G — was the global `user.isInstructor`).
-        let isStaff = try await isSubmissionStaff(user, submission: submission, on: req.db)
+        let (setup, isStaff) = try await submissionSetupAndStaff(req: req, user: user, submission: submission)
         guard isStaff || submission.userID == user.id else {
             throw AppError.forbidden(action: "view this submission")
         }
 
-        // Fetch the assignment for deadline-based output gating, and the test
-        // setup + decoded manifest ONCE — the page's helpers (manifest display
-        // data, class-goal bonus, badges, class-goal views) all read them, and
-        // each used to re-fetch and re-decode independently (#1128).
+        if let fragment = submissionStateFragment(req: req, submission: submission) { return fragment }
+
+        // Fetch the assignment for deadline-based output gating.
         let submissionAssignment = try await assignmentByTestSetupID(submission.testSetupID, on: req.db)
-        let setup = try await APITestSetup.find(submission.testSetupID, on: req.db)
         let setupProps = setup?.decodedManifest()
         // Students see public + release rows itemized (release output is gated
         // on the deadline); secret is itemized only after the student spends
@@ -404,9 +370,9 @@ extension WebRoutes {
         let reveal = try await SecretRevealState.resolve(
             assignment: submissionAssignment, userID: user.id, isStaff: isStaff, on: req.db)
         let itemized = itemizedTiers(isStaff: isStaff, secretRevealed: reveal.revealed)
-        let releaseDeadline = try await releaseVisibilityDeadline(
-            for: submissionAssignment, user: user, on: req.db)
-        let releaseOutput = releaseOutputVisible(isStaff: isStaff, effectiveDueAt: releaseDeadline)
+        let studentReveal = try await studentRevealState(
+            isStaff: isStaff, assignment: submissionAssignment, user: user, on: req.db)
+        let releaseOutput = releaseOutputVisible(isStaff: isStaff, effectiveDueAt: studentReveal.releaseDeadline)
 
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
@@ -432,13 +398,18 @@ extension WebRoutes {
             )
         }
 
-        try await applyClassGoalBonus(
-            to: &processed, setupProps: setupProps,
-            testSetupID: submission.testSetupID, userID: submission.userID, on: req.db)
+        // The class goals' snapshots feed both the bonus and the goal panel,
+        // so they are read once.
+        let classGoalAchievements = setupProps?.achievements.filter(\.isClassGoal) ?? []
+        let goalSnapshots = try await classGoalSnapshots(
+            goals: classGoalAchievements, props: setupProps, submission: submission,
+            assignment: submissionAssignment, on: req.db)
+        applyClassGoalBonus(to: &processed, goals: classGoalAchievements, snapshots: goalSnapshots)
 
-        let badges = try await submissionBadges(
+        let (badges, grantedItems) = try await submissionBadges(
             req: req, submission: submission, displayCollection: displayCollection, setupProps: setupProps,
-            processed: processed, awardRecipient: awardRecipient(user, submission, isStaff: isStaff))
+            processed: processed,
+            awardRecipient: awardRecipient(user, submission, isStaff: isStaff, course: studentReveal.course))
 
         let sectionedOutcomes = buildSectionedOutcomes(
             outcomes: processed.outcomes,
@@ -461,18 +432,11 @@ extension WebRoutes {
 
         // An instructor override is the student's effective grade for the
         // assignment; surface it above this attempt's autograded breakdown.
-        var overrideGradePercent: Int?
-        if let submissionUserID = submission.userID {
-            overrideGradePercent = try await gradeOverridePercent(
-                setupID: submission.testSetupID, userID: submissionUserID, on: req.db)
-        }
+        let overrideGradePercent = try await submitterOverridePercent(submission, on: req.db)
 
-        let classGoals = try await loadClassGoalViews(
-            testSetupID: submission.testSetupID, props: setupProps, userID: submission.userID, on: req.db)
-
-        let links = try await studentFacingLinks(
+        let links = studentFacingLinks(
             submission: submission, assignment: submissionAssignment, props: setupProps,
-            user: user, isStaff: isStaff, on: req.db)
+            user: user, isStaff: isStaff, solutionVisible: studentReveal.solutionVisible)
 
         var ctx = buildSubmissionContext(
             subID: subID,
@@ -482,7 +446,7 @@ extension WebRoutes {
             decorations: SubmissionDecorations(
                 badges: badges,
                 overrideGradePercent: overrideGradePercent,
-                classGoals: classGoals,
+                classGoals: classGoalViews(goals: classGoalAchievements, snapshots: goalSnapshots),
                 secretReveal: SecretRevealBanner(
                     available: reveal.enabled && !reveal.spent && !isStaff
                         && hasSecretTierTests(setupProps),
@@ -502,11 +466,68 @@ extension WebRoutes {
             ),
             delta: DeltaBanner(hasDelta: hasDelta, headerText: deltaHeaderText)
         )
+        applySubmissionChrome(
+            to: &ctx, submission: submission, assignment: submissionAssignment, isStaff: isStaff, viewer: user)
         ctx.bird = try await submissionBird(
-            for: user, submission: submission, context: ctx, isStaff: isStaff, graded: displayCollection, on: req.db)
+            for: user, submission: submission, context: ctx, isStaff: isStaff,
+            result: OwnResult(graded: displayCollection, granted: grantedItems), req: req)
         let page = PageRequestContext(request: req)
         let flash = SpareFlash.messages(for: req.query[String.self, at: "spare"])
         return try await HTMLResponse { SubmissionPage(page: page, result: ctx, flash: flash) }.encodeResponse(for: req)
+    }
+
+    /// Two representations, one query, as on every polled page:
+    /// `?fragment=state` renders the pending band's contents from the same
+    /// view the page rendered inline, for `table-poll.js` (#3007). Nil for
+    /// any other request, which renders the page.
+    private func submissionStateFragment(req: Request, submission: APISubmission) -> Response? {
+        guard req.query[String.self, at: "fragment"] == "state" else { return nil }
+        let region = SubmissionStateRegion(status: submission.statusValue, submissionID: submission.id ?? "")
+        return Response.pollFragment(html: region.render(), for: req)
+    }
+
+    /// What the page says about the submission itself (#3007, finding 3):
+    /// the assignment's title, when it arrived, and the way back.
+    private func applySubmissionChrome(
+        to ctx: inout SubmissionContext, submission: APISubmission, assignment: APIAssignment?, isStaff: Bool,
+        viewer: APIUser
+    ) {
+        ctx.assignmentTitle = assignment?.title
+        if let submittedAt = submission.submittedAt {
+            ctx.submittedAtISO = submittedAt.formatted(.iso8601)
+            ctx.submittedAtText = waterlooDateTimeFormatter().string(from: submittedAt)
+        }
+        let back = submissionBackLink(submission: submission, assignment: assignment, isStaff: isStaff, viewer: viewer)
+        ctx.backURL = back?.url
+        ctx.backLabel = back?.label
+    }
+
+    /// The result page's way back (#3007, findings 3 and 13): the viewer's
+    /// own history of the assignment, or for staff the assignment's
+    /// submissions page. Nil when the submission has no published assignment.
+    private func submissionBackLink(
+        submission: APISubmission, assignment: APIAssignment?, isStaff: Bool, viewer: APIUser
+    ) -> (url: String, label: String)? {
+        guard let assignment else { return nil }
+        if submission.kind == APISubmission.Kind.student, submission.userID == viewer.id {
+            return ("/testsetups/\(submission.testSetupID)/history", "Submission history")
+        }
+        guard isStaff else { return nil }
+        return ("/instructor/\(assignment.publicID)/submissions", "All submissions")
+    }
+
+    /// The instructor's grade override for the submitter, if any.
+    private func submitterOverridePercent(_ submission: APISubmission, on db: any Database) async throws -> Int? {
+        guard let userID = submission.userID else { return nil }
+        return try await gradeOverridePercent(setupID: submission.testSetupID, userID: userID, on: db)
+    }
+
+    /// What the student's own bird reacts to: the graded result the page
+    /// shows, and the items this page's achievements just granted
+    /// (docs/achievement-rewards.md, S2).
+    private struct OwnResult {
+        let graded: TestOutcomeCollection?
+        let granted: [AchievementAwardStore.GrantedItem]
     }
 
     /// The bird of the student who made this submission
@@ -516,12 +537,13 @@ extension WebRoutes {
     /// it is stored: no reaction and no celebration.
     private func submissionBird(
         for user: APIUser, submission: APISubmission, context: SubmissionContext, isStaff: Bool,
-        graded: TestOutcomeCollection?, on db: any Database
+        result: OwnResult, req: Request
     ) async throws -> SubmissionBird? {
+        let db = req.db
         guard submission.kind == APISubmission.Kind.student, let submitterID = submission.userID else { return nil }
         if user.id == submitterID {
             return try await ownBird(
-                for: user, submission: submission, context: context, isStaff: isStaff, graded: graded, on: db)
+                for: user, submission: submission, context: context, isStaff: isStaff, result: result, req: req)
         }
         guard isStaff, let submitter = try await APIUser.find(submitterID, on: db) else { return nil }
         let spec = try await AvatarStore.ensureSpec(for: submitter, on: db)
@@ -537,8 +559,10 @@ extension WebRoutes {
     /// first.
     private func ownBird(
         for user: APIUser, submission: APISubmission, context: SubmissionContext, isStaff: Bool,
-        graded: TestOutcomeCollection?, on db: any Database
+        result: OwnResult, req: Request
     ) async throws -> SubmissionBird {
+        let graded = result.graded
+        let db = req.db
         let spec = try await AvatarStore.ensureSpec(for: user, on: db)
         let reaction = AvatarReaction(
             passCount: context.passCount, totalTests: context.totalTests,
@@ -559,7 +583,8 @@ extension WebRoutes {
             }
         }
         let earned =
-            context.isPending ? nil : try await earnedItem(for: user, wearing: spec, isStaff: isStaff, on: db)
+            context.isPending
+            ? nil : try await earnedItem(for: user, wearing: spec, isStaff: isStaff, granted: result.granted, req: req)
         return SubmissionBird(
             avatar: AvatarPresentation(
                 for: reaction.applied(to: spec), size: .result, accessibility: .decorative, isStaff: isStaff),
@@ -573,21 +598,90 @@ extension WebRoutes {
     /// lookup fails, the page shows no toast, and a failed grant grants again
     /// on the next load. Course staff cannot choose a ring, so a ring is
     /// never theirs to wear.
+    ///
+    /// `granted` holds the items this page's achievements just granted
+    /// (docs/achievement-rewards.md, S2). The toast shows one of those first,
+    /// with the achievement's name, since the instructor chose it for this
+    /// assignment; the rule items it grants stay stored and show on the next
+    /// load or on the account page.
     private func earnedItem(
-        for user: APIUser, wearing spec: AvatarSpec, isStaff: Bool, on db: any Database
+        for user: APIUser, wearing spec: AvatarSpec, isStaff: Bool,
+        granted achievementItems: [AchievementAwardStore.GrantedItem], req: Request
     ) async throws -> SubmissionEarnedItem? {
+        let db = req.db
         let userID = try user.requireID()
-        guard let staff = try? await AvatarStore.courseStaff(among: [userID], on: db),
-            let granted = try? await WardrobeUnlockStore.grantNew(for: userID, on: db), !granted.isEmpty
+        // The rule grant runs on every load, so a rule item is stored even
+        // when an achievement's item takes the toast.
+        let ruleItems =
+            (try? await WardrobeUnlockStore.grantNew(
+                for: userID, on: db, checks: req.application.wardrobeGrantChecks)) ?? []
+        // The staff lookup only matters when something was granted, which is
+        // rare, so it runs after the grant.
+        guard !(achievementItems.isEmpty && ruleItems.isEmpty),
+            let staff = try? await AvatarStore.courseStaff(among: [userID], on: db)
         else {
             return nil
         }
         let isCourseStaff = !staff.isEmpty
-        guard let item = granted.first(where: { !(isCourseStaff && $0.slot == .border) }) else { return nil }
+        func wearable(_ item: WardrobeItem) -> Bool { !(isCourseStaff && item.slot == .border) }
+        if let granted = achievementItems.first(where: { wearable($0.item) }) {
+            return SubmissionEarnedItem(granted.item, wearing: spec, isStaff: isStaff, grantedBy: granted.label)
+        }
+        guard let item = ruleItems.first(where: wearable) else { return nil }
         return SubmissionEarnedItem(item, wearing: spec, isStaff: isStaff)
     }
 
     // MARK: - submissionPage helpers
+
+    /// The submission's test setup, read ONCE, and whether `user` is staff
+    /// (TA+ or admin) of its course. The page's helpers (manifest display
+    /// data, class-goal bonus, badges, class-goal views) all read the
+    /// setup's decoded manifest, which each used to re-fetch and re-decode
+    /// independently (#1128). A missing setup (hence course) leaves the
+    /// viewer non-staff, as `isSubmissionStaff` does (#417 Slice G).
+    func submissionSetupAndStaff(
+        req: Request, user: APIUser, submission: APISubmission
+    ) async throws -> (setup: APITestSetup?, isStaff: Bool) {
+        guard let setup = try await APITestSetup.find(submission.testSetupID, on: req.db) else {
+            return (nil, false)
+        }
+        return (setup, try await req.cachedIsCourseStaff(user, inCourse: setup.courseID))
+    }
+
+    /// A student viewer's reveal state on their own result: the assignment's
+    /// course, the deadline that gates release-tier output, and whether the
+    /// solution link shows. The two gates read the course, the extension
+    /// and the slip-day state once (`studentRevealGates`). Staff see release
+    /// output regardless and reach the solution through the workbench, so
+    /// for them, and with no assignment, nothing is read.
+    private struct StudentRevealState {
+        var course: APICourse?
+        var releaseDeadline: Date?
+        var solutionVisible = false
+    }
+
+    private func studentRevealState(
+        isStaff: Bool, assignment: APIAssignment?, user: APIUser, on db: any Database
+    ) async throws -> StudentRevealState {
+        guard !isStaff, let assignment else { return StudentRevealState() }
+        let course = try await APICourse.find(assignment.courseID, on: db)
+        let gates = try await studentRevealGates(for: assignment, course: course, user: user, on: db)
+        return StudentRevealState(
+            course: course, releaseDeadline: gates.releaseDeadline, solutionVisible: gates.solutionVisible)
+    }
+
+    /// The snapshots of `goals` (the manifest's class goals) that apply to
+    /// the submitter (`LabGoalGroups.snapshots`), read once for both the
+    /// bonus and the goal panel. No class goals, no read.
+    private func classGoalSnapshots(
+        goals: [Achievement], props: TestProperties?, submission: APISubmission, assignment: APIAssignment?,
+        on db: any Database
+    ) async throws -> [String: any ClassGoalSnapshot] {
+        guard let props, !goals.isEmpty else { return [:] }
+        return try await LabGoalGroups.snapshots(
+            testSetupID: submission.testSetupID, props: props, userID: submission.userID,
+            assignment: assignment, on: db)
+    }
 
     /// The two optional links a student reviewing their results may follow.
     ///
@@ -597,14 +691,14 @@ extension WebRoutes {
     /// staff view of a student's submission should not read as the student's
     /// page anyway. The leaderboard link appears when the viewer may open it:
     /// staff always, a student once the instructor has published it.
+    /// `solutionVisible` is the student's reveal gate, already resolved
+    /// (`studentRevealGates`).
     private func studentFacingLinks(
         submission: APISubmission, assignment: APIAssignment?, props: TestProperties?,
-        user: APIUser, isStaff: Bool, on db: any Database
-    ) async throws -> (solutionURL: String?, leaderboardURL: String?) {
+        user: APIUser, isStaff: Bool, solutionVisible: Bool
+    ) -> (solutionURL: String?, leaderboardURL: String?) {
         var solutionURL: String?
-        if !isStaff, submission.userID == user.id, let assignment,
-            try await solutionVisibleToStudent(assignment: assignment, user: user, on: db)
-        {
+        if !isStaff, submission.userID == user.id, assignment != nil, solutionVisible {
             solutionURL =
                 props?.effectiveSubmissionMode == .uploadOnly
                 ? "/testsetups/\(submission.testSetupID)/solution/download"
@@ -618,16 +712,15 @@ extension WebRoutes {
     /// Class-goal bonus: true extra credit on the autograded grade, so a
     /// student already at full marks reads above 100% (no-op unless the
     /// assignment has a points-rewarded class goal).
+    /// `snapshots` are the class goals' snapshots that apply to the
+    /// submitter (`LabGoalGroups.snapshots`), already read.
     private func applyClassGoalBonus(
         to processed: inout ProcessedCollection,
-        setupProps: TestProperties?,
-        testSetupID: String,
-        userID: UUID?,
-        on db: any Database
-    ) async throws {
+        goals: [Achievement],
+        snapshots: [String: any ClassGoalSnapshot]
+    ) {
         guard processed.totalPoints > 0 else { return }
-        let bonus = try await classGoalBonusPoints(
-            testSetupID: testSetupID, props: setupProps, userID: userID, on: db)
+        let bonus = classGoalBonusPoints(goals: goals, snapshots: snapshots)
         guard bonus > 0 else { return }
         let bonused = earnedWithClassGoalBonus(
             earned: processed.rawEarnedPoints,
@@ -642,11 +735,23 @@ extension WebRoutes {
     /// the student's own view of their own student submission writes
     /// (docs/achievement-rewards.md, S1): a staff view writes nothing, so
     /// reading a student's work never changes the student's record.
-    private func awardRecipient(_ viewer: APIUser, _ submission: APISubmission, isStaff: Bool) -> UUID? {
+    /// `course` is the assignment's course, which the page read for the
+    /// student's reveal gates (nil when there is no assignment): the course
+    /// whose achievements the view grants.
+    private func awardRecipient(
+        _ viewer: APIUser, _ submission: APISubmission, isStaff: Bool, course: APICourse?
+    ) -> AwardRecipient? {
         guard !isStaff, submission.kind == APISubmission.Kind.student,
             let viewerID = viewer.id, submission.userID == viewerID
         else { return nil }
-        return viewerID
+        return AwardRecipient(userID: viewerID, course: course)
+    }
+
+    /// The student whose ledger a page view writes to, and the course of
+    /// the assignment, for the course achievements.
+    private struct AwardRecipient {
+        let userID: UUID
+        let course: APICourse?
     }
 
     /// Assembles the badge strip for one submission: the badges its own
@@ -663,8 +768,8 @@ extension WebRoutes {
         displayCollection: TestOutcomeCollection?,
         setupProps: TestProperties?,
         processed: ProcessedCollection,
-        awardRecipient: UUID?
-    ) async throws -> [AchievementBadge] {
+        awardRecipient: AwardRecipient?
+    ) async throws -> (badges: [AchievementBadge], granted: [AchievementAwardStore.GrantedItem]) {
         let subID = try submission.requireID()
         let classAchievements = try await APIClassAchievement.query(on: req.db)
             .filter(\.$submissionID == subID)
@@ -681,17 +786,37 @@ extension WebRoutes {
         let earned =
             displayCollection == nil
             ? [] : badgesEarnedBySubmission(processed.badgeContext, props: setupProps, standings: standings)
+        var granted: [AchievementAwardStore.GrantedItem] = []
         if let awardRecipient {
+            // A wardrobe achievement is hidden until earned
+            // (docs/achievement-rewards.md, decision 5): it is never a badge
+            // here, and its item is granted the first time it is satisfied.
+            // Not while a retest is pending: the page shows no toast then, and
+            // an item granted with no toast would never get one. "Pending" is
+            // the page's own test (`SubmissionStatus.awaitsResult`), so the
+            // grant and the page cannot disagree about a `.running` row.
+            let isPending = submission.statusValue?.awaitsResult ?? false
+            if displayCollection != nil, !isPending {
+                let rewards = earnedWardrobeRewards(processed.badgeContext, props: setupProps, standings: standings)
+                if !rewards.isEmpty {
+                    granted = await AchievementAwardStore.grantWardrobeRewardsOrLog(
+                        rewards, testSetupID: submission.testSetupID, submissionID: subID,
+                        earnedBy: awardRecipient.userID, on: req.db, logger: req.logger)
+                }
+            }
             let recorded = AchievementAwardStore.Earned(
                 testSetupID: submission.testSetupID, submissionID: subID, badges: earned)
             await AchievementAwardStore.recordOrLog(
-                [recorded], earnedBy: awardRecipient, on: req.db, logger: req.logger)
+                [recorded], earnedBy: awardRecipient.userID, on: req.db, logger: req.logger)
             // After the assignment's badges, so a course achievement that
-            // counts them sees the ones this page just stored.
-            await AchievementAwardStore.grantCourseAchievementsOrLog(
-                for: awardRecipient, courseOfTestSetup: submission.testSetupID, on: req.db, logger: req.logger)
+            // counts them sees the ones this page just stored. No assignment,
+            // no course; an archived course grants nothing.
+            if let course = awardRecipient.course, !course.isArchived {
+                await AchievementAwardStore.grantCourseAchievementsOrLog(
+                    for: awardRecipient.userID, in: [course], on: req.db, logger: req.logger)
+            }
         }
-        return earned + classRecordBadges(classAchievements, props: setupProps)
+        return (earned + classRecordBadges(classAchievements, props: setupProps), granted)
     }
 
     /// Selects the result row to render on the submission page: the worker

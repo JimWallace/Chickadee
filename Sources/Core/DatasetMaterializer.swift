@@ -29,14 +29,16 @@ public enum DatasetMaterializer {
     /// Selection first, then each transform in array order — so a transform's
     /// rate applies to the rows the student actually receives rather than to the
     /// pool, and appending a step never re-decides an earlier one.
-    public static func materialize(source: String, spec: DatasetSpec, seedHex: String) -> String {
-        materialize(source: source, spec: spec, seedHex: seedHex, dealNumber: nil)
-    }
-
-    /// The same, for a student dealt `dealNumber` (docs/datasets-course-library.md
+    ///
+    /// `dealNumber` is the student's deal (docs/datasets-course-library.md
     /// §4.11). Only a `.partition` spec reads it. A nil number gives a
     /// partition the whole file, which is what a job with no student grades.
     public static func materialize(source: String, spec: DatasetSpec, seedHex: String, dealNumber: Int?) -> String {
+        // A FHIR file is delivered whole and byte for byte
+        // (docs/fhir-datasets-plan.md §11, decision 1). Authoring refuses
+        // every selecting setting on it; one that arrives through a
+        // whole-manifest door is ignored here rather than read as CSV.
+        guard spec.capabilities.selects else { return source }
         let selected = select(source: source, spec: spec, seedHex: seedHex, part: spec.part(forDeal: dealNumber))
         guard !spec.transforms.isEmpty else { return selected }
         return spec.transforms.enumerated().reduce(selected) { csv, step in
@@ -124,6 +126,24 @@ public enum DatasetMaterializer {
         return hadTrailingNewline ? result + "\n" : result
     }
 
+    /// Every part of `csv` split `partCount` ways, in one pass: element `k` is
+    /// exactly `partitionRows(csv:partCount:part: k)`. The editor's part store
+    /// writes each part once from this (docs/dataset-shared-delivery.md), so
+    /// a file in many parts is read once rather than once per part.
+    public static func allParts(csv: String, partCount: Int) -> [String] {
+        guard partCount > 0 else { return [] }
+        let (lines, hadTrailingNewline) = normalizedLines(of: csv)
+        guard lines.count > 1, partCount > 1 else { return Array(repeating: csv, count: partCount) }
+        var buckets: [[Substring]] = Array(repeating: [lines[0]], count: partCount)
+        for index in 1..<lines.count {
+            buckets[(index - 1) % partCount].append(lines[index])
+        }
+        return buckets.map { rows in
+            let result = rows.joined(separator: "\n")
+            return hadTrailingNewline ? result + "\n" : result
+        }
+    }
+
     /// Deterministically sample `sampleSize` data rows apportioned across the
     /// distinct values of `column`, so every category in the pool survives into
     /// the student's slice.
@@ -173,7 +193,7 @@ public enum DatasetMaterializer {
         }
 
         let sizes = strataOrder.map { rowsByStratum[$0]?.count ?? 0 }
-        let allocation = apportion(sampleSize: sampleSize, sizes: sizes, total: rowCount)
+        let allocation = apportion(sampleSize: sampleSize, sizes: sizes)
 
         // One PRNG stream walked in stratum order, so the whole slice is one
         // deterministic sequence rather than N independent ones.
@@ -210,7 +230,7 @@ public enum DatasetMaterializer {
     /// apportionment can be tested on its own — the row selection around it is
     /// seeded, and a table of expected splits is far easier to read than a
     /// slice of a CSV.
-    static func apportion(sampleSize: Int, sizes: [Int], total: Int) -> [Int] {
+    static func apportion(sampleSize: Int, sizes: [Int]) -> [Int] {
         guard !sizes.isEmpty else { return [] }
         // More strata than rows to give away: one row each to as many strata as
         // the budget covers, in file order.
@@ -219,11 +239,14 @@ public enum DatasetMaterializer {
         }
 
         var allocation = sizes.map { min(1, $0) }
+        // A budget larger than the file takes every row. Without this cap the
+        // proportional pass below scales each stratum past its size.
+        let budget = min(sampleSize, sizes.reduce(0, +))
         // Hamilton over the rows left after the floor, against each stratum's
         // remaining capacity.
         let spare = sizes.map { max(0, $0 - 1) }
         let spareTotal = spare.reduce(0, +)
-        let remaining = sampleSize - allocation.reduce(0, +)
+        let remaining = budget - allocation.reduce(0, +)
         if remaining > 0, spareTotal > 0 {
             var remainders: [(index: Int, remainder: Int)] = []
             for i in sizes.indices {
@@ -231,10 +254,15 @@ public enum DatasetMaterializer {
                 allocation[i] += exact / spareTotal
                 remainders.append((i, exact % spareTotal))
             }
-            var leftover = sampleSize - allocation.reduce(0, +)
+            var leftover = budget - allocation.reduce(0, +)
             // Largest remainder first; ties by position, so the split is a
-            // function of the inputs alone.
-            remainders.sort { $0.remainder == $1.remainder ? $0.index < $1.index : $0.remainder > $1.remainder }
+            // function of the inputs alone. An `if`, not a ternary: Muter's
+            // SwapTernary mangles a ternary whose else-branch is a bare
+            // comparison into code that does not compile (CompositeDealing).
+            remainders.sort { a, b in
+                if a.remainder != b.remainder { return a.remainder > b.remainder }
+                return a.index < b.index
+            }
             var pass = 0
             while leftover > 0, pass < remainders.count {
                 let i = remainders[pass].index
@@ -244,18 +272,13 @@ public enum DatasetMaterializer {
                 }
                 pass += 1
             }
-            // A stratum can be capped out while another still has room (the
-            // proportional pass does not know about caps), so sweep in file
-            // order until the budget is spent or nothing can absorb it.
-            var progressed = true
-            while leftover > 0, progressed {
-                progressed = false
-                for i in sizes.indices where leftover > 0 && allocation[i] < sizes[i] {
-                    allocation[i] += 1
-                    leftover -= 1
-                    progressed = true
-                }
-            }
+            // The loop above always spends the whole budget, so no catch-up
+            // sweep follows it.  `remaining <= spareTotal` (the budget is
+            // capped at the row count), so each floored share is at most its
+            // stratum's spare.  A stratum with a nonzero remainder sits
+            // strictly below its size, the sort puts all of them first, and
+            // `leftover` is a sum of remainders over `spareTotal`, so it is
+            // less than their count.
         }
         return allocation
     }
@@ -267,7 +290,46 @@ public enum DatasetMaterializer {
     /// CR+LF is a single Swift `Character` (one extended grapheme cluster), so
     /// `split(separator: "\n")` would not see the LF inside a CRLF ending and
     /// would return the whole file as one "line".
+    ///
+    /// One pass over the UTF-8 bytes, cutting at each LF, CR or CR LF: the
+    /// claim path runs this over the whole pool for every job, and two
+    /// `replacingOccurrences` copies plus a grapheme split took about 0.47 s
+    /// on a 2.5 MB file against 14 ms. A CR or LF byte is never inside a
+    /// multi-byte sequence, and each cut is a `Character` boundary. The lines
+    /// are those `normalizedLinesByReplacing` returns, except where a line
+    /// starts with a mark or format character: `replacingOccurrences` leaves a
+    /// line break with one of those after it, so such a file takes that path.
     static func normalizedLines(of csv: String) -> (lines: [Substring], trailingNewline: Bool) {
+        var lines: [Substring] = []
+        let utf8 = csv.utf8
+        var start = utf8.startIndex
+        var index = start
+        while index != utf8.endIndex {
+            let byte = utf8[index]
+            guard byte == UInt8(ascii: "\n") || byte == UInt8(ascii: "\r") else {
+                utf8.formIndex(after: &index)
+                continue
+            }
+            lines.append(csv[start..<index])
+            utf8.formIndex(after: &index)
+            if byte == UInt8(ascii: "\r"), index != utf8.endIndex, utf8[index] == UInt8(ascii: "\n") {
+                utf8.formIndex(after: &index)
+            }
+            if index != utf8.endIndex, utf8[index] >= 0x80, !startsCluster(csv.unicodeScalars[index]) {
+                return normalizedLinesByReplacing(csv)
+            }
+            start = index
+        }
+        let hadTrailingNewline = utf8.last == UInt8(ascii: "\n") || utf8.last == UInt8(ascii: "\r")
+        if !hadTrailingNewline {
+            lines.append(csv[start...])
+        }
+        return (lines, hadTrailingNewline)
+    }
+
+    /// `normalizedLines` as it was first written, for the files the byte scan
+    /// hands back: a line break followed by a mark or format character.
+    static func normalizedLinesByReplacing(_ csv: String) -> (lines: [Substring], trailingNewline: Bool) {
         let normalized = csv.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         let hadTrailingNewline = normalized.hasSuffix("\n")
@@ -276,6 +338,22 @@ public enum DatasetMaterializer {
             lines.removeLast()
         }
         return (lines, hadTrailingNewline)
+    }
+
+    /// True for a scalar that begins a new composed character after a line
+    /// break: a letter, number, punctuation, symbol or space. A mark, a format
+    /// character (a joiner), a modifier, a control or an unassigned scalar can
+    /// attach to the break in `replacingOccurrences`'s matching, so it is not.
+    private static func startsCluster(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .otherLetter, .decimalNumber, .letterNumber,
+            .otherNumber, .connectorPunctuation, .dashPunctuation, .openPunctuation, .closePunctuation,
+            .initialPunctuation, .finalPunctuation, .otherPunctuation, .mathSymbol, .currencySymbol,
+            .otherSymbol, .spaceSeparator:
+            return true
+        default:
+            return false
+        }
     }
 
     /// Splits one CSV record into fields, honouring double-quoted fields and

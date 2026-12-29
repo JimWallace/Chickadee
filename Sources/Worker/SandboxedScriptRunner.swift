@@ -209,12 +209,12 @@ extension SandboxedScriptRunner {
     static var probeFailureAdvice: String {
         #if os(Linux)
         return "A container that drops capabilities or uses the default seccomp profile "
-            + "refuses user and mount namespaces. Remove --sandbox, or allow them."
+            + "refuses user and mount namespaces. Allow them, or start the runner with --no-sandbox."
         #elseif os(macOS)
         return "sandbox-exec cannot start inside another sandbox. "
-            + "Remove --sandbox, or start the runner outside the sandbox."
+            + "Start the runner outside the sandbox, or with --no-sandbox."
         #else
-        return "This platform has no sandbox. Remove --sandbox."
+        return "This platform has no sandbox. Start the runner with --no-sandbox."
         #endif
     }
 
@@ -434,6 +434,9 @@ struct SandboxVisibleDirectories {
             guard value.hasPrefix(rootPrefix) else { continue }
             guard let status = try? Stat(FilePath(value)), status.type == .directory else { continue }
             let url = URL(fileURLWithPath: value, isDirectory: true).standardizedFileURL
+            // A value naming the work root itself (macOS's `TMPDIR` ends in
+            // `/`, so it passes the prefix check) would make every job visible.
+            guard url.path != root.path else { continue }
             if !directories.contains(url) { directories.append(url) }
         }
         self.workRoot = root
@@ -703,9 +706,9 @@ private func macOSSandboxProfile(visible: SandboxVisibleDirectories, hiding hidd
     // not traverse /var → /private/var, so we call POSIX realpath(3) directly.
     func realPath(_ url: URL) -> String {
         url.path.withCString { ptr in
-            guard let buf = Darwin.realpath(ptr, nil) else { return url.path }
-            defer { free(buf) }
-            return String(cString: buf)
+            guard let buf = unsafe Darwin.realpath(ptr, nil) else { return url.path }
+            defer { unsafe free(buf) }
+            return unsafe String(cString: buf)
         }
     }
     let visibleRules = visible.directories

@@ -23,7 +23,15 @@ extension WorkerDaemon {
         var stageTimings = JobStageTimings()
 
         logJobAccepted(job)
-        try? await sendHeartbeat()
+        // The start heartbeat reports this job to the server, but the job
+        // needs nothing from it: the claiming poll already checked the runner
+        // in, and the server's heartbeat handler only records a check-in. It
+        // runs beside the workspace setup and the downloads rather than ahead
+        // of them, so a slow server, or one answering with retries, does not
+        // hold the job's start. It is never cancelled, and the end-of-job
+        // defer awaits it before the final heartbeat, so a job still sends
+        // both, start first.
+        let startHeartbeat = Task { _ = try? await self.sendHeartbeat() }
 
         let heartbeatTask = startHeartbeatLoop()
         defer {
@@ -40,6 +48,7 @@ extension WorkerDaemon {
             // that most needs a final heartbeat (the cancelled worker loop)
             // would be the one path that skipped it.
             await withTaskCancellationShield {
+                await startHeartbeat.value
                 try? await self.sendHeartbeat()
             }
         }
@@ -51,10 +60,14 @@ extension WorkerDaemon {
         var disk = JobDiskReadings(freeMBAtStart: freeSpaceMB(at: tempRoot))
         try ensureSufficientDiskSpace(tempRoot: tempRoot, freeDiskMBAtStart: disk.freeMBAtStart, job: job)
 
-        let paths = try setupJobWorkspace(tempRoot: tempRoot, job: job, stageTimings: &stageTimings)
+        // The workspace file-system work runs off this actor (#2779): a
+        // large teardown in one job slot must not stall the heartbeats,
+        // polls and reports of the other slots. Each step is still awaited
+        // in place, so the order and the cleanup guarantees do not change.
+        let paths = try await setupJobWorkspaceOffActor(tempRoot: tempRoot, job: job, stageTimings: &stageTimings)
 
         defer {
-            finalizeJobWorkspace(
+            await finalizeJobWorkspaceOffActor(
                 job: job,
                 paths: paths,
                 tempRoot: tempRoot,
@@ -69,7 +82,7 @@ extension WorkerDaemon {
             paths: paths,
             stageTimings: &stageTimings
         )
-        defer { removeWorkspaceItem(at: prepared.testSetupDir, label: "test_setup_dir", job: job) }
+        defer { await removeWorkspaceItemOffActor(at: prepared.testSetupDir, label: "test_setup_dir", job: job) }
 
         let testExecutionStartedAt = Date()
         let (outcomes, matches) = await executeTestSuites(
@@ -85,8 +98,7 @@ extension WorkerDaemon {
         // Sample disk usage at end-of-execution, before the report is sent,
         // so the persisted diagnostics reflect this job's actual footprint.
         // The defer will re-use these readings instead of walking again.
-        disk.workdirPeakBytes = directorySizeBytes(at: paths.workDir)
-        disk.freeMBAtEnd = freeSpaceMB(at: tempRoot)
+        await sampleEndOfExecutionDiskOffActor(workDir: paths.workDir, tempRoot: tempRoot, disk: &disk)
 
         let collection = makeCollection(
             outcomes: outcomes,

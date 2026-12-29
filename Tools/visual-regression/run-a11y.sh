@@ -10,6 +10,11 @@
 #   PORT                   port to bind (default: 8124)
 
 set -euo pipefail
+
+# The fixture's runner secret, shared by the server and the seed: the seed
+# grades the lab as a runner would, with a signed result report (seed.mjs,
+# postWorkerResult). An existing variable, fixed for a throwaway server.
+export RUNNER_SHARED_SECRET="visual-fixture-runner-secret"
 cd "$(dirname "$0")"
 
 REPO_ROOT="$(cd ../.. && pwd)"
@@ -26,22 +31,32 @@ if [ ! -x "$BIN" ]; then
   fi
 fi
 
+# shellcheck source=../../scripts/lib/scratch-database.sh
+. "$REPO_ROOT/scripts/lib/scratch-database.sh"
+
 cleanup() {
   if [ -n "${SRV_PID:-}" ] && kill -0 "$SRV_PID" 2>/dev/null; then
     kill "$SRV_PID" 2>/dev/null || true
     wait "$SRV_PID" 2>/dev/null || true
   fi
+  chickadee_scratch_db_drop
   rm -rf "$WORKDIR"
 }
 trap cleanup EXIT
 
+# A fresh Postgres database for this boot, dropped by cleanup.
+chickadee_scratch_db_create a11y || exit 2
+
+# The same deploy state folder as run-visual.sh, for the Deployment page.
+cp -R deploy-state "$WORKDIR/deploy-state"
+mkdir -p "$WORKDIR/deploy-state/requests"
+
 echo "run-a11y: booting $BIN on 127.0.0.1:$PORT"
 (
   cd "$REPO_ROOT"
+  CHICKADEE_DEPLOY_STATE_DIR="$WORKDIR/deploy-state" \
   ENABLE_NON_SSO_AUTH_MODES=true \
   AUTH_MODE=local \
-  DATABASE_BACKEND=sqlite \
-  SQLITE_PATH="$WORKDIR/a11y.sqlite" \
   MCP_MODE=off \
   LOG_LEVEL=info \
     exec "$BIN" serve --hostname 127.0.0.1 --port "$PORT"

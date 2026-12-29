@@ -1,135 +1,91 @@
 import Fluent
 import FluentPostgresDriver
-import FluentSQLiteDriver
 import Foundation
 import SQLKit
 import Vapor
 
-enum DatabaseBackend: String, Sendable {
-    case sqlite
-    case postgres
-}
-
+/// The server's database connection. PostgreSQL is the only backend: SQLite
+/// support was removed in 0.5 (production had run on Postgres since blue-green
+/// deploys, which two server versions cannot do on one SQLite file).
 struct DatabaseSettings: Sendable {
-    let backend: DatabaseBackend
-    let sqlitePath: String?
-    let sqliteStorage: SQLiteConfiguration.Storage
-    let postgresHost: String?
-    let postgresPort: Int?
-    let postgresDatabase: String?
-    let postgresUsername: String?
-    let postgresPassword: String?
-    let postgresSearchPath: [String]?
-    /// Optional least-privilege role for the MCP path (postgres only). When both
-    /// are set, a second connection pool is registered under `DatabaseID.mcp`
-    /// using these credentials against the same host/database, and the MCP tool
-    /// surface uses it — so a restricted DB role (no access to student tables)
-    /// enforces the student-data wall at the database layer, independent of the
-    /// in-process boundary. nil → the MCP path shares the main pool.
-    let postgresMCPUsername: String?
-    let postgresMCPPassword: String?
+    let host: String
+    let port: Int
+    let database: String
+    let username: String
+    let password: String
+    /// Per-connection `search_path`. Production leaves it nil; the test suite
+    /// sets it to isolate each test application in its own schema.
+    let searchPath: [String]?
+    /// Optional least-privilege role for the MCP path. When both are set, a
+    /// second connection pool is registered under `DatabaseID.mcp` using these
+    /// credentials against the same host/database, and the MCP tool surface
+    /// uses it — so a restricted DB role (no access to student tables)
+    /// enforces the student-data wall at the database layer, independent of
+    /// the in-process boundary. nil → the MCP path shares the main pool.
+    let mcpUsername: String?
+    let mcpPassword: String?
     /// Fluent connection-pool size per event loop (#1159 — the pool was
     /// never configured, riding the driver default of 1/loop; the
     /// MetricsCardCache header documents the ConnectionPoolTimeoutError
-    /// incident that caused). nil → per-backend default at configure time
-    /// (1 for SQLite, whose writes serialize anyway; 4 for Postgres).
+    /// incident that caused). nil → 4 at configure time.
     let maxConnectionsPerEventLoop: Int?
 
-    static func fromEnvironment(defaultSQLitePath: String) throws -> Self {
+    static func fromEnvironment() throws(DatabaseConfigurationError) -> Self {
         let poolSize = try parsedPoolSize()
-        let backend: DatabaseBackend
-        if let configuredBackend = trimmedEnv("DATABASE_BACKEND")?.lowercased() {
-            guard let parsed = DatabaseBackend(rawValue: configuredBackend) else {
-                throw DatabaseConfigurationError.invalidSettings(
-                    "DATABASE_BACKEND must be one of: sqlite, postgres"
-                )
-            }
-            backend = parsed
-        } else {
-            backend = .sqlite
-        }
+        let host = trimmedEnv("DATABASE_HOST")
+        let database = trimmedEnv("DATABASE_NAME")
+        let username = trimmedEnv("DATABASE_USER")
+        let password = trimmedEnv("DATABASE_PASSWORD")
+        let port = environmentInt("DATABASE_PORT")
 
-        switch backend {
-        case .sqlite:
-            return .sqlite(
-                path: trimmedEnv("SQLITE_PATH") ?? defaultSQLitePath,
-                maxConnectionsPerEventLoop: poolSize)
-        case .postgres:
-            let host = trimmedEnv("DATABASE_HOST")
-            let database = trimmedEnv("DATABASE_NAME")
-            let username = trimmedEnv("DATABASE_USER")
-            let password = trimmedEnv("DATABASE_PASSWORD")
-            let port = environmentInt("DATABASE_PORT")
+        var missing: [String] = []
+        if host == nil { missing.append("DATABASE_HOST") }
+        if database == nil { missing.append("DATABASE_NAME") }
+        if username == nil { missing.append("DATABASE_USER") }
+        if password == nil { missing.append("DATABASE_PASSWORD") }
+        if port == nil { missing.append("DATABASE_PORT") }
 
-            var missing: [String] = []
-            if host == nil { missing.append("DATABASE_HOST") }
-            if database == nil { missing.append("DATABASE_NAME") }
-            if username == nil { missing.append("DATABASE_USER") }
-            if password == nil { missing.append("DATABASE_PASSWORD") }
-            if port == nil { missing.append("DATABASE_PORT") }
-
-            guard let host, let database, let username, let password, let port else {
-                throw DatabaseConfigurationError.invalidSettings(
-                    "DATABASE_BACKEND=postgres requires: \(missing.joined(separator: ", "))"
-                )
-            }
-
-            return .postgres(
-                host: host,
-                port: port,
-                database: database,
-                username: username,
-                password: password,
-                mcpUsername: trimmedEnv("MCP_DATABASE_USER"),
-                mcpPassword: trimmedEnv("MCP_DATABASE_PASSWORD"),
-                maxConnectionsPerEventLoop: poolSize
+        guard let host, let database, let username, let password, let port else {
+            throw .invalidSettings(
+                "Chickadee needs PostgreSQL (SQLite support was removed in 0.5). Set: "
+                    + missing.joined(separator: ", ")
             )
         }
+
+        return .postgres(
+            host: host,
+            port: port,
+            database: database,
+            username: username,
+            password: password,
+            mcpUsername: trimmedEnv("MCP_DATABASE_USER"),
+            mcpPassword: trimmedEnv("MCP_DATABASE_PASSWORD"),
+            maxConnectionsPerEventLoop: poolSize
+        )
     }
 
-    private static func parsedPoolSize() throws -> Int? {
+    private static func parsedPoolSize() throws(DatabaseConfigurationError) -> Int? {
         guard let raw = trimmedEnv("DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP") else { return nil }
         guard let value = Int(raw), value > 0 else {
-            throw DatabaseConfigurationError.invalidSettings(
+            throw .invalidSettings(
                 "DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP must be a positive integer"
             )
         }
         return value
     }
 
-    static func sqlite(path: String, maxConnectionsPerEventLoop: Int? = nil) -> Self {
-        .init(
-            backend: .sqlite,
-            sqlitePath: path,
-            sqliteStorage: .file(path: path),
-            postgresHost: nil,
-            postgresPort: nil,
-            postgresDatabase: nil,
-            postgresUsername: nil,
-            postgresPassword: nil,
-            postgresSearchPath: nil,
-            postgresMCPUsername: nil,
-            postgresMCPPassword: nil,
-            maxConnectionsPerEventLoop: maxConnectionsPerEventLoop
-        )
-    }
-
-    static func sqliteInMemory() -> Self {
-        .init(
-            backend: .sqlite,
-            sqlitePath: nil,
-            sqliteStorage: .memory,
-            postgresHost: nil,
-            postgresPort: nil,
-            postgresDatabase: nil,
-            postgresUsername: nil,
-            postgresPassword: nil,
-            postgresSearchPath: nil,
-            postgresMCPUsername: nil,
-            postgresMCPPassword: nil,
-            maxConnectionsPerEventLoop: nil
-        )
-    }
+    /// The local Postgres the test suite uses when no `TEST_DATABASE_*`
+    /// variable says otherwise: localhost:5432, database `chickadee_test`,
+    /// user and password `postgres`. Also the database in
+    /// `AppConfig.testDefaults()`, which a test application never connects
+    /// with: `configureTestDatabase` gives each one its own schema.
+    static let localTest = Self.postgres(
+        host: "localhost",
+        port: 5432,
+        database: "chickadee_test",
+        username: "postgres",
+        password: "postgres"
+    )
 
     static func postgres(
         host: String,
@@ -143,17 +99,14 @@ struct DatabaseSettings: Sendable {
         maxConnectionsPerEventLoop: Int? = nil
     ) -> Self {
         .init(
-            backend: .postgres,
-            sqlitePath: nil,
-            sqliteStorage: .memory,
-            postgresHost: host,
-            postgresPort: port,
-            postgresDatabase: database,
-            postgresUsername: username,
-            postgresPassword: password,
-            postgresSearchPath: searchPath,
-            postgresMCPUsername: mcpUsername,
-            postgresMCPPassword: mcpPassword,
+            host: host,
+            port: port,
+            database: database,
+            username: username,
+            password: password,
+            searchPath: searchPath,
+            mcpUsername: mcpUsername,
+            mcpPassword: mcpPassword,
             maxConnectionsPerEventLoop: maxConnectionsPerEventLoop
         )
     }
@@ -197,7 +150,7 @@ enum PostgresSessionBounds {
 
     /// The exact parameter list appended to both pools' startup options.
     /// Postgres rejects an unknown parameter name at connection time, so a
-    /// typo here fails the whole `api-tests-postgres` lane loudly rather
+    /// typo here fails the whole `api-tests` lane loudly rather
     /// than silently binding nothing.
     static var startupParameters: [(String, String)] {
         [
@@ -237,92 +190,62 @@ extension Application {
     }
 }
 
-func configureDatabase(_ app: Application, settings: DatabaseSettings) throws {
-    switch settings.backend {
-    case .sqlite:
-        let sqliteConfig = SQLiteConfiguration(
-            storage: settings.sqliteStorage,
-            enableForeignKeys: true
-        )
-        // Default 1/loop: SQLite serializes writes anyway, and the in-memory
-        // test storage must stay on the driver default. Raising it only helps
-        // concurrent WAL reads and only when explicitly configured (#1159).
-        app.databases.use(
-            .sqlite(sqliteConfig, maxConnectionsPerEventLoop: settings.maxConnectionsPerEventLoop ?? 1),
-            as: .chickadee, isDefault: true)
+func configureDatabase(_ app: Application, settings: DatabaseSettings) {
+    var configuration = SQLPostgresConfiguration(
+        hostname: settings.host,
+        port: settings.port,
+        username: settings.username,
+        password: settings.password,
+        database: settings.database,
+        tls: .disable
+    )
+    // Per-connection `SET search_path TO ...` so tests can isolate themselves
+    // by schema and run in parallel against a single shared Postgres
+    // database.  Postgres tolerates a non-existent name in search_path until
+    // an unqualified reference resolves to it, so the bootstrap path can
+    // configure first, then `CREATE SCHEMA`, then run migrations.
+    if let searchPath = settings.searchPath, !searchPath.isEmpty {
+        configuration.searchPath = searchPath
+    }
+    configuration.coreConfiguration.options.additionalStartupParameters +=
+        PostgresSessionBounds.startupParameters
 
-        if case .file = settings.sqliteStorage, let sql = app.db as? (any SQLDatabase) {
-            _ = try sql.raw("PRAGMA journal_mode = WAL").all().wait()
-        }
-    case .postgres:
-        guard
-            let host = settings.postgresHost,
-            let port = settings.postgresPort,
-            let database = settings.postgresDatabase,
-            let username = settings.postgresUsername,
-            let password = settings.postgresPassword
-        else {
-            throw DatabaseConfigurationError.invalidSettings(
-                "Postgres database configuration is incomplete."
-            )
-        }
+    // Default 4/loop (#1159): the driver default of 1/loop is the documented
+    // ConnectionPoolTimeoutError incident class — one long-held connection per
+    // event loop starves every other query on that loop. Override via
+    // DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP.
+    let poolSize = settings.maxConnectionsPerEventLoop ?? 4
+    app.databases.use(
+        .postgres(configuration: configuration, maxConnectionsPerEventLoop: poolSize),
+        as: .chickadee,
+        isDefault: true
+    )
+    app.logger.info("Postgres pool: \(poolSize) connections per event loop")
 
-        var configuration = SQLPostgresConfiguration(
-            hostname: host,
-            port: port,
-            username: username,
-            password: password,
-            database: database,
+    // Optional: a second pool for the MCP path backed by a least-privilege
+    // role (no access to student tables). Same host/database/search_path,
+    // different credentials. When unset, MCP shares the main pool above.
+    if let mcpUsername = settings.mcpUsername,
+        let mcpPassword = settings.mcpPassword
+    {
+        var mcpConfiguration = SQLPostgresConfiguration(
+            hostname: settings.host,
+            port: settings.port,
+            username: mcpUsername,
+            password: mcpPassword,
+            database: settings.database,
             tls: .disable
         )
-        // Per-connection `SET search_path TO ...` so tests can isolate themselves
-        // by schema and run in parallel against a single shared Postgres
-        // database.  Postgres tolerates a non-existent name in search_path until
-        // an unqualified reference resolves to it, so the bootstrap path can
-        // configure first, then `CREATE SCHEMA`, then run migrations.
-        if let searchPath = settings.postgresSearchPath, !searchPath.isEmpty {
-            configuration.searchPath = searchPath
+        if let searchPath = settings.searchPath, !searchPath.isEmpty {
+            mcpConfiguration.searchPath = searchPath
         }
-        configuration.coreConfiguration.options.additionalStartupParameters +=
+        mcpConfiguration.coreConfiguration.options.additionalStartupParameters +=
             PostgresSessionBounds.startupParameters
-
-        // Default 4/loop on Postgres (#1159): the driver default of 1/loop is
-        // the documented ConnectionPoolTimeoutError incident class — one
-        // long-held connection per event loop starves every other query on
-        // that loop. Override via DATABASE_MAX_CONNECTIONS_PER_EVENT_LOOP.
-        let poolSize = settings.maxConnectionsPerEventLoop ?? 4
         app.databases.use(
-            .postgres(configuration: configuration, maxConnectionsPerEventLoop: poolSize),
-            as: .chickadee,
-            isDefault: true
-        )
-        app.logger.info("Postgres pool: \(poolSize) connections per event loop")
-
-        // Optional: a second pool for the MCP path backed by a least-privilege
-        // role (no access to student tables). Same host/database/search_path,
-        // different credentials. When unset, MCP shares the main pool above.
-        if let mcpUsername = settings.postgresMCPUsername,
-            let mcpPassword = settings.postgresMCPPassword
-        {
-            var mcpConfiguration = SQLPostgresConfiguration(
-                hostname: host,
-                port: port,
-                username: mcpUsername,
-                password: mcpPassword,
-                database: database,
-                tls: .disable
-            )
-            if let searchPath = settings.postgresSearchPath, !searchPath.isEmpty {
-                mcpConfiguration.searchPath = searchPath
-            }
-            mcpConfiguration.coreConfiguration.options.additionalStartupParameters +=
-                PostgresSessionBounds.startupParameters
-            app.databases.use(
-                .postgres(configuration: mcpConfiguration, maxConnectionsPerEventLoop: poolSize),
-                as: .mcp)
-            app.usesDedicatedMCPDatabase = true
-            app.logger.info("MCP database: dedicated least-privilege role \(mcpUsername) in use")
-        }
+            .postgres(configuration: mcpConfiguration, maxConnectionsPerEventLoop: poolSize),
+            as: .mcp)
+        app.usesDedicatedMCPDatabase = true
+        app.logger.info("MCP database: dedicated least-privilege role \(mcpUsername) in use")
     }
 }
 
@@ -352,6 +275,13 @@ func registerMigrations(on app: Application) {
     //     (`BackfillDeclaredLanguage` to `MoveHandlesToBirds`). Production
     //     had run every one; on a fresh database each data migration
     //     touched no rows.
+    //   - the sixth round (before 0.6.0): 11 column migrations, from
+    //     `AddActivitySessionNetworks` to `AddWardrobeUnlockSource`, and the
+    //     4 one-time data migrations deleted outright (`CollapseUserRoles`,
+    //     `StripStarterNotebookOutputs`, `MoveLearnSectionCategoryToGroupSet`
+    //     and `BackfillAssignmentType`). Production (v0.5.989) had run every
+    //     one. `RequireAssignmentSlug`, `DropCoveredIndexes` and
+    //     `DropSectionDefaultColumns` stay until production has run them.
     // `AddSessionsCreatedAt` is NOT consolidated — it's a real migration
     // against Vapor's `_fluent_sessions` table (not one of our own).
     app.migrations.add(CreateUsers())
@@ -380,9 +310,8 @@ func registerMigrations(on app: Application) {
     app.migrations.add(CreateAuditLog())
     app.migrations.add(CreateAssignmentExtensions())
     app.migrations.add(CreateAssignmentParticipations())
-    // Deliberately left out of the second consolidation round: folding would
-    // newly enforce these FKs on dev/test SQLite and interacts with
-    // AdminRoutes.deleteUser's hand-rolled cleanup.
+    // Deliberately left out of the second consolidation round: it interacts
+    // with AdminRoutes.deleteUser's hand-rolled cleanup.
     app.migrations.add(AddUserFKConstraints())
     // MCP OAuth authorization-server tables (Phase 2). FKs reference `users`.
     app.migrations.add(CreateMCPOAuthClients())
@@ -416,16 +345,6 @@ func registerMigrations(on app: Application) {
     // other uncovered hot-path filters. Index-only; it must follow the
     // migrations that create the tables it names.
     app.migrations.add(CreateAuditFollowupIndexes())
-
-    // Collapse the deployment-global role to user|admin (#417 Slice G2):
-    // rewrite every legacy student/instructor row to `user`. A pure data
-    // rewrite — on a fresh DB it runs against zero rows. On the historical
-    // DBs where it did real work, the enrollment-role backfill (since folded
-    // into CreateCourseEnrollments by the second consolidation round) had
-    // already seeded each enrollment's per-course role from the user's
-    // then-current global role, so normalising the now-meaningless global
-    // label here loses no teaching authority.
-    app.migrations.add(CollapseUserRoles())
 
     // Multi-process security state (#1154): worker-HMAC replay nonces and
     // login rate-limit/lockout events move from process-local memory to the
@@ -571,29 +490,90 @@ func registerMigrations(on app: Application) {
     app.migrations.add(CreateCourseGroups())
     // Lab groups, slice 2: per-group activity sessions and their attendance.
     app.migrations.add(CreateActivitySessions())
-    // The network part of the presenter's and each join's address
-    // (docs/lab-groups.md, "Presence").
-    app.migrations.add(AddActivitySessionNetworks())
     // Lab groups, slice 3a: a per-group leaderboard's best rows.
     app.migrations.add(CreateGroupLeaderboardEntries())
     // Lab groups, slice 3b: each group's hill.
     app.migrations.add(CreateGroupActivityChampions())
-    // Lab groups, slice 3c: the group of a round robin's standings row.
-    app.migrations.add(AddActivityStandingGroup())
-    // Lab groups, slice 3d: the group of a tournament run.
-    app.migrations.add(AddTournamentRunGroup())
     // Lab groups, slice 4: each group's composite.
     app.migrations.add(CreateGroupCompositeSlots())
-    app.migrations.add(AddCompositeContributionGroup())
     app.migrations.add(CreateGroupCompositeSpares())
     // Lab groups, slice 5: each group's class-goal snapshot.
     app.migrations.add(CreateGroupAchievementResults())
     app.migrations.add(CreateGroupClassItemCoverage())
-    app.migrations.add(AddClassCoverageRunGroup())
-    // Course achievements (docs/achievement-rewards.md, S3): the list on the
-    // course row.
-    app.migrations.add(AddCourseAchievements())
 
+    registerLateSchemaMigrations(on: app)
+    registerDataMigrations(on: app)
+}
+
+/// The newest schema migrations, registered after the ones above and before
+/// the data migrations. A separate function only to keep `registerMigrations`
+/// under the body-length limit; the order is still one list, in file order.
+private func registerLateSchemaMigrations(on app: Application) {
+    // The `completed_at` index on job metrics and the `course_id` indexes on
+    // course sections and content items (#2778). Index only; the tables are
+    // created far above.
+    app.migrations.add(CreateCompletedAtAndCourseIndexes())
+
+    // The `user_id` index on submissions, the `course_id` index on assignment
+    // versions and the `status` index on the BrightSpace sync log. Index
+    // only; the tables are created far above.
+    app.migrations.add(CreateUserTimelineAndSyncLogIndexes())
+
+    // The claim walk's retest pass: pending retests, oldest first, whatever
+    // the planner statistics say. Index only; the table is created far above.
+    app.migrations.add(CreatePendingRetestIndex())
+
+    // The `validation_variants`, `audit_log` actor and target, and
+    // `class_achievements` submission indexes. Index only; the tables are
+    // created far above.
+    app.migrations.add(CreateAuditAndValidationIndexes())
+    // Indexes for foreign keys that had none, on tables that grow: every
+    // delete of a referenced row scanned the referencing table. Index only.
+    app.migrations.add(CreateForeignKeyIndexes())
+
+    // Staged MCP file uploads (docs/mcp-file-uploads.md). New table with an
+    // FK to `courses`; no ordering constraint beyond CreateCourses.
+    app.migrations.add(CreateMCPUploads())
+    // `assignments.slug` NOT NULL, as the model assumes
+    // (ModelSchemaAgreementTests). Raw SQL over `slug` and `public_id`, both
+    // created by CreateAssignments.
+    app.migrations.add(RequireAssignmentSlug())
+    // The drop of four indexes that another index covers
+    // (SchemaDesignTests). Index only; the tables are created far above.
+    app.migrations.add(DropCoveredIndexes())
+    // The two `course_sections` columns that no model maps
+    // (docs/assignment-types.md, phase 3). `CreateCourses` no longer creates
+    // them, so the drop is `IF EXISTS`.
+    app.migrations.add(DropSectionDefaultColumns())
+    // One running tournament per setup and group, one BrightSpace credential
+    // per scope, one validation variant per setup and index, held by unique
+    // indexes after the duplicates go. Raw SQL over columns their `Create*`
+    // migrations made far above.
+    app.migrations.add(CreateUniquenessIndexes())
+    // The admin Overview's Database card: the last database configuration
+    // seen (DatabaseProfileService). New table, no foreign keys.
+    app.migrations.add(CreateDatabaseProfile())
+    // Lecture notebooks (docs/lecture-notebooks.md): the content item's
+    // backing test setup. Adds a nullable column with a foreign key to
+    // `test_setups`; both tables are created far above.
+    app.migrations.add(AddContentItemLectureSetup())
+    // The LEARN lab of each student who has not signed in yet
+    // (docs/lab-groups.md, "Pending students"). New table with foreign keys
+    // to `pre_enrollments`, `course_group_sets` and `course_groups`, all
+    // created far above.
+    app.migrations.add(CreatePendingGroupPlacements())
+    // Lab times from UW's Schedule of Classes (docs/lab-groups.md, "Lab
+    // times"). New table with a foreign key to `course_groups`, and nullable
+    // columns on `course_groups` and `course_group_sets`, all created far
+    // above.
+    app.migrations.add(AddLabSchedules())
+}
+
+/// The data migrations, registered after every schema migration (#1805).
+/// A separate function only to keep `registerMigrations` under the body-length
+/// limit; it is called last, so the order is one list. `MigrationOrderTests`
+/// reads every registration from `registerMigrations` to the end of this file.
+private func registerDataMigrations(on app: Application) {
     // ---------------------------------------------------------------------
     // DATA MIGRATIONS. Keep these at the end, and add every new schema
     // migration ABOVE this block (#1805).
@@ -606,8 +586,7 @@ func registerMigrations(on app: Application) {
     // this list and checks both rules. Moving an applied migration does not
     // re-run it: Fluent records each by name.
     // ---------------------------------------------------------------------
-
-    // Lab groups, slice 6: a course's LEARN section category becomes a
-    // synced group set.
-    app.migrations.add(MoveLearnSectionCategoryToGroupSet())
+    //
+    // The block is empty: the sixth consolidation round deleted the last
+    // data migrations, which production had run.
 }

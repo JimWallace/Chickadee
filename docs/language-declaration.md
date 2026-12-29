@@ -4,6 +4,10 @@ Where the multi-language transition stands as of v0.5.59 (#1330, #1331), what
 the rule now is, and what became of the fourteen call sites that were still
 answering a different question.
 
+> **Note (2026-11):** this document predates Java support
+> ([java-support.md](java-support.md)). Seven languages ship now. Counts written
+> at v0.5.59 ("five of six") describe the six languages of that time.
+
 ---
 
 ## The rule
@@ -81,7 +85,7 @@ Both call `changeDeclaredLanguage(setup:to:on:)`, so they apply one rule
 language rewrites every generated filename.
 
 All of them go through `applyLanguageDeclaration(_:to:)`
-(`Helpers/ManifestFieldEdits.swift`), which is the only writer. It sets
+(`Services/ManifestFieldEdits.swift`), which is the only writer. It sets
 `languageDeclared`, writes or removes `language`, and — for an `.uploadOnly`
 language — moves `submissionMode` and `gradingMode` with it, so creation cannot
 produce the incoherent `uploadOnly` + `browser` pair.
@@ -230,7 +234,7 @@ the property the Optional bought.
 | Site | Why the default stays |
 |---|---|
 | `Worker/NotebookExtractor.swift:135` | Extraction has to write a file in *some* syntax; grading path |
-| `Worker/RunnerDaemon+JobPreparation.swift:334` | The student-module hint must name the file the extractor actually wrote |
+| `Worker/RunnerDaemon+JobPreparation.swift:449` | The student-module hint must name the file the extractor actually wrote |
 | `Worker/OpponentStaging.swift:124` | The same hint, for a class activity's opponent: it must name the file the extractor wrote for the opponent's notebook; grading path |
 | `PersonalizationSubstitution.swift:55` | There is no literal without a syntax |
 | ~~`TestScriptTemplates.swift`~~ | **Gone.** A language-less suite gets a *shell* scaffold — see below |
@@ -294,7 +298,7 @@ Python assignment runs under `Rscript`, and always has.
 
 This is the original design — "test suites are shell scripts; the runner
 executes them generically" — with per-language generation layered on top rather
-than replacing it. **Shell is the substrate all six languages sit on**, which
+than replacing it. **Shell is the substrate all seven languages sit on**, which
 is why "None" means "nothing is generated" and, in practice, "hand-written
 scripts only".
 

@@ -19,9 +19,9 @@ import Vapor
 
     /// Course + enrolled instructor + setup (manifest above, with a real zip
     /// holding the two scripts so applySuiteEdit can rebuild it) + assignment.
-    private func fixture(on app: Application) async throws -> APIAssignment {
+    private func fixture(on app: Application, manifest: String? = nil) async throws -> APIAssignment {
         let assignment = try await seedMCPAssignment(
-            on: app, setupID: "setup_us", manifest: manifest)
+            on: app, setupID: "setup_us", manifest: manifest ?? self.manifest)
         // Replace the empty fixture zip with one that actually contains the
         // scripts named in the manifest, so the suite-edit zip rebuild succeeds.
         try await writeZipFixture(
@@ -31,8 +31,7 @@ import Vapor
     }
 
     @Test func updatesScriptTierAndPoints() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             let output = try await UpdateSuiteTool().execute(
                 UpdateSuiteTool.Input(
@@ -60,8 +59,7 @@ import Vapor
     }
 
     @Test func setsDependsOn() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await UpdateSuiteTool().execute(
                 UpdateSuiteTool.Input(
@@ -79,9 +77,48 @@ import Vapor
         }
     }
 
+    /// A sectionID moves a script into that suite section, and an empty
+    /// sectionID takes it out again. Nil leaves the section as it is.
+    @Test func movesAScriptIntoASectionAndOutWithAnEmptyID() async throws {
+        try await withTestApp { app in
+            let sectioned = """
+                {"schemaVersion":1,"sections":[{"id":"s1","name":"Part 1"}],"testSuites":[\
+                {"tier":"public","script":"test_a.sh","points":1,"sectionID":"s1"},\
+                {"tier":"public","script":"test_b.sh","points":1}\
+                ],"timeLimitSeconds":10}
+                """
+            let assignment = try await fixture(on: app, manifest: sectioned)
+            func edit(_ script: String, sectionID: String?) async throws {
+                _ = try await UpdateSuiteTool().execute(
+                    UpdateSuiteTool.Input(
+                        assignmentPublicID: assignment.publicID,
+                        edits: [
+                            UpdateSuiteTool.ScriptEdit(
+                                script: script, tier: nil, points: nil, displayName: nil,
+                                dependsOn: nil, sectionID: sectionID)
+                        ]),
+                    mcpContext(app))
+            }
+            func sections() async throws -> [String: String?] {
+                let reloaded = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+                let items = await buildSuitePayload(fromManifest: reloaded.manifest).items
+                var byScript: [String: String?] = [:]
+                for item in items {
+                    if let script = item.script?.script { byScript[script] = item.sectionID }
+                }
+                return byScript
+            }
+
+            try await edit("test_b.sh", sectionID: "s1")
+            #expect(try await sections() == ["test_a.sh": "s1", "test_b.sh": "s1"])
+
+            try await edit("test_a.sh", sectionID: "")
+            #expect(try await sections() == ["test_a.sh": nil, "test_b.sh": "s1"])
+        }
+    }
+
     @Test func setsPerTestTimeLimitOverride() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await UpdateSuiteTool().execute(
                 UpdateSuiteTool.Input(
@@ -99,8 +136,7 @@ import Vapor
     }
 
     @Test func clearsPerTestTimeLimitWithZero() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             // Set, then clear with 0.
             _ = try await UpdateSuiteTool().execute(
@@ -121,8 +157,7 @@ import Vapor
     }
 
     @Test func rejectsOutOfRangePerTestTimeLimit() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await UpdateSuiteTool().execute(
@@ -135,8 +170,7 @@ import Vapor
     }
 
     @Test func closesOpenAssignmentOnEdit() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)  // makeTestAssignment defaults isOpen: true
             #expect(assignment.isOpen)
             let output = try await UpdateSuiteTool().execute(
@@ -155,8 +189,7 @@ import Vapor
     }
 
     @Test func leavesClosedAssignmentClosed() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             assignment.visibility = .closed
             try await assignment.save(on: app.db)
@@ -176,8 +209,7 @@ import Vapor
     }
 
     @Test func unknownScriptThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await UpdateSuiteTool().execute(
@@ -194,8 +226,7 @@ import Vapor
     }
 
     @Test func invalidTierThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await UpdateSuiteTool().execute(
@@ -212,8 +243,7 @@ import Vapor
     }
 
     @Test func emptyEditsThrows() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await UpdateSuiteTool().execute(
@@ -224,8 +254,7 @@ import Vapor
     }
 
     @Test func setsAndRevertsFailureDetail() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let assignment = try await fixture(on: app)
             _ = try await UpdateSuiteTool().execute(
                 UpdateSuiteTool.Input(

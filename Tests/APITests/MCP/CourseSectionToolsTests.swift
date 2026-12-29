@@ -1,7 +1,7 @@
 // Tests for the course-section MCP tools — list_course_sections,
 // create_course_section, and set_assignment_course_section (which mirrors the web
-// dashboard's moveToSection, including the grading-mode sync). Backed by a real
-// test database.
+// dashboard's moveToSection, and changes neither the type nor the grading mode).
+// Backed by a real test database.
 
 import Core
 import Fluent
@@ -26,22 +26,20 @@ import Vapor
 
     @discardableResult
     private func makeSection(
-        on app: Application, name: String, mode: String, order: Int, courseID: UUID
+        on app: Application, name: String, order: Int, courseID: UUID
     ) async throws -> APICourseSection {
         let section = APICourseSection(
-            name: name, defaultGradingMode: mode, sortOrder: order, courseID: courseID)
+            name: name, sortOrder: order, courseID: courseID)
         try await section.save(on: app.db)
         return section
     }
 
     @Test func createCourseSectionPersists() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             _ = try await fixture(on: app)
             let out = try await CreateCourseSectionTool().execute(
-                .init(courseCode: "CS246", name: "Labs", defaultGradingMode: "browser"), mcpContext(app))
+                .init(courseCode: "CS246", name: "Labs"), mcpContext(app))
             #expect(out.name == "Labs")
-            #expect(out.defaultGradingMode == "browser")
             #expect(!out.sectionID.isEmpty)
 
             let saved = try #require(
@@ -50,38 +48,23 @@ import Vapor
         }
     }
 
-    @Test func createCourseSectionRejectsBadMode() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
-            _ = try await fixture(on: app)
-            await #expect(throws: MCPToolError.self) {
-                _ = try await CreateCourseSectionTool().execute(
-                    .init(courseCode: "CS246", name: "Labs", defaultGradingMode: "nonsense"), mcpContext(app))
-            }
-        }
-    }
-
     @Test func listCourseSectionsReturnsInSortOrder() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let fx = try await fixture(on: app)
             let courseID = try fx.course.requireID()
-            try await makeSection(on: app, name: "Exams", mode: "worker", order: 2, courseID: courseID)
-            try await makeSection(on: app, name: "Labs", mode: "browser", order: 1, courseID: courseID)
+            try await makeSection(on: app, name: "Exams", order: 2, courseID: courseID)
+            try await makeSection(on: app, name: "Labs", order: 1, courseID: courseID)
 
             let out = try await ListCourseSectionsTool().execute(.init(courseCode: "CS246"), mcpContext(app))
             #expect(out.sections.map(\.name) == ["Labs", "Exams"])
-            #expect(out.sections.first?.defaultGradingMode == "browser")
         }
     }
 
     /// Moving an assignment whose manifest marks grader-only files into a
-    /// browser-default section keeps worker grading rather than failing the
-    /// move — the same skip the upload-only rule gets. Adopting browser would
-    /// deliver the withheld files to every student's kernel.
+    /// section keeps worker grading: a move never changes the
+    /// grading mode, so the withheld files never reach a student's kernel.
     @Test func setAssignmentSectionKeepsWorkerWhenGraderOnlyFilesMarked() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let fx = try await fixture(on: app)
             let courseID = try fx.course.requireID()
             try await makeTestSetup(
@@ -92,7 +75,7 @@ import Vapor
             let holdoutAssignment = try await makeTestAssignment(
                 on: app, testSetupID: "setup_go", courseID: courseID, title: "Holdout Lab")
             let section = try await makeSection(
-                on: app, name: "Labs", mode: "browser", order: 1, courseID: courseID)
+                on: app, name: "Labs", order: 1, courseID: courseID)
             let sectionID = try section.requireID()
 
             let out = try await SetAssignmentCourseSectionTool().execute(
@@ -110,14 +93,13 @@ import Vapor
         }
     }
 
-    @Test func setAssignmentSectionMovesAndSyncsGradingMode() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+    @Test func setAssignmentSectionMovesWithoutChangingGrading() async throws {
+        try await withTestApp { app in
             let fx = try await fixture(on: app)
             let courseID = try fx.course.requireID()
-            // A "worker" section; the assignment's manifest starts "browser".
+            // The assignment's manifest is "browser".
             let section = try await makeSection(
-                on: app, name: "Labs", mode: "worker", order: 1, courseID: courseID)
+                on: app, name: "Labs", order: 1, courseID: courseID)
             let sectionID = try section.requireID()
 
             let out = try await SetAssignmentCourseSectionTool().execute(
@@ -125,24 +107,23 @@ import Vapor
                 mcpContext(app))
             #expect(out.sectionID == sectionID.uuidString)
             #expect(out.sectionName == "Labs")
-            #expect(out.gradingMode == "worker")
+            #expect(out.gradingMode == "browser")
 
             // Assignment row now points at the section.
             let reloaded = try #require(try await APIAssignment.find(fx.assignment.id, on: app.db))
             #expect(reloaded.sectionID == sectionID)
-            // The test setup adopted the section's grading mode.
+            // The test setup keeps its grading mode.
             let setup = try #require(try await APITestSetup.find(fx.assignment.testSetupID, on: app.db))
-            #expect(setup.decodedManifest()?.gradingMode.rawValue == "worker")
+            #expect(setup.decodedManifest()?.gradingMode.rawValue == "browser")
         }
     }
 
     @Test func setAssignmentSectionUngroups() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let fx = try await fixture(on: app)
             let courseID = try fx.course.requireID()
             let section = try await makeSection(
-                on: app, name: "Labs", mode: "browser", order: 1, courseID: courseID)
+                on: app, name: "Labs", order: 1, courseID: courseID)
             _ = try await SetAssignmentCourseSectionTool().execute(
                 .init(
                     assignmentPublicID: fx.assignment.publicID,
@@ -157,8 +138,7 @@ import Vapor
     }
 
     @Test func setAssignmentSectionRejectsUnknownSection() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let fx = try await fixture(on: app)
             await #expect(throws: MCPToolError.self) {
                 _ = try await SetAssignmentCourseSectionTool().execute(
@@ -175,12 +155,11 @@ import Vapor
     /// Archived courses are already hidden from the MCP listing surface, so this
     /// closes the remaining remembered-id write path.
     @Test func setAssignmentSectionBlockedOnArchivedCourse() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let fx = try await fixture(on: app)
             let courseID = try fx.course.requireID()
             let section = try await makeSection(
-                on: app, name: "Labs", mode: "worker", order: 1, courseID: courseID)
+                on: app, name: "Labs", order: 1, courseID: courseID)
             fx.course.isArchived = true
             try await fx.course.save(on: app.db)
 
@@ -197,13 +176,12 @@ import Vapor
     }
 
     @Test func setAssignmentSectionRejectsForeignSection() async throws {
-        let app = try await makeTestApp()
-        try await withApp(app) { app in
+        try await withTestApp { app in
             let fx = try await fixture(on: app)
             // A section in a DIFFERENT course must not be assignable here.
             let other = try await makeTestCourse(on: app, code: "CS999", name: "Other")
             let foreign = try await makeSection(
-                on: app, name: "Labs", mode: "browser", order: 1, courseID: try other.requireID())
+                on: app, name: "Labs", order: 1, courseID: try other.requireID())
             await #expect(throws: MCPToolError.self) {
                 _ = try await SetAssignmentCourseSectionTool().execute(
                     .init(

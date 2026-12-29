@@ -119,19 +119,8 @@ struct InstructorSuiteOutlineBuilder {
     }
 
     private func anchor(for entry: TestSuiteEntry) -> InstructorSuiteOutline.Anchor? {
-        let request = NotebookTestAnchoring.request(
-            for: entry, in: manifest, scriptSource: scriptSources[entry.script])
-        let resolved = NotebookTestAnchoring.resolve(request, solution: notebook)
-        guard let name = resolved.name else { return nil }
-        let kind: String
-        switch resolved.kind {
-        case .name: kind = notebook.definition(of: name)?.kind.rawValue ?? "name"
-        case .section: kind = "section"
-        case .unlinked: return nil
-        }
-        return InstructorSuiteOutline.Anchor(
-            kind: kind, name: name, source: resolved.rule == .pinned ? "pinned" : "auto",
-            ambiguous: resolved.ambiguous)
+        SuiteAnchorResolution.anchor(
+            for: entry, in: manifest, notebook: notebook, scriptSource: scriptSources[entry.script])
     }
 
     private func runResult(_ outcome: TestOutcome) -> InstructorSuiteOutline.RunResult {
@@ -140,16 +129,8 @@ struct InstructorSuiteOutlineBuilder {
         return .init(result: outcome.status.rawValue, detail: short.isEmpty ? nil : short)
     }
 
-    /// The run's outcomes, by script filename. The worker names an outcome by
-    /// the script's stem and the browser by its filename, so both are matched.
+    /// The run's outcomes, by script filename (`outcomesByScript(in:)`).
     private func outcomesByScript(_ run: TestOutcomeCollection?) -> [String: TestOutcome] {
-        guard let run else { return [:] }
-        let byName = Dictionary(
-            run.outcomes.map { ($0.testName, $0) }, uniquingKeysWith: { first, _ in first })
-        var result: [String: TestOutcome] = [:]
-        for entry in manifest.testSuites {
-            result[entry.script] = byName[entry.script] ?? byName[runnerScriptStem(entry.script)]
-        }
-        return result
+        run?.outcomesByScript(in: manifest) ?? [:]
     }
 }

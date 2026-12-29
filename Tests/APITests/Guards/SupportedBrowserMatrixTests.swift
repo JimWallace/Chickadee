@@ -64,6 +64,12 @@ import Testing
         // No recognized browser engine.
         "curl/8.4.0",
         "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+        // The Safari signature needs BOTH tokens. Presto Opera carries
+        // `Version/` without `Safari/`, and this WebKit UA carries `Safari/`
+        // without `Version/`. A mutation run (batch 14) changed the `&&` to
+        // `||` and no test saw it: each UA then read as a supported Safari.
+        "Opera/9.80 (Windows NT 6.1; WOW64) Presto/2.12.388 Version/12.18",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Safari/605.1.15",
     ])
     func classifiesUnknown(_ ua: String) {
         #expect(SupportedBrowserMatrix.assess(userAgent: ua).tier == .unknown)
@@ -73,6 +79,35 @@ import Testing
     @Test func absentUserAgentIsUnknown() {
         #expect(SupportedBrowserMatrix.assess(userAgent: nil).tier == .unknown)
         #expect(SupportedBrowserMatrix.assess(userAgent: nil).tier != .unsupported)
+    }
+
+    // MARK: - Every iOS device token is WebKit, with or without a Safari signature
+
+    /// An in-app browser on iOS (a WKWebView inside another app) sends no
+    /// `Version/` and no `Safari/`, so only the device token marks it as
+    /// WebKit, and the major version comes from the `OS ` token. Each device
+    /// token must work alone: a mutation run (batch 14) changed one `||` in
+    /// the device check to `&&` and no test saw it, because every iOS UA in
+    /// the suite also matched the desktop Safari check.
+    @Test(arguments: [
+        (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+            17
+        ),
+        (
+            "Mozilla/5.0 (iPad; CPU OS 18_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+            18
+        ),
+        (
+            "Mozilla/5.0 (iPod touch; CPU iPhone OS 15_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148",
+            15
+        ),
+    ])
+    func anIOSInAppBrowserIsSafariVersionedByTheOS(_ ua: String, osMajor: Int) {
+        let a = SupportedBrowserMatrix.assess(userAgent: ua)
+        #expect(a.tier == .supported)
+        #expect(a.engine == "Safari")
+        #expect(a.majorVersion == osMajor)
     }
 
     // MARK: - Safari is floorless (no version warning, ever)

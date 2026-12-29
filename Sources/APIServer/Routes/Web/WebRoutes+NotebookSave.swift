@@ -17,7 +17,7 @@
 //     then the debounced `scheduleValidationAfterSuiteEdit`.
 //   - reference solution → a fresh `kind == .validation` submission via
 //     `enqueueRunnerValidationSubmission`, linked as the assignment's
-//     validation submission — the same storage the "Save & Validate" button
+//     validation submission — the same storage the "Save & validate" button
 //     and `update_solution` use, because that submission *is* where an
 //     assignment's solution lives.
 //
@@ -28,7 +28,7 @@
 //     deliberately do not, because pulling an assignment out from under a lab
 //     in progress is worse than the risk being guarded against — neither
 //     notebook changes what the suite grades.  This is a live-edit endpoint, so
-//     it follows the live-edit rule.  The `Save & Validate` button on the edit
+//     it follows the live-edit rule.  The `Save & validate` button on the edit
 //     page still closes, as it always has.
 //   - **The author's working copy is written too**, so a reload of the editor
 //     (which reseeds from disk when the server's copy is newer) shows what was
@@ -69,7 +69,7 @@ extension WebRoutes {
             let setupID = req.parameters.get("testSetupID"),
             let setup = try await APITestSetup.find(setupID, on: req.db)
         else {
-            throw AppError.notFound(resource: "Test setup")
+            throw AppError.notFound(resource: "Assignment")
         }
 
         // The same gate every other authoring write goes through: TA+ in this
@@ -100,6 +100,14 @@ extension WebRoutes {
         let asEdited = normalizeNotebookForJupyterLite(raw)
 
         let assignment = try await assignmentByTestSetupID(setupID, on: req.db)
+        // A lecture notebook (docs/lecture-notebooks.md) saves its one notebook
+        // and nothing else: it has no solution, no version history and no
+        // validation.
+        let lecture =
+            assignment == nil ? try await LectureNotebookService.item(forSetupID: setupID, on: req.db) : nil
+        if lecture != nil, fileKind == .solution {
+            throw AppError.badRequest(reason: "A lecture notebook has no solution to save.")
+        }
 
         // A save from the `.template` view is already template text — the
         // author typed the `{{name}}` themselves — and its cells carry no
@@ -137,39 +145,45 @@ extension WebRoutes {
         // The parameterized write helpers do this from
         // `loadAssignmentAndSetupForWrite`; this handler reaches its setup by
         // id, so it registers by hand (as `update_solution` does over MCP).
-        await req.beginAssignmentContentEdit(setup: setup)
+        if lecture == nil {
+            await req.beginAssignmentContentEdit(setup: setup)
+        }
 
         // The author's working copy keeps exactly the bytes they were editing,
         // in whichever view they were editing them: a template save leaves the
         // placeholders they typed on screen, a personalized save leaves the
         // rendering that actually runs.
-        _ = try await ensureUserNotebookWorkingCopy(
-            setupID: setupID,
-            userID: userID,
-            fallbackSetup: setup,
-            relativePath: userNotebookWorkingCopyRelativePath(
-                setupID: setupID, userID: userID, fileKind: fileKind, viewMode: viewMode),
-            overwriteWith: asEdited,
-            viewMode: viewMode,
-            on: req.db, application: req.application, logger: req.logger
-        )
-        // The counterpart view is now a rendering of superseded bytes, so drop
-        // it: switching views after a save must show the save, not the notebook
-        // as it stood before it.
-        await discardOtherNotebookViewCopy(
-            setupID: setupID, userID: userID, fileKind: fileKind, viewMode: viewMode, application: req.application,
-            logger: req.logger)
+        let workingCopyPath = userNotebookWorkingCopyRelativePath(
+            setupID: setupID, userID: userID, fileKind: fileKind, viewMode: viewMode)
+        // Not a new-assignment draft (no assignment row): its working copy is
+        // its stored notebook, and it stays on the IndexedDB drive.
+        // A lecture's author copy is a draft as an assignment's is: its stored
+        // notebook is a file of its own.
+        let authoringDraft =
+            (assignment != nil || lecture != nil) && JupyterLiteConfigFlagMiddleware.serverDriveEnabled(req)
+        try await writeBackAuthorCopy(
+            req: req, setup: setup, userID: userID, edited: asEdited,
+            location: (fileKind, viewMode, workingCopyPath), authoringDraft: authoringDraft)
 
         let outcome =
             switch fileKind {
             case .assignment:
                 try await persistStarterNotebook(
-                    req: req, setup: setup, assignment: assignment, normalized: toStore)
+                    req: req, setup: setup, assignment: assignment, normalized: toStore, isLecture: lecture != nil)
             case .solution:
                 try await persistSolutionNotebook(
                     req: req, setup: setup, assignment: assignment, normalized: toStore,
                     submitterUserID: userID)
             }
+
+        // The draft is now in sync with what was just stored, so its next page
+        // load keeps it (#2925). Best-effort: a missing base only means that
+        // load compares the draft with the stored notebook directly.
+        if authoringDraft {
+            await recordDraftBaseAfterSave(
+                req: req, setup: setup, assignment: assignment, userID: userID,
+                location: (fileKind, viewMode, workingCopyPath))
+        }
 
         let validationLabel = outcome.validationStatus ?? "none"
         req.logger.info(
@@ -183,6 +197,66 @@ extension WebRoutes {
             validationStatus: outcome.validationStatus,
             message: outcome.message
         )
+    }
+
+    /// Writes the saved notebook back to the author's working copy.
+    ///
+    /// On the server drive the working copy is the editor's own draft (#2925),
+    /// which the page saved just before this request, so it is rewritten only
+    /// when it does not already hold these bytes: a rewrite would move its
+    /// mtime under the open editor and make the next save raise "File
+    /// changed". When it must be rewritten (a failed or late editor save, or a
+    /// capture from a fallback), the draft may hold newer autosaved edits than
+    /// the capture, so it is kept in a backup first.
+    ///
+    /// The counterpart view is a rendering of superseded bytes. A view copy
+    /// (the IndexedDB drive) is dropped, so switching views after a save shows
+    /// the save. A server-drive draft is not: it may hold its own unpublished
+    /// edits, and its next load refreshes it or keeps them in a backup.
+    private func writeBackAuthorCopy(
+        req: Request, setup: APITestSetup, userID: UUID, edited: Data,
+        location: (fileKind: NotebookFileKind, viewMode: NotebookViewMode, path: String), authoringDraft: Bool
+    ) async throws {
+        let setupID = try setup.requireID()
+        let alreadyHeld =
+            authoringDraft
+            ? try await workingCopyHolds(edited, relativePath: location.path, application: req.application)
+            : false
+        if !alreadyHeld {
+            if authoringDraft {
+                let backup = try await backUpAuthoringDraft(relativePath: location.path, application: req.application)
+                req.logger.info(
+                    "authoring_draft_rewritten_on_save setup=\(setupID) path=\(location.path) backup=\(backup ?? "none")"
+                )
+            }
+            _ = try await ensureUserNotebookWorkingCopy(
+                setupID: setupID, userID: userID, fallbackSetup: setup, relativePath: location.path,
+                overwriteWith: edited, viewMode: location.viewMode,
+                on: req.db, application: req.application, logger: req.logger)
+        }
+        if !authoringDraft {
+            await discardOtherNotebookViewCopy(
+                setupID: setupID, userID: userID, fileKind: location.fileKind, viewMode: location.viewMode,
+                application: req.application, logger: req.logger)
+        }
+    }
+
+    /// Records the author's draft as in sync with the notebook just stored.
+    private func recordDraftBaseAfterSave(
+        req: Request, setup: APITestSetup, assignment: APIAssignment?, userID: UUID,
+        location: (fileKind: NotebookFileKind, viewMode: NotebookViewMode, path: String)
+    ) async {
+        do {
+            let seed = try await workingCopySeed(
+                req: req, setup: setup, assignment: assignment, fileKind: location.fileKind, isStaff: true)
+            try await recordAuthoringDraftBase(
+                WorkingCopySeedSource(
+                    setupID: try setup.requireID(), userID: userID, setup: setup, defaultData: seed.data,
+                    viewMode: location.viewMode),
+                relativePath: location.path, on: req.db, application: req.application, logger: req.logger)
+        } catch {
+            req.logger.warning("authoring_draft_base_not_recorded setup=\(setup.id ?? "unknown") reason=\(error)")
+        }
     }
 
     /// The notebook currently stored for `fileKind` — the one still carrying
@@ -219,7 +293,8 @@ extension WebRoutes {
         req: Request,
         setup: APITestSetup,
         assignment: APIAssignment?,
-        normalized: Data
+        normalized: Data,
+        isLecture: Bool
     ) async throws -> NotebookSaveOutcome {
         do {
             try await AssignmentAuthoringService.writeAssignmentNotebook(
@@ -234,6 +309,13 @@ extension WebRoutes {
             throw AppError.internalFailure(reason: "The notebook could not be saved.")
         }
 
+        if isLecture {
+            // Student copies are never rewritten (docs/lecture-notebooks.md).
+            return NotebookSaveOutcome(
+                validationStatus: nil,
+                message: "Lecture notebook saved. Students who open it from now on, "
+                    + "or reset their copy, get this version.")
+        }
         guard let assignment else {
             // A setup with no assignment row is a new-assignment draft; there is
             // nothing to validate until it is published.
@@ -282,7 +364,7 @@ extension WebRoutes {
 
         // Report "no-runner" rather than a `pending` that nothing can claim —
         // the same pre-check `enqueueValidationForEditedAssignment` runs on the
-        // Save & Validate path. The submission row is still stored (it is the
+        // Save & validate path. The submission row is still stored (it is the
         // solution), so it validates on its own once a runner comes up.
         let requirementSpec = try await loadAssignmentRequirementSpec(
             assignment: assignment, on: req.db)

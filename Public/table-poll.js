@@ -1,3 +1,4 @@
+// @ts-check
 // Shared background refresh for a server-rendered table or region (UI audit S3).
 //
 //   <table class="results-table sortable-table" id="…"
@@ -44,7 +45,7 @@
 // it back, so an unchanged table answers 304 and nothing below runs at all.
 // Before that, an idle roster replaced its own <tbody> twelve times a minute
 // and rebuilt every derived behaviour from identical input.
-(function (global) {
+(function (/** @type {any} */ global) {
     'use strict';
 
     var DEFAULT_INTERVAL_MS = 5000;
@@ -182,6 +183,18 @@
                 return true;
             }
             var html = body;
+            // A region that already shows exactly this markup is left alone.
+            // The first poll has no ETag yet, so it gets a 200 even when
+            // nothing changed. Rewriting a `role="status"` region with the
+            // same text makes a screen reader announce it again.
+            // Best-effort: it compares the browser's serialization with the
+            // server's string, so it matches only where the two are equal.
+            // The result page's plain state region is such a case. A region
+            // with filled relative times, entities or normalized attributes
+            // never matches, and is rewritten as before.
+            if (table.getAttribute('data-poll-swap') === 'region' && target.innerHTML === html) {
+                return false;
+            }
             // A region swap rebuilds every scroll container in it, so the
             // reader's horizontal place in a wide table (the bracket) is put
             // back by position.

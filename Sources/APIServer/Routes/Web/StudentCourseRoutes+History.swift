@@ -27,7 +27,7 @@ extension StudentCourseRoutes {
         let viewer = try req.auth.require(APIUser.self)
         let (course, student) = try await resolveCourseAndStudent(req: req)
         guard let courseID = course.id else {
-            throw WebAssignmentError.notFound(resource: "Course")
+            throw AppError.notFound(resource: "Course")
         }
         // Per-course staff (TA+) may view a student's submissions — replaces the
         // old global `isInstructor` guard, which would reject a per-course TA
@@ -287,8 +287,7 @@ extension StudentCourseRoutes {
 
     @Sendable
     func studentAssignmentHistoryPage(req: Request) async throws -> Response {
-        let action = try await resolveStudentAssignmentAction(
-            req: req, action: "view student submission history")
+        let action = try await resolveStudentAssignmentAction(req: req)
         let (course, student, assignment) = (action.course, action.student, action.assignment)
         let assignmentIDRaw = assignment.publicID
 
@@ -301,15 +300,18 @@ extension StudentCourseRoutes {
         // "Highest grade wins" across ALL result sources — matches the
         // roster/dashboard surfaces this page is reached from (#1111; it
         // used to show the worker-preferred grade instead).
-        let bestPercentBySubmissionID = try await bestGradePercentBySubmissionID(
-            for: submissions.compactMap(\.id),
-            on: req.db
-        )
+        // One load of every result row: the best grade, and where a browser
+        // grade and a native grade differ (a staff signal, D8 in
+        // docs/grading-integrity.md).
+        let grades = try await bestGradePercentAndSourceDisagreementBySubmissionID(
+            for: submissions.compactMap(\.id), on: req.db)
+        let bestPercentBySubmissionID = grades.best
 
         let fmt = waterlooDateTimeFormatter()
         let rows = assignmentSubmissionHistoryRows(
             submissions: submissions,
             bestPercentBySubmissionID: bestPercentBySubmissionID,
+            disagreementBySubmissionID: grades.disagreements,
             fmt: fmt)
 
         let studentToken = try student.requireURLToken()
@@ -345,8 +347,7 @@ extension StudentCourseRoutes {
 
     @Sendable
     func retestStudentAssignment(req: Request) async throws -> Response {
-        let action = try await resolveStudentAssignmentAction(
-            req: req, action: "retest student submissions", writeFloor: .ta)
+        let action = try await resolveStudentAssignmentAction(req: req, writeFloor: .ta)
         let (actor, student, assignment) = (action.actor, action.student, action.assignment)
         let assignmentIDRaw = assignment.publicID
 
@@ -386,12 +387,11 @@ extension StudentCourseRoutes {
     /// redirect lands back here.
     @Sendable
     func resetStudentAssignmentNotebook(req: Request) async throws -> Response {
-        let action = try await resolveStudentAssignmentAction(
-            req: req, action: "reset student notebooks", writeFloor: .ta)
+        let action = try await resolveStudentAssignmentAction(req: req, writeFloor: .ta)
         let (actor, student, assignment) = (action.actor, action.student, action.assignment)
         let assignmentIDRaw = assignment.publicID
         guard let setup = try await APITestSetup.find(assignment.testSetupID, on: req.db) else {
-            throw WebAssignmentError.notFound(resource: "Test setup")
+            throw AppError.notFound(resource: "Assignment")
         }
 
         let starter: Data
@@ -399,7 +399,7 @@ extension StudentCourseRoutes {
             starter = try await req.application.notebookBytesCache.notebookData(
                 for: NotebookSourceRef(setup))
         } catch {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "setup",
                 reason: "Test setup has no starter notebook to reset to."
             )
@@ -428,13 +428,12 @@ extension StudentCourseRoutes {
             var note: String?
         }
 
-        let action = try await resolveStudentAssignmentAction(
-            req: req, action: "grant deadline extensions", writeFloor: .ta)
+        let action = try await resolveStudentAssignmentAction(req: req, writeFloor: .ta)
         let (actor, student) = (action.actor, action.student)
         let assignmentIDRaw = action.assignment.publicID
         let studentUUID = action.studentID
         guard let assignmentUUID = action.assignment.id else {
-            throw WebAssignmentError.notFound(resource: "Assignment '\(assignmentIDRaw)'")
+            throw AppError.notFound(resource: "Assignment '\(assignmentIDRaw)'")
         }
 
         let body = try await req.decodeContent(ExtensionBody.self)
@@ -442,7 +441,7 @@ extension StudentCourseRoutes {
         guard !rawDate.isEmpty,
             let newDueAt = parseDueDate(rawDate)
         else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "extendedDueAt",
                 reason: "Provide a valid date and time in the form's input."
             )
@@ -490,13 +489,12 @@ extension StudentCourseRoutes {
 
     @Sendable
     func deleteStudentAssignmentExtension(req: Request) async throws -> Response {
-        let action = try await resolveStudentAssignmentAction(
-            req: req, action: "revoke deadline extensions", writeFloor: .ta)
+        let action = try await resolveStudentAssignmentAction(req: req, writeFloor: .ta)
         let student = action.student
         let assignmentIDRaw = action.assignment.publicID
         let studentUUID = action.studentID
         guard let assignmentUUID = action.assignment.id else {
-            throw WebAssignmentError.notFound(resource: "Assignment '\(assignmentIDRaw)'")
+            throw AppError.notFound(resource: "Assignment '\(assignmentIDRaw)'")
         }
 
         let existing = try await APIAssignmentExtension.query(on: req.db)
@@ -529,8 +527,7 @@ extension StudentCourseRoutes {
             var note: String?
         }
 
-        let action = try await resolveStudentAssignmentAction(
-            req: req, action: "override grades", writeFloor: .ta)
+        let action = try await resolveStudentAssignmentAction(req: req, writeFloor: .ta)
         let (actor, student, assignment) = (action.actor, action.student, action.assignment)
         let assignmentIDRaw = assignment.publicID
         let studentUUID = action.studentID
@@ -538,7 +535,7 @@ extension StudentCourseRoutes {
 
         let body = try await req.decodeContent(OverrideBody.self)
         guard let percent = body.overridePercent, (0...100).contains(percent) else {
-            throw WebAssignmentError.invalidParameter(
+            throw AppError.invalidParameter(
                 name: "overridePercent",
                 reason: "Provide a whole-number percent between 0 and 100."
             )
@@ -574,8 +571,7 @@ extension StudentCourseRoutes {
 
     @Sendable
     func deleteStudentAssignmentGradeOverride(req: Request) async throws -> Response {
-        let action = try await resolveStudentAssignmentAction(
-            req: req, action: "clear grade overrides", writeFloor: .ta)
+        let action = try await resolveStudentAssignmentAction(req: req, writeFloor: .ta)
         let (student, assignment) = (action.student, action.assignment)
         let assignmentIDRaw = assignment.publicID
         let studentUUID = action.studentID
@@ -604,7 +600,7 @@ extension StudentCourseRoutes {
 
 extension StudentCourseRoutes {
     /// Resolves `(course, student)` from `:courseCode` + `:urlToken`.
-    /// Throws `WebAssignmentError.notFound` if either side is missing OR if
+    /// Throws `AppError.notFound` if either side is missing OR if
     /// the student is not currently enrolled in the course (matches the
     /// instructor dashboard's clickability rule).  Enrollment, not role,
     /// gates this — an instructor enrolled for testing should be reachable
@@ -617,12 +613,12 @@ extension StudentCourseRoutes {
         guard let courseCodeRaw = req.parameters.get("courseCode"),
             let urlTokenRaw = req.parameters.get("urlToken")
         else {
-            throw WebAssignmentError.notFound(resource: "Course or student")
+            throw AppError.notFound(resource: "Course or student")
         }
         let course = try await findActiveCourse(
             byKey: courseCodeRaw, viewer: req.auth.get(APIUser.self)?.id, on: req.db)
         guard let course, let courseUUID = course.id else {
-            throw WebAssignmentError.notFound(resource: "Course '\(courseCodeRaw)'")
+            throw AppError.notFound(resource: "Course '\(courseCodeRaw)'")
         }
         guard
             let student = try await APIUser.query(on: req.db)
@@ -630,7 +626,7 @@ extension StudentCourseRoutes {
                 .first(),
             let studentID = student.id
         else {
-            throw WebAssignmentError.notFound(resource: "Student")
+            throw AppError.notFound(resource: "Student")
         }
         let isEnrolled =
             try await APICourseEnrollment.query(on: req.db)
@@ -638,7 +634,7 @@ extension StudentCourseRoutes {
             .filter(\.$userID == studentID)
             .count() > 0
         guard isEnrolled else {
-            throw WebAssignmentError.notFound(resource: "Enrolled student")
+            throw AppError.notFound(resource: "Enrolled student")
         }
         return (course, student)
     }
@@ -661,10 +657,9 @@ extension StudentCourseRoutes {
     ///
     /// Note on the role check: these routes are registered under the
     /// `/instructor` group's `ActiveCourseStaffMiddleware` (routes.swift),
-    /// which gates on instructor authority in the caller's *active* course. The
-    /// `isInstructor` guard here is defense-in-depth in case the route grouping
-    /// ever changes. `action` carries each handler's original forbidden-message
-    /// wording.
+    /// which gates on staff authority in the caller's *active* course. The
+    /// course-role check here is defense-in-depth in case the route grouping
+    /// ever changes.
     ///
     /// Authorization is per-course (#417 Slice E): every caller must be staff
     /// (TA or instructor) in the assignment's **own** course — `requireCourseRole
@@ -686,13 +681,13 @@ extension StudentCourseRoutes {
     /// missing, belongs to a different course, or (unreachable for a
     /// DB-loaded model) the student row has no id.
     fileprivate func resolveStudentAssignmentAction(
-        req: Request, action: String, writeFloor: CourseRole? = nil
+        req: Request, writeFloor: CourseRole? = nil
     ) async throws -> StudentAssignmentActionContext {
         let actor = try req.auth.require(APIUser.self)
         let (course, student) = try await resolveCourseAndStudent(req: req)
         let assignment = try await loadAssignment(req)
         guard assignment.courseID == course.id, let studentID = student.id else {
-            throw WebAssignmentError.notFound(resource: "Assignment '\(assignment.publicID)'")
+            throw AppError.notFound(resource: "Assignment '\(assignment.publicID)'")
         }
         // Per-course staff gate (TA+ in THIS course; admin bypass).
         try await requireCourseRole(
@@ -789,8 +784,9 @@ extension StudentCourseRoutes {
         return StudentAssignmentRow(
             assignmentID: assignment.publicID,
             title: assignment.title,
-            // Student-facing: Preview is indistinguishable from closed.
-            status: assignment.visibility == .preview ? "closed" : assignment.visibility.rawValue,
+            // A staff page: it names the state as the Overview does, so a
+            // staff-only assignment is not mislabelled "closed" (#3007).
+            status: assignment.visibility.rawValue,
             isOpen: assignment.isOpen,
             dueAtText: dueAtText,
             effectiveDueAtText: effectiveDueAtText,
