@@ -1,0 +1,3 @@
+### Changed
+
+- **Mutation batch 140 (APIServer).** `GlobalInputsServiceValidationTests` now checks more of `GlobalInputsService`: a full save checks names with the declared language, refuses a name that any section uses, and scans the starter notebook with the section names; literal values save without a declared language; and the save-time evaluation sees the global literals and the setup's support modules, and refuses an expression on an assignment that declares no language. The global case of `MCPSeedMainPoolTests` now uses a manifest that declares a language, so the save reaches the seed step; before, it was refused earlier and did not test the seed pool. No product code changed.

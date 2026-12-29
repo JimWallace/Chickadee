@@ -258,6 +258,86 @@ import Testing
         }
     }
 
+    /// Each per-language fact is the one its owner holds. C++ is a language
+    /// where the facts differ from each other: its generated test is
+    /// a `.sh` wrapper but its source is `.cpp`, it has three script
+    /// extensions, its interpreter is `g++`, and it has no `null` literal.
+    ///
+    /// Mutation batch 149: these mutants survived because no test read
+    /// `sourceFileExtension`, `personalizationExpressions` or
+    /// `supportsNullValues`, and the older tests checked only that the
+    /// extensions and the interpreter were not empty. Each mutant makes this
+    /// test fail:
+    /// - the extensions sorted in reverse order;
+    /// - `sourceFileExtension` set to the generated extension (`sh` on C++);
+    /// - `personalizationExpressions` always false;
+    /// - `personalizationInterpreter` set to the display name;
+    /// - `supportsNullValues` always true;
+    /// - `supportsNullValues` inverted (`nullLiteral == nil`, the Muter
+    ///   survivor).
+    @Test func capabilityPayloadReportsEachLanguageFactFromItsOwner() {
+        for language in AssignmentLanguage.allCases {
+            let entry = MCPLanguageCapability(language)
+            let descriptor = language.descriptor
+            #expect(entry.scriptExtensions == descriptor.scriptExtensions.sorted())
+            #expect(entry.sourceFileExtension == descriptor.sourceFileExtension)
+            #expect(entry.personalizationExpressions == PersonalizationEvaluator.supportsEvaluation(language))
+            #expect(entry.personalizationInterpreter == descriptor.interpreterProbe.command)
+            #expect(entry.supportsNullValues == (AuthoringLanguageFacts(language).nullLiteral != nil))
+        }
+
+        let cpp = MCPLanguageCapability(.cpp)
+        #expect(cpp.scriptExtensions == ["cpp", "h", "hpp"])
+        #expect(cpp.generatedScriptExtension == "sh")
+        #expect(cpp.sourceFileExtension == "cpp")
+        #expect(cpp.personalizationExpressions)
+        #expect(cpp.personalizationInterpreter == "g++")
+        #expect(!cpp.supportsNullValues)
+
+        let python = MCPLanguageCapability(.python)
+        #expect(python.sourceFileExtension == "py")
+        #expect(python.personalizationInterpreter == "python3")
+        #expect(python.supportsNullValues)
+    }
+
+    /// The kind lists are sorted and complete, and each exclusion reason is
+    /// the one `notebookCheckKindUnsupportedReason` gives.
+    ///
+    /// Mutation batch 149: these mutants survived, because the older tests
+    /// read the kind lists only with `contains` and the reasons only for
+    /// their length. Each mutant makes this test fail:
+    /// - `supportedPatternKinds` in `PatternKind.allCases` order, not sorted;
+    /// - `supportedPatternKinds` without its last kind;
+    /// - `supportedNotebookCheckKinds` in `NotebookCheckKind.allCases` order;
+    /// - every exclusion reason replaced by one fixed sentence.
+    @Test func capabilityKindListsAreSortedAndReasonsComeFromTheSupportPredicate() {
+        let allPatternKinds = PatternKind.allCases.map(\.rawValue).sorted()
+        for language in AssignmentLanguage.allCases {
+            let entry = MCPLanguageCapability(language)
+            #expect(entry.supportedPatternKinds == allPatternKinds)
+            let expectedSupported = NotebookCheckKind.allCases
+                .filter { notebookCheckKindIsSupported($0, language: language) }
+                .map(\.rawValue)
+                .sorted()
+            #expect(entry.supportedNotebookCheckKinds == expectedSupported)
+            for kind in NotebookCheckKind.allCases {
+                #expect(
+                    entry.unsupportedNotebookCheckKinds[kind.rawValue]
+                        == notebookCheckKindUnsupportedReason(kind, language: language),
+                    "\(language.displayName)/\(kind.rawValue): the reported reason is not the support predicate reason")
+            }
+        }
+    }
+
+    /// `all` lists the languages in `AssignmentLanguage.allCases` order, as
+    /// its doc comment says.
+    ///
+    /// Mutation batch 149: `all` in reverse order survived, because
+    /// `capabilityPayloadCoversEveryLanguage` looks each language up by name.
+    @Test func capabilityPayloadListsLanguagesInDeclarationOrder() {
+        #expect(MCPLanguageCapability.all.map(\.name) == AssignmentLanguage.allCases.map(\.rawValue))
+    }
+
     /// `get_server_info` advertises the field, so a client validating
     /// `structuredContent` against the declared schema does not reject it.
     @Test func serverInfoSchemaDeclaresLanguages() throws {

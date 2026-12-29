@@ -155,6 +155,17 @@ actor MigratedPostgresSchemaPool {
     /// This pool's wait bound. See `capacity` for why it is per-instance.
     let checkoutTimeout: Duration
 
+    /// The age past which a pool schema that names its creation time belongs
+    /// to a dead process, and the next pool to start drops it (see
+    /// `reapStrandedSchemas`).
+    ///
+    /// It must be longer than any test process lives. The longest CI job
+    /// ceiling is 300 minutes (`mutation-weekly.yml`), and inside it Muter runs
+    /// one `swift test` process per mutant, each cut off at 900 s. A full
+    /// local run is well under an hour. 24 hours is about five times the
+    /// longest job ceiling, and it still reclaims a stranded set the next day.
+    static let strandedSchemaAge = Duration.seconds(24 * 60 * 60)
+
     /// The total size of one pooled table (heap, indexes and TOAST) above
     /// which the sweep TRUNCATEs the schema instead of DELETE-sweeping it (see
     /// the type comment).
@@ -201,13 +212,41 @@ actor MigratedPostgresSchemaPool {
     private var created = 0
     private var nextSchemaIndex = 0
     private var peakLeasesOutstanding = 0
+    private var hasReapedStrandedSchemas = false
     private var waiters: [(id: UUID, continuation: CheckedContinuation<String, any Error>)] = []
 
-    /// A tag that makes this process's schemas identifiable in a database that
-    /// several `swift test` processes may share, so a leftover set can be told
-    /// from a live one by hand.
-    private let poolTag = UUID().uuidString.lowercased()
-        .replacingOccurrences(of: "-", with: "").prefix(8)
+    /// A tag that makes this pool's schemas identifiable in a database that
+    /// several `swift test` processes may share: 8 random hex digits, then the
+    /// Unix time at which this pool was made. Every schema name carries it
+    /// (`ck_pool_<hex>_<unix seconds>_<index>`), so any later process can
+    /// tell how old the pool that owns a schema is (see
+    /// `reapStrandedSchemas`).
+    private let poolTag =
+        UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(8)
+        + "_\(Int(Date().timeIntervalSince1970))"
+
+    /// A pool schema name that carries its pool's creation time. Group 1 is
+    /// that time in Unix seconds. A name from before the time was added
+    /// (`ck_pool_<hex>_<index>`) does not match, so it is never reaped. A
+    /// computed property because `Regex` is not `Sendable`.
+    private static var timedSchemaName: Regex<(Substring, Substring)> {
+        /ck_pool_[0-9a-f]{8}_([0-9]{10})_[0-9]+/
+    }
+
+    /// The names in `names` that a dead process left: pool schemas whose
+    /// embedded creation time is more than `strandedSchemaAge` before `now`.
+    ///
+    /// A name without an embedded time is never returned. A process on older
+    /// code made it, and this code cannot tell whether that process is alive.
+    static func strandedSchemaNames(in names: [String], now: Date) -> [String] {
+        let cutoff = now.timeIntervalSince1970 - Double(strandedSchemaAge.components.seconds)
+        return names.filter { name in
+            guard let match = name.wholeMatch(of: timedSchemaName),
+                let created = Double(match.output.1)
+            else { return false }
+            return created < cutoff
+        }
+    }
 
     func statistics() -> Statistics {
         Statistics(
@@ -234,6 +273,13 @@ actor MigratedPostgresSchemaPool {
             self.settings = settings
             self.logLevel = logLevel
             PostgresSchemaPoolCleanup.register(self)
+        }
+
+        // The flag is set BEFORE the suspension, for the same reentrancy
+        // reason as `created` below: the reap runs once per pool.
+        if !hasReapedStrandedSchemas {
+            hasReapedStrandedSchemas = true
+            await reapStrandedSchemas(now: Date())
         }
 
         if let name = available.popLast() {
@@ -298,6 +344,42 @@ actor MigratedPostgresSchemaPool {
             }
         }
         try? await app.asyncShutdown()
+    }
+
+    /// Drops the pool schemas that killed test processes left behind.
+    ///
+    /// `PostgresSchemaPoolCleanup` drops a pool's schemas at exit, but `atexit`
+    /// does not run when the process is killed. Muter kills test processes
+    /// all the time, so a long-lived developer database collected hundreds of
+    /// stranded schemas (767 on 2026-12-28, about 100 tables each). So the
+    /// first checkout of each pool drops every pool schema whose embedded
+    /// creation time is older than `strandedSchemaAge`. Other checkouts that
+    /// arrive meanwhile do not wait for it: their schemas have fresh names.
+    ///
+    /// This cannot drop a schema that a live process uses. A schema's name
+    /// holds the time its pool was made, and a pool is made after its process
+    /// starts, so the process is at least as old as the name says. No test
+    /// process lives `strandedSchemaAge`, so a schema with an older name
+    /// belongs to a process that is gone. Names without a time are kept.
+    /// That is an assumption, not a proof: a process paused for a day (in a
+    /// debugger, or on a sleeping laptop) or a clock step of a day breaks it.
+    /// For a test database that risk is acceptable.
+    ///
+    /// Best effort: a failure here must not fail the checkout that ran it.
+    /// Two processes that reap at once both issue `DROP SCHEMA IF EXISTS`,
+    /// and the second finds nothing to drop.
+    private func reapStrandedSchemas(now: Date) async {
+        struct NamespaceRow: Decodable { let nspname: String }
+        guard let sql = try? await maintenanceSQL(),
+            let rows = try? await sql.raw(
+                "SELECT nspname FROM pg_namespace WHERE starts_with(nspname, 'ck_pool_')"
+            ).all(decoding: NamespaceRow.self)
+        else { return }
+        for name in Self.strandedSchemaNames(in: rows.map(\.nspname), now: now) {
+            try? await sql.raw(
+                "DROP SCHEMA IF EXISTS \(unsafeRaw: quotedIdentifier(name)) CASCADE"
+            ).run()
+        }
     }
 
     // MARK: Pool bookkeeping
@@ -626,10 +708,11 @@ actor MigratedPostgresSchemaPool {
 /// exists to catch and that issue #1298 has already cost this project once.
 ///
 /// `atexit` does not run when the process is killed or aborts — a SIGILL from a
-/// leaked `Application`, or the CI job-level timeout, both strand the schemas.
-/// That is accepted rather than solved: the CI database lives in a service
-/// container that is discarded with the job. The `ck_pool_<tag>` naming is what makes a stranded set
-/// identifiable in a developer's long-lived database.
+/// leaked `Application`, a Muter mutant cut off at its timeout, or the CI
+/// job-level timeout all strand the schemas. The next pool to start reclaims
+/// them once they are older than `MigratedPostgresSchemaPool.strandedSchemaAge`
+/// (`reapStrandedSchemas`). Schemas named before the name held a time
+/// (`ck_pool_<hex>_<index>`) are never reclaimed by code; drop those by hand.
 private enum PostgresSchemaPoolCleanup {
     /// A list, not just the shared pool. `MigratedPostgresSchemaPool` is
     /// constructible, so a second one exists the moment a test wants to drive

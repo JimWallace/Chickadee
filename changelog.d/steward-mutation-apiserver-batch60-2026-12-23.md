@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 60).** New tests check the stray-tab page of `JupyterLiteAppIndexMiddleware` and the scan-mode seatbelt. Every JupyterLite app directory gets the self-closing page, as uncached HTML with the script that the CSP hash admits. A HEAD request gets the page, a POST passes through, and the path is matched after percent-decoding. In scan mode, a GET on a gated path passes through, and a blocked POST sends `Retry-After`, a JSON body and a log line. Each gated path, and a set of paths that are not gated, is checked directly. Scan mode is off unless `SCAN_MODE` turns it on. No behaviour changes.

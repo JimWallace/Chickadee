@@ -188,6 +188,24 @@ import VaporTesting
         }
     }
 
+    /// A version number the dataset does not have is 404, not the bytes of
+    /// another version. Version 1 still downloads.
+    @Test(arguments: [0, 2, -1])
+    func aVersionTheDatasetDoesNotHaveIsNotFound(version: Int) async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await seedDataset(on: app)
+            let (status, body) = try await get(
+                "/instructor/datasets/download?slug=cases&version=\(version)", cookie: cookie, on: app)
+            #expect(status == .notFound)
+            #expect(!body.contains("systolic"))
+            let (current, csv) = try await get(
+                "/instructor/datasets/download?slug=cases&version=1", cookie: cookie, on: app)
+            #expect(current == .ok)
+            #expect(csv == Self.firstCSV)
+        }
+    }
+
     // MARK: - Create
 
     @Test func aTACreatesADatasetWithASlugFromTheName() async throws {

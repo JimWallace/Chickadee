@@ -28,16 +28,6 @@ import Testing
         return capture
     }
 
-    /// The decoded payload of every captured line whose event is `event`.
-    private static func payloads(_ event: String, in capture: RunnerLogCapture) -> [[String: Any]] {
-        capture.capturedLines.compactMap { line -> [String: Any]? in
-            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
-                object["event"] as? String == event
-            else { return nil }
-            return object
-        }
-    }
-
     private static let fastRetry = RunnerRetryPolicy(enabled: true, maxAttempts: 2, baseDelayMs: 10, maxDelayMs: 20)
 
     /// Port 9 (discard) has no listener, so every request is refused at once.
@@ -107,7 +97,7 @@ import Testing
                     "ratio": Double.nan,
                 ])
         }
-        let payload = try #require(Self.payloads("mixed_probe", in: capture).first)
+        let payload = try #require(loggedPayloads("mixed_probe", in: capture).first)
         #expect(payload["slot"] as? Int == 1)
         #expect(payload["when"] as? String == String(describing: when))
         #expect((payload["nested"] as? [String: Any])?["url"] as? String == "http://example.test/a")
@@ -125,7 +115,7 @@ import Testing
                 "RUNNER_CAPABILITY_DISCOVERY_ENABLED": "maybe",
             ])
         }
-        let reported = Self.payloads("runner_config_parse_failed", in: capture)
+        let reported = loggedPayloads("runner_config_parse_failed", in: capture)
         #expect(
             Set(reported.compactMap { $0["variable"] as? String }) == [
                 "RUNNER_MIN_FREE_DISK_MB", "RUNNER_CAPABILITY_DISCOVERY_ENABLED",
@@ -140,7 +130,7 @@ import Testing
         let capture = await Self.capturing {
             _ = RunnerDaemonConfig.loadFromEnvironment(["RUNNER_RETRY_MAX_DELAY_MS": "-5"])
         }
-        let reported = try #require(Self.payloads("runner_config_parse_failed", in: capture).first)
+        let reported = try #require(loggedPayloads("runner_config_parse_failed", in: capture).first)
         #expect(reported["variable"] as? String == "RUNNER_RETRY_MAX_DELAY_MS")
         #expect(reported["raw_value"] as? String == "-5")
         #expect(reported["using_default"] as? String == "\(RunnerDaemonConfig.defaults.retryMaxDelayMs)")
@@ -187,7 +177,7 @@ import Testing
                 job: job, collection: collection, diagnostics: diagnostics, matches: nil, stageTimings: &timings)
         }
 
-        let discarded = try #require(Self.payloads("result_discarded_stale_claim", in: capture).first)
+        let discarded = try #require(loggedPayloads("result_discarded_stale_claim", in: capture).first)
         #expect(discarded["submission_id"] as? String == "sub_stale")
         #expect(discarded["error_message_summary"] as? String == "claim 7 is no longer current")
         #expect(!capture.events.contains("result_submission_failed"))
@@ -202,7 +192,7 @@ import Testing
         let capture = await Self.capturing {
             reportSkippedGuarantee(guarantee, language: .python, filename: "work.ipynb")
         }
-        let logged = try #require(Self.payloads("submission_guarantee_skipped", in: capture).first)
+        let logged = try #require(loggedPayloads("submission_guarantee_skipped", in: capture).first)
         #expect(logged["guarantee"] as? String == guarantee.rawValue)
         #expect(logged["language"] as? String == "python")
         #expect(logged["file"] as? String == "work.ipynb")
@@ -244,15 +234,15 @@ import Testing
                 submissionFilename: nil)
         }
 
-        let refused = Self.payloads("submission_file_refused", in: capture)
+        let refused = loggedPayloads("submission_file_refused", in: capture)
         #expect(refused.map { $0["file"] as? String } == ["test_public.py"])
 
         let detected = Set(
-            Self.payloads("submission_file_mime_detected", in: capture).compactMap { $0["file"] as? String })
+            loggedPayloads("submission_file_mime_detected", in: capture).compactMap { $0["file"] as? String })
         #expect(detected.isSuperset(of: ["helper.py", "work.ipynb", "picture.png"]))
 
         let classified = Dictionary(
-            Self.payloads("submission_file_classified", in: capture).compactMap { payload -> (String, String)? in
+            loggedPayloads("submission_file_classified", in: capture).compactMap { payload -> (String, String)? in
                 guard let file = payload["file"] as? String, let kind = payload["classification"] as? String
                 else { return nil }
                 return (file, kind)
@@ -275,7 +265,7 @@ import Testing
     /// the status and the retry delay.
     @Test func aFailedPollEndsItsCycleWithAnEvent() async throws {
         let capture = await Self.runDaemon(Self.daemon(poller: UnreachablePoller()), until: "poll_cycle_end")
-        let ended = try #require(Self.payloads("poll_cycle_end", in: capture).first)
+        let ended = try #require(loggedPayloads("poll_cycle_end", in: capture).first)
         #expect(ended["status"] as? String == "transport_error")
         #expect(ended["retry_in_seconds"] != nil)
     }
@@ -291,7 +281,7 @@ import Testing
         }
         #expect(capture.events == ["server_connection_lost", "heartbeat_retry_scheduled"])
         // The event must come from the heartbeat call, not the second poll.
-        let retry = Self.payloads("heartbeat_retry_scheduled", in: capture).first
+        let retry = loggedPayloads("heartbeat_retry_scheduled", in: capture).first
         #expect(retry?["failure_stage"] as? String == "heartbeat")
         #expect(retry?["retry_in_seconds"] as? Int == 2)
     }
@@ -311,7 +301,7 @@ import Testing
                 url: Self.unreachable.appendingPathComponent("artifact"),
                 to: dir.appendingPathComponent("artifact.bin"), stage: stage)
         }
-        let retries = Self.payloads("network_retry_scheduled", in: capture)
+        let retries = loggedPayloads("network_retry_scheduled", in: capture)
         #expect(!retries.isEmpty)
         #expect(retries.allSatisfy { $0["failure_stage"] as? String == stage.rawValue })
     }

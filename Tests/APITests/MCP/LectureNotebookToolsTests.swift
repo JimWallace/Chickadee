@@ -176,4 +176,36 @@ import Vapor
             }
         }
     }
+
+    /// get_lecture_notebook names a malformed id and an unknown id as such,
+    /// and reports a stored notebook that no longer parses instead of
+    /// returning it.
+    @Test func getRefusesABadIDAnUnknownItemAndAnUnreadableNotebook() async throws {
+        try await withTestApp { app in
+            try await seedMCPCourse(on: app)
+            await #expect(throws: MCPToolError.invalidArguments(detail: #"contentItemID "nope" is not a valid id."#)) {
+                _ = try await GetLectureNotebookTool().execute(.init(contentItemID: "  nope "), mcpContext(app))
+            }
+            let unknown = UUID().uuidString
+            await #expect(throws: MCPToolError.invalidArguments(detail: "No content item with id \"\(unknown)\".")) {
+                _ = try await GetLectureNotebookTool().execute(.init(contentItemID: unknown), mcpContext(app))
+            }
+
+            let created = try await CreateContentItemTool().execute(
+                .init(
+                    courseCode: "CS246", title: "Lecture 5", isPublished: false,
+                    lectureNotebook: .init(language: "python", notebook: notebook("Lecture five"))),
+                mcpContext(app))
+            let item = try #require(
+                try await APICourseContentItem.find(UUID(uuidString: created.contentItemID), on: app.db))
+            let setup = try #require(try await LectureNotebookService.setup(of: item, on: app.db))
+            let path = try #require(setup.notebookPath)
+            try Data("not a notebook".utf8).write(to: URL(fileURLWithPath: path))
+
+            await #expect(throws: MCPToolError.executionFailed(detail: "The stored notebook is not valid JSON.")) {
+                _ = try await GetLectureNotebookTool().execute(
+                    .init(contentItemID: created.contentItemID), mcpContext(app))
+            }
+        }
+    }
 }

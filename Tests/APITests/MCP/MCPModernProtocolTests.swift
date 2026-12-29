@@ -154,6 +154,47 @@ import VaporTesting
         }
     }
 
+    /// The envelope adds the server's identity, with its title, to a `_meta`
+    /// that the result already carries. It keeps the keys already there.
+    @Test func modernizingAddsTheServerInfoToTheResultMeta() {
+        let response = JSONRPCResponse.success(
+            id: .number(1), result: .object(["_meta": .object(["progressToken": .string("t-1")])]))
+        let modern = mcpModernized(
+            response, era: .modern,
+            serverInfo: MCPServerInfo(name: "Chickadee MCP", version: "test-9.9.9", title: "Chickadee"),
+            method: .ping)
+        #expect(
+            modern.result
+                == .object([
+                    "resultType": .string("complete"),
+                    "_meta": .object([
+                        "progressToken": .string("t-1"),
+                        MCPMetaKey.serverInfo: .object([
+                            "name": .string("Chickadee MCP"),
+                            "version": .string("test-9.9.9"),
+                            "title": .string("Chickadee"),
+                        ]),
+                    ]),
+                ]))
+    }
+
+    /// A server identity that the result already carries in `_meta` is kept,
+    /// not replaced.
+    @Test func modernizingKeepsAServerInfoTheResultAlreadyCarries() {
+        let own: JSONValue = .object(["name": .string("upstream"), "version": .string("1")])
+        let response = JSONRPCResponse.success(
+            id: .number(1), result: .object(["_meta": .object([MCPMetaKey.serverInfo: own])]))
+        let modern = mcpModernized(
+            response, era: .modern, serverInfo: MCPServerInfo(name: "Chickadee MCP", version: "test-9.9.9"),
+            method: .ping)
+        #expect(
+            modern.result
+                == .object([
+                    "resultType": .string("complete"),
+                    "_meta": .object([MCPMetaKey.serverInfo: own]),
+                ]))
+    }
+
     @Test func legacyResultsAreUnchanged() async throws {
         // The dual-era guarantee: a 2025-11-25 client sees exactly what it saw
         // before — no resultType, no server _meta.
@@ -258,6 +299,48 @@ import VaporTesting
             ) { res async throws in
                 #expect(res.status == .badRequest)
                 #expect(try errorFields(res.body.string)["code"] == .int(JSONRPCError.headerMismatchCode))
+            }
+        }
+    }
+
+    /// The protocol-version header must be present and must equal the body
+    /// version, and an `Mcp-Name` sentinel must decode. Each failure is a
+    /// header mismatch that names its header.
+    @Test func protocolVersionAndNameHeadersMustAgreeWithTheBody() async throws {
+        try await withApp(try await makeApp()) { app in
+            var noVersion = modernHeaders(method: "ping")
+            noVersion.remove(name: MCPHeader.protocolVersion)
+            let otherVersion = modernHeaders(method: "ping", version: MCPProtocol.version)
+            let callBody = modernBody(method: "tools/call", extraParams: #""name":"list_courses","arguments":{},"#)
+            struct Case {
+                let headers: HTTPHeaders
+                let body: String
+                let header: String
+                let phrase: String
+            }
+            let cases = [
+                Case(
+                    headers: noVersion, body: modernBody(method: "ping"),
+                    header: MCPHeader.protocolVersion, phrase: "header is required"),
+                Case(
+                    headers: otherVersion, body: modernBody(method: "ping"),
+                    header: MCPHeader.protocolVersion, phrase: "does not match"),
+                Case(
+                    headers: modernHeaders(method: "tools/call", name: "=?base64?not valid base64!?="),
+                    body: callBody, header: MCPHeader.name, phrase: "not valid base64"),
+            ]
+            for check in cases {
+                let res = try await app.asyncSendRequest(
+                    .POST, "/mcp", headers: check.headers, body: ByteBuffer(string: check.body))
+                #expect(res.status == .badRequest)
+                let error = try errorFields(res.body.string)
+                #expect(error["code"] == .int(JSONRPCError.headerMismatchCode))
+                guard case .string(let message)? = error["message"] else {
+                    Issue.record("header mismatch carried no message: \(res.body.string)")
+                    continue
+                }
+                #expect(message.contains(check.header))
+                #expect(message.contains(check.phrase))
             }
         }
     }
@@ -382,10 +465,109 @@ import VaporTesting
         let bare = MCPRequestMeta.extract(fromParams: .object(["name": .string("x")]))
         #expect(!bare.declaresModernProtocol)
         #expect(bare.protocolVersion == nil)
+        #expect(!bare.hasClientCapabilities)
+        #expect(bare.clientName == nil)
+        #expect(bare.clientVersion == nil)
+    }
+
+    @Test func metaExtractionUsesTheSpecKeysAndOnlyFieldsOfTheRightType() {
+        // The spec fixes these key names, so a client that sends them as text
+        // must match. A version or client info of the wrong JSON type reads as
+        // absent.
+        #expect(MCPMetaKey.protocolVersion == "io.modelcontextprotocol/protocolVersion")
+        #expect(MCPMetaKey.clientInfo == "io.modelcontextprotocol/clientInfo")
+        #expect(MCPMetaKey.clientCapabilities == "io.modelcontextprotocol/clientCapabilities")
+        #expect(MCPMetaKey.serverInfo == "io.modelcontextprotocol/serverInfo")
+
+        let capabilitiesOnly = MCPRequestMeta.extract(
+            fromParams: .object([
+                "_meta": .object([
+                    "io.modelcontextprotocol/protocolVersion": .int(20_260_728),
+                    "io.modelcontextprotocol/clientInfo": .string("ExampleClient"),
+                    "io.modelcontextprotocol/clientCapabilities": .object([:]),
+                ])
+            ]))
+        #expect(capabilitiesOnly.protocolVersion == nil)
+        #expect(!capabilitiesOnly.declaresModernProtocol)
+        #expect(capabilitiesOnly.hasClientCapabilities)
+        #expect(capabilitiesOnly.clientName == nil)
+
+        let nameOnly = MCPRequestMeta.extract(
+            fromParams: .object([
+                "_meta": .object([
+                    "io.modelcontextprotocol/protocolVersion": .string("2026-07-28"),
+                    "io.modelcontextprotocol/clientInfo": .object(["name": .string("ExampleClient")]),
+                ])
+            ]))
+        #expect(nameOnly.protocolVersion == "2026-07-28")
+        #expect(!nameOnly.hasClientCapabilities)
+        #expect(nameOnly.clientName == "ExampleClient")
+        #expect(nameOnly.clientVersion == nil)
     }
 
     @Test func malformedBase64SentinelIsRejectedNotPassedThrough() {
         #expect(mcpDecodedHeaderValue("plain-value") == "plain-value")
         #expect(mcpDecodedHeaderValue("=?base64?not valid base64!?=") == nil)
+    }
+
+    /// Mutation batch 107: a value is a sentinel only when it has the prefix,
+    /// the suffix and a payload between them. Any other value passes through
+    /// as it is.
+    @Test(arguments: ["=?base64??=", "=?base64?SGk=", "SGk=?=", "?base64?SGk=?="])
+    func aValueWithoutTheWholeSentinelPassesThrough(raw: String) {
+        #expect(mcpDecodedHeaderValue(raw) == raw)
+    }
+
+    /// One JSON-RPC request decoded from its body text.
+    private func rpcRequest(method: String, params: String) throws -> JSONRPCRequest {
+        let body = #"{"jsonrpc":"2.0","id":1,"method":"\#(method)","params":\#(params)}"#
+        return try JSONDecoder().decode(JSONRPCRequest.self, from: Data(body.utf8))
+    }
+
+    /// Mutation batch 107: `Mcp-Name` mirrors `params.name` for tools/call
+    /// and prompts/get, and `params.uri` for resources/read. A method reads
+    /// only its own field, and another method has no mirrored value.
+    @Test func theMirroredNameComesFromTheFieldOfTheMethod() throws {
+        let both = #"{"name":"the-name","uri":"chickadee://the-uri"}"#
+        #expect(mcpNameSourceValue(try rpcRequest(method: "tools/call", params: both)) == "the-name")
+        #expect(mcpNameSourceValue(try rpcRequest(method: "prompts/get", params: both)) == "the-name")
+        #expect(mcpNameSourceValue(try rpcRequest(method: "resources/read", params: both)) == "chickadee://the-uri")
+        #expect(mcpNameSourceValue(try rpcRequest(method: "tools/call", params: #"{"uri":"x"}"#)) == nil)
+        #expect(mcpNameSourceValue(try rpcRequest(method: "resources/read", params: #"{"name":"x"}"#)) == nil)
+        #expect(mcpNameSourceValue(try rpcRequest(method: "tools/list", params: both)) == nil)
+    }
+
+    /// Mutation batch 107: a modern prompts/get must mirror its name in the
+    /// header, as tools/call does.
+    @Test func promptsGetRequiresAMatchingNameHeader() async throws {
+        try await withApp(try await makeApp()) { app in
+            let body = modernBody(method: "prompts/get", extraParams: #""name":"draft","#)
+            try await app.asyncTest(
+                .POST, "/mcp", headers: modernHeaders(method: "prompts/get", name: "other"),
+                body: ByteBuffer(string: body)
+            ) { res async throws in
+                #expect(res.status == .badRequest)
+                #expect(try errorFields(res.body.string)["code"] == .int(JSONRPCError.headerMismatchCode))
+            }
+        }
+    }
+
+    /// Mutation batch 107: a scope denial is a 403 in both eras. A missing
+    /// client capability is a 400 in the modern era only, and any other error
+    /// keeps the 200 status in both eras.
+    @Test func theResponseStatusOfEachErrorInEachEra() {
+        let denied = JSONRPCResponse.failure(id: .number(1), error: .insufficientScope("content:write"))
+        #expect(mcpResponseStatus(for: denied, era: .legacy) == .forbidden)
+        #expect(mcpResponseStatus(for: denied, era: .modern) == .forbidden)
+        let capability = JSONRPCResponse.failure(
+            id: .number(1),
+            error: JSONRPCError(code: JSONRPCError.missingRequiredClientCapabilityCode, message: "missing"))
+        #expect(mcpResponseStatus(for: capability, era: .modern) == .badRequest)
+        #expect(mcpResponseStatus(for: capability, era: .legacy) == .ok)
+        let internalError = JSONRPCResponse.failure(id: .number(1), error: .internalError())
+        #expect(mcpResponseStatus(for: internalError, era: .modern) == .ok)
+        #expect(mcpResponseStatus(for: internalError, era: .legacy) == .ok)
+        let success = JSONRPCResponse.success(id: .number(1), result: .object([:]))
+        #expect(mcpResponseStatus(for: success, era: .modern) == .ok)
     }
 }

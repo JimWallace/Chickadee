@@ -89,6 +89,39 @@ import SystemPackage
         #expect(try await Self.first(outcomes) == .signaled(SIGKILL))
     }
 
+    @Test func stopSendsSIGINTWhenTheChildIgnoresOnlyTERM() async throws {
+        // `exec` keeps the ignored disposition, so `sleep` itself ignores TERM.
+        let (process, outcomes) = try startShell("trap '' TERM; exec sleep 60")
+        try await Task.sleep(for: .milliseconds(300))
+
+        await process.stop()
+
+        #expect(try await Self.first(outcomes) == .signaled(SIGINT))
+    }
+
+    @Test func stopGivesAChildTimeToFinishAfterTERM() async throws {
+        // The child takes about a second to finish after TERM and ignores
+        // INT. The teardown waits 2 seconds after TERM and 1 more after INT,
+        // so the child finishes; a teardown that sends SIGKILL about a second
+        // after TERM stops it first.
+        let (process, outcomes) = try startShell(
+            "trap 'sleep 1; exit 7' TERM; trap '' INT; while :; do sleep 0.1; done")
+        try await Task.sleep(for: .milliseconds(300))
+
+        await process.stop()
+
+        #expect(try await Self.first(outcomes) == .exited(7))
+    }
+
+    @Test func theLogIsCreatedForTheOwnerOnly() async throws {
+        let (_, outcomes) = try startShell("exit 0")
+
+        #expect(try await Self.first(outcomes) == .exited(0))
+        let attributes = try FileManager.default.attributesOfItem(atPath: logPath.string)
+        let permissions = try #require(attributes[.posixPermissions] as? Int)
+        #expect(permissions == 0o600)
+    }
+
     @Test func bothStreamsAreAppendedToTheLog() async throws {
         try "earlier line\n".write(toFile: logPath.string, atomically: true, encoding: .utf8)
         let (_, outcomes) = try startShell("echo to-stdout; echo to-stderr >&2")

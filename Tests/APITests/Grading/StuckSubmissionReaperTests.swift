@@ -69,9 +69,18 @@ import VaporTesting
                 id: "sub_stuck_fresh", workerID: "w_alive",
                 assignedAt: now.addingTimeInterval(-60))
 
+            let log = CapturedLog()
             let reaped = try await reapStuckAssignedSubmissions(
-                on: app.db, logger: app.logger, now: now)
+                on: app.db, logger: log.logger, now: now)
             #expect(reaped == 2)
+
+            // One warning per reaped job names the runner that dropped it. The
+            // submission id is in the metadata only, never in the message,
+            // because the message reaches the admin log buffer unredacted.
+            let warnings = log.records.filter { $0.level == .warning }
+            #expect(
+                warnings.compactMap { $0.metadata["submission_id"] }.sorted() == ["sub_stuck_old1", "sub_stuck_old2"])
+            #expect(warnings.allSatisfy { $0.message.contains("w_dead") && !$0.message.contains("sub_stuck") })
 
             let old1 = try #require(try await APISubmission.find("sub_stuck_old1", on: app.db))
             #expect(old1.status == SubmissionStatus.pending.rawValue)
@@ -134,6 +143,84 @@ import VaporTesting
             #expect(dead.status == SubmissionStatus.pending.rawValue)
             let plain = try #require(try await APISubmission.find("sub_plain_old", on: app.db))
             #expect(plain.status == SubmissionStatus.pending.rawValue)
+        }
+    }
+
+    /// Only an `assigned` row goes back to the queue. A finished row with an
+    /// old `assignedAt` keeps its status and its runner. Without the status
+    /// filter, the sweep would put a graded submission back to pending, and a
+    /// runner would grade it again.
+    @Test func onlyAnAssignedRowIsReaped() async throws {
+        try await withApp(app) { _ in
+            let now = Date()
+            let finished = try await insertAssignedSubmission(
+                id: "sub_reaper_finished", workerID: "w_done", assignedAt: now.addingTimeInterval(-60 * 60))
+            finished.status = SubmissionStatus.complete.rawValue
+            try await finished.save(on: app.db)
+
+            let reaped = try await reapStuckAssignedSubmissions(on: app.db, logger: app.logger, now: now)
+            #expect(reaped == 0)
+            let row = try #require(try await APISubmission.find("sub_reaper_finished", on: app.db))
+            #expect(row.status == SubmissionStatus.complete.rawValue)
+            #expect(row.workerID == "w_done")
+            #expect(row.assignedAt != nil)
+        }
+    }
+
+    /// The cutoff is inclusive: a job assigned exactly `maxAge` ago is
+    /// reaped, and the matrix allowance is inclusive in the same way. The
+    /// times are whole seconds, so the database stores them exactly and the
+    /// two boundaries are equal, not one microsecond apart.
+    @Test func aJobExactlyAtItsAllowanceIsReaped() async throws {
+        try await withApp(app) { _ in
+            let now = Date(timeIntervalSinceReferenceDate: 820_000_000)
+            try await APIMatchResult(
+                testSetupID: "setup_reaper", submissionID: "sub_edge_matrix", opponentSubmissionID: "opp",
+                opponentIdentity: "submission:opp", seed: "s", createdAt: now
+            ).save(on: app.db)
+            try await insertAssignedSubmission(
+                id: "sub_edge_plain", workerID: "w_dead", assignedAt: now.addingTimeInterval(-10 * 60))
+            try await insertAssignedSubmission(
+                id: "sub_edge_matrix", workerID: "w_dead", assignedAt: now.addingTimeInterval(-(10 * 60 + 10)))
+            try await insertAssignedSubmission(
+                id: "sub_edge_matrix_early", workerID: "w_busy",
+                assignedAt: now.addingTimeInterval(-(10 * 60 + 9)))
+            try await APIMatchResult(
+                testSetupID: "setup_reaper", submissionID: "sub_edge_matrix_early", opponentSubmissionID: "opp",
+                opponentIdentity: "submission:opp", seed: "s", createdAt: now
+            ).save(on: app.db)
+
+            let reaped = try await reapStuckAssignedSubmissions(on: app.db, logger: app.logger, now: now)
+            #expect(reaped == 2)
+            for id in ["sub_edge_plain", "sub_edge_matrix"] {
+                let row = try #require(try await APISubmission.find(id, on: app.db))
+                #expect(row.status == SubmissionStatus.pending.rawValue, "\(id) is at its allowance")
+            }
+            let early = try #require(try await APISubmission.find("sub_edge_matrix_early", on: app.db))
+            #expect(early.status == SubmissionStatus.assigned.rawValue)
+        }
+    }
+
+    /// Only an open match row extends the allowance. A match that the job
+    /// already finished costs no more time, so a job whose matches are all
+    /// done is reaped at the plain cutoff.
+    @Test func aFinishedMatchDoesNotExtendTheAllowance() async throws {
+        try await withApp(app) { _ in
+            let now = Date()
+            for index in 0..<120 {
+                let match = APIMatchResult(
+                    testSetupID: "setup_reaper", submissionID: "sub_matrix_done", opponentSubmissionID: "opp\(index)",
+                    opponentIdentity: "submission:opp\(index)", seed: "s\(index)", createdAt: now)
+                match.completedAt = now
+                try await match.save(on: app.db)
+            }
+            try await insertAssignedSubmission(
+                id: "sub_matrix_done", workerID: "w_dead", assignedAt: now.addingTimeInterval(-11 * 60))
+
+            let reaped = try await reapStuckAssignedSubmissions(on: app.db, logger: app.logger, now: now)
+            #expect(reaped == 1)
+            let row = try #require(try await APISubmission.find("sub_matrix_done", on: app.db))
+            #expect(row.status == SubmissionStatus.pending.rawValue)
         }
     }
 
