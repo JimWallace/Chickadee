@@ -354,6 +354,18 @@ and restoring its CSP allowances.
   allowlist includes, so `KernelLibraryCompressionMiddleware` opts them in. A
   full `200` GET only: a `206` or a `HEAD` stays identity.
 
+**A native waitAsync can answer without a promise (#3437).** The coincident
+wait helper in the xeus extension always calls `.value.then` on the result of
+`Atomics.waitAsync`. A native waitAsync (Chromium, Firefox) returns
+`{async:false, value:"not-equal"}` with no promise when the worker answered
+before the main thread began to wait, so the kernel boot threw
+`S(...).value.then is not a function` and stayed in `kernel_starting`. It is a
+race; jupyterlite-core 0.8.8 made the chromium lifecycle probe hit it on every
+run. Stage 2 of `scripts/patch-waitasync-worker.py` maps a synchronous result
+to the helper's own resolved value, `verify-jupyterlite.sh` asserts it, and the
+xeus chunk cache-buster went from `ck1` to `ck2` so cached chunks are fetched
+again.
+
 **The waitAsync polyfill patch covers every extension, not one.**
 `scripts/patch-waitasync-worker.py` (was `patch-pyodide-waitasync-worker.py`)
 rewrites the `Atomics.waitAsync` polyfill's helper worker from a CSP-blocked
