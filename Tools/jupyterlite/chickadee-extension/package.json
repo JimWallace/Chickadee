@@ -33,7 +33,7 @@
   },
   "devDependencies": {
     "@jupyterlab/builder": "~4.5.11",
-    "typescript": "~7.0.2"
+    "typescript": "~7.1.2"
   },
   "jupyterlab": {
     "extension": true,
