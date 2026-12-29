@@ -546,9 +546,11 @@ back is host-side by design. See [docs/zero-downtime-deploy.md](docs/zero-downti
 
 ## Current State
 
-**The 0.5 series is closed.** v0.6.0 opens the multi-course pilot: several
+**The 0.5 series is closed.** v0.6.0 opened the multi-course pilot: several
 courses run live class activities, so production deploys are gated
-(`docs/release-gate.md`). The 0.5 arc is at the top of `CHANGELOG-0.5.md` and
+(`docs/release-gate.md`). v0.7.0 is the pilot's first minor, cut before the
+Winter 2027 term; jupyterlite-xeus 6 and untarjs 6 wait for a later minor
+(#3302, #3461, #3592). The 0.5 arc is at the top of `CHANGELOG-0.5.md` and
 the 0.4 arc at the top of `CHANGELOG-0.4.md`; the 0.6-boundary cleanup is in
 the 0.6.0 entry of `CHANGELOG.md`. BrightSpace (Valence) works against UW's
 production LEARN through the `sphs-dev` service account (2026-12-01), which

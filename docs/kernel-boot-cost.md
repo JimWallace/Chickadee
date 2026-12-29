@@ -85,8 +85,9 @@ untar, FS write, `dlopen` — with download time near zero. Two things follow:
 Dropping just scipy and statsmodels from the boot takes 48 → 44 packages and
 8.6 s → 6.1 s, a 30% cut, and ~26 MB less to download. **v0.6 dropped them**
 from the environment altogether (48 → 43 packages: scipy, statsmodels,
-openblas, patsy and six), because no course needed them in the browser. #3122
-revisits that at the next minor.
+openblas, patsy and six), because no course needed them in the browser. At
+v0.7 the maintainer kept them out (#3122): a course that needs them gets them
+back case by case, as a contract change in a minor.
 
 ## Packages can be added to a live kernel
 
