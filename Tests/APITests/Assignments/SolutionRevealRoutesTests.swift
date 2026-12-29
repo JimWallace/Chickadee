@@ -99,7 +99,7 @@ import VaporTesting
     // MARK: - GET /testsetups/:id/solution/download
 
     @Test func downloadRefusedBeforeTheDeadline() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedRevealFixture(
                 app: app, setupID: "setup_rv1", dueAgo: -3600)
             let (status, _) = try await getStatusAndBody(
@@ -109,7 +109,7 @@ import VaporTesting
     }
 
     @Test func downloadRefusedWhileASlipDayClaimIsReachable() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedRevealFixture(
                 app: app, setupID: "setup_rv2", dueAgo: 3600, slipDaysEnabled: true)
             let (status, _) = try await getStatusAndBody(
@@ -119,7 +119,7 @@ import VaporTesting
     }
 
     @Test func downloadRefusedWhenPolicyHidden() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedRevealFixture(
                 app: app, setupID: "setup_rv3", dueAgo: 3600, solutionVisibility: .hidden)
             let (status, _) = try await getStatusAndBody(
@@ -129,7 +129,7 @@ import VaporTesting
     }
 
     @Test func downloadStreamsTheSolutionAfterTheRevealMoment() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedRevealFixture(
                 app: app, setupID: "setup_rv4", dueAgo: 3600)
             let (status, body) = try await getStatusAndBody(
@@ -140,7 +140,7 @@ import VaporTesting
     }
 
     @Test func downloadStreamsOnceTheSlipClaimWindowLapses() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, _) = try await seedRevealFixture(
                 app: app, setupID: "setup_rv5", dueAgo: 25 * 3600, slipDaysEnabled: true)
             let (status, body) = try await getStatusAndBody(
@@ -151,7 +151,7 @@ import VaporTesting
     }
 
     @Test func staffDownloadIgnoresTheRevealGate() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             _ = try await seedRevealFixture(
                 app: app, setupID: "setup_rv6", dueAgo: -3600, solutionVisibility: .hidden)
             let staffCookie = try await wrLoginAsInstructor(on: app)
@@ -168,7 +168,7 @@ import VaporTesting
     // MARK: - GET /testsetups/:id/notebook/source?file=solution
 
     @Test func notebookSourceSolutionObeysTheGate() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, student, assignment) = try await seedRevealFixture(
                 app: app, setupID: "setup_rv7", dueAgo: 3600)
             // The source endpoint's closed-assignment gate wants prior
@@ -197,7 +197,7 @@ import VaporTesting
     // MARK: - Dashboard action
 
     @Test func dashboardOffersTheSolutionActionExactlyWhenRevealed() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (cookie, _, assignment) = try await seedRevealFixture(
                 app: app, setupID: "setup_rv8", dueAgo: 3600)
             let (status, html) = try await getStatusAndBody(app: app, path: "/", cookie: cookie)
@@ -210,6 +210,96 @@ import VaporTesting
             let (_, hiddenHTML) = try await getStatusAndBody(app: app, path: "/", cookie: cookie)
             #expect(!hiddenHTML.contains("title=\"Solution\""))
             #expect(!hiddenHTML.contains("/testsetups/setup_rv8/notebook?file=solution"))
+        }
+    }
+
+    // MARK: - Submission page link
+
+    /// The student's own result page links the solution by the same gate:
+    /// the notebook view for a notebook assignment, and nothing while the
+    /// policy hides it.
+    @Test func submissionPageLinksTheSolutionExactlyWhenRevealed() async throws {
+        try await withTestApp { app in
+            let (cookie, student, assignment) = try await seedRevealFixture(
+                app: app, setupID: "setup_rv9", dueAgo: 3600)
+            try await wrInsertSubmission(
+                id: "sub_rv9", testSetupID: "setup_rv9", userID: student.requireID(), on: app)
+
+            let (status, html) = try await getStatusAndBody(app: app, path: "/submissions/sub_rv9", cookie: cookie)
+            #expect(status == .ok)
+            #expect(html.contains("/testsetups/setup_rv9/notebook?file=solution"))
+
+            assignment.solutionVisibility = .hidden
+            try await assignment.save(on: app.db)
+            let (_, hiddenHTML) = try await getStatusAndBody(
+                app: app, path: "/submissions/sub_rv9", cookie: cookie)
+            #expect(!hiddenHTML.contains("/testsetups/setup_rv9/notebook?file=solution"))
+        }
+    }
+
+    // MARK: - POST /instructor/:assignmentID/solution-visibility
+
+    /// Posts the Student Options toggle, checked or not, and returns the
+    /// redirect target.
+    private func postSolutionVisibility(
+        app: Application, assignment: APIAssignment, afterDue: Bool, cookie: String
+    ) async throws -> String? {
+        let (csrf, session) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+        var form = ["_csrf": csrf]
+        if afterDue { form["afterDue"] = "on" }
+        var location: String?
+        try await app.asyncTest(
+            .POST, "/instructor/\(assignment.publicID)/solution-visibility",
+            beforeRequest: { req in
+                req.headers.add(name: .cookie, value: session)
+                try req.content.encode(form, as: .urlEncodedForm)
+            },
+            afterResponse: { res in
+                #expect(res.status == .seeOther)
+                location = res.headers.first(name: .location)
+            })
+        return location
+    }
+
+    /// With no solution on file, the reveal would promise students a page
+    /// that is not there. The toggle is refused and the policy stays hidden.
+    @Test func enablingTheRevealWithNoSolutionIsRefused() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await arInsertSetup(id: "setup_rv_nosol", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_rv_nosol", title: "No Solution Lab", isOpen: false, on: app)
+
+            let location = try await postSolutionVisibility(
+                app: app, assignment: assignment, afterDue: true, cookie: cookie)
+            #expect(
+                location == "/instructor/\(assignment.publicID)/edit"
+                    + "?error=Upload+or+create+a+solution+before+enabling+the+solution+reveal")
+            let stored = try #require(try await APIAssignment.find(assignment.id, on: app.db))
+            #expect(stored.solutionVisibility == .hidden)
+        }
+    }
+
+    /// With a solution on file, the toggle turns the reveal on, and posting
+    /// it unchecked turns the reveal off again.
+    @Test func theRevealToggleSavesBothWaysWhenASolutionExists() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await arInsertSetup(id: "setup_rv_toggle", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_rv_toggle", title: "Solved Lab", isOpen: false, validationStatus: "passed",
+                on: app)
+            let saved = "/instructor/\(assignment.publicID)/edit?notice=Solution+visibility+saved"
+
+            #expect(
+                try await postSolutionVisibility(app: app, assignment: assignment, afterDue: true, cookie: cookie)
+                    == saved)
+            #expect(try await APIAssignment.find(assignment.id, on: app.db)?.solutionVisibility == .afterDue)
+
+            #expect(
+                try await postSolutionVisibility(app: app, assignment: assignment, afterDue: false, cookie: cookie)
+                    == saved)
+            #expect(try await APIAssignment.find(assignment.id, on: app.db)?.solutionVisibility == .hidden)
         }
     }
 }

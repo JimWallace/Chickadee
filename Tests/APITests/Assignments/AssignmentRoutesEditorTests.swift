@@ -13,6 +13,7 @@
 //   POST /instructor/:assignmentID/create-solution
 
 import ChickadeeTestSupport
+import Core
 import Fluent
 import Foundation
 import Testing
@@ -95,7 +96,7 @@ import VaporTesting
     private func insertAssignment(testSetupID: String, title: String) async throws -> APIAssignment {
         let courseID = try await app.testCourseID(code: "EDIT101", name: "Editor Test Course")
         let a = APIAssignment(
-            testSetupID: testSetupID, title: title, dueAt: nil, isOpen: true,
+            testSetupID: testSetupID, title: title, dueAt: nil, visibility: .open,
             courseID: courseID)
         try await a.save(on: app.db)
         return a
@@ -351,6 +352,38 @@ import VaporTesting
         }
     }
 
+    /// An upload-only language (C++ here) has no notebook to scaffold. With
+    /// no notebook on file, `create-solution` is 422 with the sentence that
+    /// says why, and it writes no draft solution notebook.
+    @Test func createSolutionRefusesAnUploadOnlyAssignmentWithNoNotebook() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsCourseInstructor(
+                username: "testinstructor_editor", courseCode: "EDIT101", on: app)
+            let setup = try await insertSetup(id: "ed_csol_cpp")
+            setup.manifest = """
+                {"schemaVersion":1,"gradingMode":"worker","submissionMode":"uploadOnly","language":"cpp",\
+                "requiredFiles":[],"testSuites":[],"timeLimitSeconds":10,"makefile":null}
+                """
+            try await setup.save(on: app.db)
+            let a = try await insertAssignment(testSetupID: "ed_csol_cpp", title: "C++ Lab")
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(a.publicID)/create-solution",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(["_csrf": csrf], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .unprocessableEntity)
+                    #expect(res.body.string.contains("no in-browser notebook editor"))
+                })
+            let draftPath = draftSolutionNotebookPath(
+                testSetupsDirectory: app.testSetupsDirectory, setupID: "ed_csol_cpp")
+            #expect(!FileManager.default.fileExists(atPath: draftPath))
+        }
+    }
+
     /// `create-solution` writes exactly one thing — the draft notebook — and
     /// then redirects to `/testsetups/:id/notebook?file=solution`.  For a while
     /// that redirect 404'd: `solutionNotebookData` resolved a solution from the
@@ -602,6 +635,40 @@ import VaporTesting
                         "Expected error query string in redirect; got: \(location)")
                 })
 
+        }
+    }
+
+    @Test func saveEditedAssignmentNamesTheEmptySuiteWhenASolutionExists() async throws {
+        try await withApp(app) { _ in
+            // The setup zip holds a solution, so the save passes the solution
+            // check and reaches the suite check. A suite with no test script
+            // and no pattern family is refused with its own sentence, and the
+            // title does not change.
+            let cookie = try await loginAsCourseInstructor(
+                username: "testinstructor_editor", courseCode: "EDIT101", on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await insertSetup(
+                id: "ed_save4", notebookOnDisk: sampleNotebookData(),
+                zipEntries: [("solution.ipynb", sampleNotebookData(marker: "solution"))])
+            let a = try await insertAssignment(testSetupID: "ed_save4", title: "Lab Save 4")
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(a.publicID)/edit/save",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(
+                        ["_csrf": csrf, "assignmentName": "Renamed Lab", "dueAt": ""],
+                        as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    let location = res.headers["Location"].first ?? ""
+                    #expect(
+                        location.contains("error=Add%20at%20least%20one%20test%20script"),
+                        "Expected the empty-suite error; got: \(location)")
+                })
+            let stored = try #require(try await APIAssignment.find(a.id, on: app.db))
+            #expect(stored.title == "Lab Save 4")
         }
     }
 }

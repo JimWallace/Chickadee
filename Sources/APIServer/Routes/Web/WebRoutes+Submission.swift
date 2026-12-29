@@ -5,7 +5,7 @@
 //
 // The result-presentation pipeline (`processDisplayResult`,
 // `buildSectionedOutcomes`, the support structs, and the free helpers
-// `groupOutcomesBySection` / `buildHintByFilename` / `loadClassGoalViews`)
+// `groupOutcomesBySection` / `buildHintByFilename` / `classGoalViews`)
 // lives in SubmissionResultPresenter.swift.
 
 import Core
@@ -154,8 +154,11 @@ extension WebRoutes {
         // Mirror the notebook page's closed-assignment gate: a student who has
         // never opened this (now-closed) upload-mode assignment is sent to
         // their dashboard rather than shown an upload form they cannot submit.
+        // One who did open it sees the page with a banner and no form, because
+        // the POST would refuse the upload (UI audit #3424, finding 4).
+        var isClosed = false
         if let userID = user.id, let assignment {
-            let isClosed = !(try await isAssignmentEffectivelyOpen(assignment, for: user, req: req))
+            isClosed = !(try await isAssignmentEffectivelyOpen(assignment, for: user, req: req))
             if let redirect = try await req.closedAssignmentRedirect(
                 user: user, userID: userID, assignment: assignment, isClosed: isClosed)
             {
@@ -191,7 +194,8 @@ extension WebRoutes {
                 githubSubmitURL: githubSubmitURL,
                 aiFeedbackNotice: aiFeedbackNotice,
                 datasets: (manifest?.datasets ?? []).map { SubmitDatasetLink(spec: $0, setupID: setupID) },
-                dataPageHref: dataPageHref
+                dataPageHref: dataPageHref,
+                isClosed: isClosed
             )
         }.encodeResponse(for: req)
     }
@@ -219,6 +223,10 @@ extension WebRoutes {
         else {
             throw AppError.notFound(resource: "Assignment")
         }
+        // Enrollment first, as on the form. `requireOpenStudentAssignment`
+        // checks it only when the setup has an assignment row, so a draft or a
+        // REST-uploaded setup would otherwise take a submission from anyone.
+        try await req.cachedRequireCourseEnrollment(caller: user, courseID: setup.courseID)
 
         // Browser-graded assignments must be submitted from the notebook page.
         let manifestData = Data(setup.manifest.utf8)

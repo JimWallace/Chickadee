@@ -104,8 +104,31 @@ struct DeletionAtomicityTests {
         }
     }
 
+    /// A setup row can store an empty notebook path. The delete returns only
+    /// the setup zip for it, not an empty path.
+    @Test func assignmentDeleteReturnsNoPathForAnEmptyNotebookPath() async throws {
+        try await withTestApp { app in
+            let course = try await makeTestCourse(on: app, code: "ATOM103")
+            let courseID = try course.requireID()
+            let setup = try await makeTestSetup(
+                on: app, id: "setup_atomic_empty_notebook", courseID: courseID, withNotebook: false)
+            setup.notebookPath = ""
+            try await setup.save(on: app.db)
+            let assignment = try await makeTestAssignment(
+                on: app, testSetupID: "setup_atomic_empty_notebook", courseID: courseID)
+
+            let removed = try await app.db.transaction { db in
+                try await AssignmentDeletion.deleteRows(of: assignment, on: db)
+            }
+
+            #expect(removed.filePaths == [setup.zipPath])
+            #expect(removed.submissionCount == 0)
+            #expect(removed.setupDeleted)
+        }
+    }
+
     @Test func assignmentDeleteRouteRemovesTheSetupFilesAfterTheCommit() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
@@ -166,6 +189,52 @@ struct DeletionAtomicityTests {
             // The helper itself touched no file; the route removes them.
             #expect(fileExists(seed.submission.zipPath))
             #expect(fileExists(seed.setup.zipPath))
+        }
+    }
+
+    /// The course's own awards name the student with no foreign key to the
+    /// course, so only the purge removes them. Another course's award stays.
+    @Test func coursePurgeRemovesTheCourseAwardsAndKeepsAnotherCourses() async throws {
+        try await withTestApp { app in
+            let seed = try await seed(on: app, code: "ATOM203", setupID: "setup_atomic_course_awards")
+            let other = try await makeTestCourse(on: app, code: "ATOM204")
+            let student = try await makeTestStudent(on: app, username: "award_student")
+            let studentID = try student.requireID()
+            for (courseID, label) in [(seed.courseID, "Purged"), (try other.requireID(), "Kept")] {
+                try await APIAchievementAward(
+                    userID: studentID, level: .course, ownerID: courseID.uuidString, achievementID: label,
+                    submissionID: nil, label: label, detail: nil
+                ).create(on: app.db)
+            }
+
+            _ = try await app.db.transaction { db in
+                try await CoursePurge.deleteRows(
+                    of: seed.course, setupsDirectory: app.testSetupsDirectory, on: db)
+            }
+
+            let awards = try await APIAchievementAward.query(on: app.db).all()
+            #expect(awards.map(\.label) == ["Kept"])
+        }
+    }
+
+    /// The purge deletes the course's enrollments and no other course's.
+    @Test func coursePurgeKeepsAnotherCoursesEnrollments() async throws {
+        try await withTestApp { app in
+            let seed = try await seed(on: app, code: "ATOM205", setupID: "setup_atomic_course_enrollments")
+            let other = try await makeTestCourse(on: app, code: "ATOM206")
+            let otherID = try other.requireID()
+            let student = try await makeTestStudent(on: app, username: "enrolled_student")
+            let studentID = try student.requireID()
+            try await makeTestEnrollment(on: app, userID: studentID, courseID: seed.courseID)
+            try await makeTestEnrollment(on: app, userID: studentID, courseID: otherID)
+
+            _ = try await app.db.transaction { db in
+                try await CoursePurge.deleteRows(
+                    of: seed.course, setupsDirectory: app.testSetupsDirectory, on: db)
+            }
+
+            let enrollments = try await APICourseEnrollment.query(on: app.db).all()
+            #expect(enrollments.map(\.$course.id) == [otherID])
         }
     }
 }

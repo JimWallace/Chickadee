@@ -225,6 +225,17 @@ private func enrollmentRole(
         }
     }
 
+    /// A `staffError` value that names no refusal shows no message.
+    @Test func staffErrorQuery_showsAMessageOnlyForAKnownValue() async throws {
+        try await withApp(app) { _ in
+            #expect(StaffFormError.message(forQuery: nil) == nil)
+            #expect(StaffFormError.message(forQuery: "bogus") == nil)
+            for error in StaffFormError.allCases {
+                #expect(StaffFormError.message(forQuery: error.rawValue) == error.message)
+            }
+        }
+    }
+
     @Test func addStaff_refusedForANonAdmin() async throws {
         try await withApp(app) { app in
             let course = try await makeTestCourse(on: app, code: "STF204")

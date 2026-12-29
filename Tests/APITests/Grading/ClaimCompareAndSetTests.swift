@@ -3,12 +3,15 @@
 // atomicallyClaimSubmission is the atomic claim at the heart of the job
 // hand-out: a `FOR UPDATE SKIP LOCKED` row lock in a short transaction
 // (#1172). A lost race returns nil and leaves the winner's row untouched —
-// these tests pin that contract. The
+// these tests pin that contract. A row that another claimer holds locked is
+// skipped at once, not waited on. The
 // endpoint-level race is covered by
 // WorkerRoutesTests.requestJob_concurrentClaims_onlyOneSucceeds.
 
 import Fluent
 import Foundation
+import SQLKit
+import Synchronization
 import Testing
 import Vapor
 import VaporTesting
@@ -16,7 +19,13 @@ import VaporTesting
 @testable import APIServer
 @testable import Core
 
-@Suite(.serialized) final class ClaimCompareAndSetTests {
+@Suite(.serialized, .timeLimit(.minutes(2))) final class ClaimCompareAndSetTests {
+
+    /// The result of a claim that runs while another connection holds the
+    /// row: nil until the claim returns, then the claim's result.
+    final class ClaimOutcome: Sendable {
+        let returned = Mutex<APISubmission??>(nil)
+    }
 
     let app: Application
 
@@ -102,6 +111,39 @@ import VaporTesting
             let claimed = try await WorkerJobRoutes().atomicallyClaimSubmission(
                 id: "sub_cas_missing", req: makeRequest(), body: payload(workerID: "w1"))
             #expect(claimed == nil)
+        }
+    }
+
+    /// SKIP LOCKED: while another transaction holds the row, a claim returns
+    /// nil at once and leaves the row pending. A claim that waited on the lock
+    /// would return only after that transaction ends, and then take the row.
+    @Test func aRowAnotherClaimerHoldsIsSkippedAtOnce() async throws {
+        try await withApp(app) { app in
+            try await seedPendingSubmission(id: "sub_cas_locked")
+            let outcome = ClaimOutcome()
+            let claim = try await app.db.transaction { tx -> Task<APISubmission?, any Error> in
+                let sql = try #require(tx as? any SQLDatabase)
+                try await sql.raw("SELECT id FROM submissions WHERE id = 'sub_cas_locked' FOR UPDATE").run()
+                let claim = Task {
+                    let row = try await WorkerJobClaim.claimSubmission(
+                        id: "sub_cas_locked", workerID: "w2", db: app.db)
+                    outcome.returned.withLock { $0 = .some(row) }
+                    return row
+                }
+                // Wait up to 10 s while the lock is held. The real claim
+                // returns in milliseconds.
+                for _ in 0..<100 where outcome.returned.withLock({ $0 == nil }) {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                return claim
+            }
+            let whileLocked = outcome.returned.withLock { $0 }
+            #expect(whileLocked != nil, "the claim must not wait for the lock")
+            #expect(whileLocked.flatMap { $0 } == nil, "a locked row is skipped, not claimed")
+            #expect(try await claim.value == nil)
+            let row = try #require(try await APISubmission.find("sub_cas_locked", on: app.db))
+            #expect(row.status == SubmissionStatus.pending.rawValue)
+            #expect(row.workerID == nil)
         }
     }
 }

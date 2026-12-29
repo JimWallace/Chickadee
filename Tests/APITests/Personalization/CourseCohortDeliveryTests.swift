@@ -7,7 +7,6 @@
 // course seed is the variant seed; and the editor copy is made again when any
 // field of a spec changes.
 
-import Core
 import Fluent
 import Foundation
 import NIOCore
@@ -16,6 +15,7 @@ import Testing
 import VaporTesting
 
 @testable import APIServer
+@testable import Core
 
 @Suite(.serialized, .timeLimit(.minutes(5))) final class CourseCohortDeliveryTests {
 
@@ -84,7 +84,7 @@ import VaporTesting
     private func expectedSlice(courseSeed: String, spec: DatasetSpec? = nil) -> String {
         DatasetMaterializer.materialize(
             source: poolCSV, spec: spec ?? courseSpec(),
-            seedHex: DatasetSeedDerivation.courseScopedSeed(courseSeedHex: courseSeed, slug: slug))
+            seedHex: DatasetSeedDerivation.courseScopedSeed(courseSeedHex: courseSeed, slug: slug), dealNumber: nil)
     }
 
     private func editorCopy(_ fx: Fixture, setupIndex: Int) async throws -> String {

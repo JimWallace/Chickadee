@@ -550,9 +550,10 @@ back is host-side by design. See [docs/zero-downtime-deploy.md](docs/zero-downti
 courses run live class activities, so production deploys are gated
 (`docs/release-gate.md`). The 0.5 arc is at the top of `CHANGELOG-0.5.md` and
 the 0.4 arc at the top of `CHANGELOG-0.4.md`; the 0.6-boundary cleanup is in
-the 0.6.0 entry of `CHANGELOG.md`. BrightSpace grade
-sync waits for UW IST production credentials. `MCPToolCatalog.live` holds the
-MCP tool count.
+the 0.6.0 entry of `CHANGELOG.md`. BrightSpace (Valence) works against UW's
+production LEARN through the `sphs-dev` service account (2026-12-01), which
+must be enrolled in each LEARN course under the API role.
+`MCPToolCatalog.live` holds the MCP tool count.
 
 - **A scanner that cannot tell markup from prose about markup matches its own
   documentation.** This shipped twice in drift guards. Parse structure, and

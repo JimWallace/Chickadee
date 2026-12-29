@@ -16,7 +16,7 @@ import VaporTesting
 
 @testable import APIServer
 
-@Suite(.serialized, .timeLimit(.minutes(3))) final class ScriptEditRoutesTests {
+@Suite(.serialized, .requiresZipTools, .timeLimit(.minutes(3))) final class ScriptEditRoutesTests {
 
     let app: Application
 
@@ -51,7 +51,7 @@ import VaporTesting
     private func insertAssignment(testSetupID: String, title: String) async throws -> APIAssignment {
         let courseID = try await app.testCourseID(code: "SCR101", name: "Script Test Course")
         let a = APIAssignment(
-            testSetupID: testSetupID, title: title, dueAt: nil, isOpen: true,
+            testSetupID: testSetupID, title: title, dueAt: nil, visibility: .open,
             courseID: courseID)
         try await a.save(on: app.db)
         return a
@@ -61,11 +61,6 @@ import VaporTesting
 
     @Test func getScriptReturnsContentForInstructor() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             try await insertSetup(
@@ -94,11 +89,6 @@ import VaporTesting
 
     @Test func getScriptReturns404ForUnknownFile() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             try await insertSetup(id: "sc_get2", withEntries: [("test_a.py", "pass\n")])
@@ -120,11 +110,6 @@ import VaporTesting
 
     @Test func getScriptReturns403ForStudent() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsStudent("teststudent_scripts", on: app)
             try await insertSetup(id: "sc_get3", withEntries: [("test_a.py", "pass\n")])
             let a = try await insertAssignment(testSetupID: "sc_get3", title: "GetStudent")
@@ -166,11 +151,6 @@ import VaporTesting
 
     @Test func putScriptUpdatesContent() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -200,11 +180,6 @@ import VaporTesting
 
     @Test func putScriptReturns404ForMissingFile() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -230,11 +205,6 @@ import VaporTesting
 
     @Test func putScriptReturns403ForStudent() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsStudent("teststudent_scripts", on: app)
             try await insertSetup(id: "sc_put3", withEntries: [("test_a.py", "pass\n")])
             let a = try await insertAssignment(testSetupID: "sc_put3", title: "PutStudent")
@@ -259,11 +229,6 @@ import VaporTesting
 
     @Test func postScriptCreatesNewFileInZip() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -299,11 +264,6 @@ import VaporTesting
 
     @Test func postScriptAddsEntryToManifest() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -388,11 +348,6 @@ import VaporTesting
 
     @Test func postScriptReturns409ForDuplicate() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -418,11 +373,6 @@ import VaporTesting
 
     @Test func postScriptReturns400ForInvalidFilename() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -448,11 +398,6 @@ import VaporTesting
 
     @Test func postScriptReturns403ForStudent() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsStudent("teststudent_scripts", on: app)
             try await insertSetup(id: "sc_post5", withEntries: [])
             let a = try await insertAssignment(testSetupID: "sc_post5", title: "PostStudent")
@@ -477,11 +422,6 @@ import VaporTesting
 
     @Test func deleteScriptRemovesFileFromZip() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -516,11 +456,6 @@ import VaporTesting
 
     @Test func deleteScriptRemovesManifestEntry() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -563,11 +498,6 @@ import VaporTesting
 
     @Test func deleteScriptReturns409WhenDependentsExist() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -607,11 +537,6 @@ import VaporTesting
 
     @Test func deleteScriptReturns404ForMissingFile() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
@@ -635,11 +560,6 @@ import VaporTesting
 
     @Test func deleteScriptReturns403ForStudent() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/unzip"),
-                FileManager.default.fileExists(atPath: "/usr/bin/zip")
-            else {
-                throw IssueRecorded("zip/unzip not available")
-            }
             let cookie = try await loginAsStudent("teststudent_scripts", on: app)
             try await insertSetup(id: "sc_del5", withEntries: [("test_a.py", "pass\n")])
             let a = try await insertAssignment(testSetupID: "sc_del5", title: "DeleteStudent")
@@ -675,9 +595,6 @@ import VaporTesting
 
     @Test func postScriptRejectsAnImportTheGradingKernelLacks() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/zip") else {
-                throw IssueRecorded("zip not available")
-            }
             try requireKernelInventory()
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
@@ -711,9 +628,6 @@ import VaporTesting
 
     @Test func postScriptAcceptsWhatTheGradingKernelProvides() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/zip") else {
-                throw IssueRecorded("zip not available")
-            }
             try requireKernelInventory()
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
@@ -747,9 +661,6 @@ import VaporTesting
     /// beside it in the same setup.
     @Test func postScriptAcceptsAnImportOfABundledSupportFile() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/zip") else {
-                throw IssueRecorded("zip not available")
-            }
             try requireKernelInventory()
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
@@ -787,9 +698,6 @@ import VaporTesting
 
     @Test func postScriptRejectsAnRLibraryTheGradingKernelLacks() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/zip") else {
-                throw IssueRecorded("zip not available")
-            }
             try requireKernelInventory(.r)
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
@@ -824,9 +732,6 @@ import VaporTesting
 
     @Test func postScriptAcceptsRLibrariesTheGradingKernelProvides() async throws {
         try await withApp(app) { _ in
-            guard FileManager.default.fileExists(atPath: "/usr/bin/zip") else {
-                throw IssueRecorded("zip not available")
-            }
             try requireKernelInventory(.r)
             let cookie = try await loginAsCourseInstructor(
                 username: "testinstructor_scripts", courseCode: "SCR101", on: app)
@@ -853,6 +758,226 @@ import VaporTesting
             )
 
             await #expect(readScriptFromZip(zipPath: setup.zipPath, filename: "publictest_ok.R") != nil)
+        }
+    }
+
+    // MARK: - POST /scripts: what the server decides
+
+    private struct CreatedScriptReply: Decodable {
+        let filename: String
+        let tier: String
+        let points: Int
+        let isTest: Bool
+    }
+
+    /// Posts `body` to the create-script route of a new assignment on a new
+    /// setup, and returns the reply and the setup as saved after the post.
+    private func postNewScript(
+        setupID: String, body: CreateScriptBody, manifest: String? = nil
+    ) async throws -> (CreatedScriptReply, APITestSetup) {
+        let cookie = try await loginAsCourseInstructor(
+            username: "testinstructor_scripts", courseCode: "SCR101", on: app)
+        let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
+        let setup = try await insertSetup(id: setupID, withEntries: [])
+        if let manifest {
+            setup.manifest = manifest
+            try await setup.save(on: app.db)
+        }
+        let a = try await insertAssignment(testSetupID: setupID, title: "Create \(setupID)")
+
+        var reply: CreatedScriptReply?
+        try await app.asyncTest(
+            .POST, "/instructor/\(a.publicID)/scripts",
+            beforeRequest: { req in
+                req.headers.add(name: .cookie, value: sessionCookie)
+                req.headers.add(name: "x-csrf-token", value: csrf)
+                try req.content.encode(body, as: .json)
+            },
+            afterResponse: { res in
+                #expect(res.status == .created, "body: \(res.body.string.prefix(300))")
+                reply = try? res.content.decode(CreatedScriptReply.self)
+            }
+        )
+        let saved = try #require(try await APITestSetup.find(setupID, on: app.db))
+        return (try #require(reply), saved)
+    }
+
+    /// A new Python test gets the assignment-scope variables before it is
+    /// written, so the zip holds the text that the runner reads.
+    @Test func postScriptPrependsTheAssignmentVariables() async throws {
+        try await withApp(app) { _ in
+            let manifest = """
+                {"schemaVersion":1,"gradingMode":"browser","requiredFiles":[],"testSuites":[],\
+                "timeLimitSeconds":10,"makefile":null,\
+                "globalVariables":[{"name":"answer","value":"ck_b129_marker"}]}
+                """
+            let body = CreateScriptBody(
+                filename: "test_vars.py", content: "print(answer)\n", tier: "public", points: 1, isTest: nil)
+            let (_, setup) = try await postNewScript(setupID: "sc_vars1", body: body, manifest: manifest)
+
+            let content = try #require(await readScriptFromZip(zipPath: setup.zipPath, filename: "test_vars.py"))
+            #expect(content.contains("answer = "), "got: \(content)")
+            #expect(content.contains("ck_b129_marker"), "got: \(content)")
+            #expect(content.hasSuffix("print(answer)\n"), "got: \(content)")
+        }
+    }
+
+    /// A caller that sends `isTest` decides, whatever the name says.
+    @Test(arguments: [
+        ("data.csv", true),
+        ("publictest_area.py", false),
+    ])
+    func postScriptKeepsAnExplicitIsTest(filename: String, isTest: Bool) async throws {
+        try await withApp(app) { _ in
+            let setupID = "sc_ist_" + filename.replacingOccurrences(of: ".", with: "_")
+            let body = CreateScriptBody(filename: filename, content: "x\n", tier: nil, points: nil, isTest: isTest)
+            let (reply, setup) = try await postNewScript(setupID: setupID, body: body)
+
+            #expect(reply.isTest == isTest)
+            #expect(reply.tier == (isTest ? "public" : "support"))
+            let suite = try #require(setup.decodedManifest()).testSuites.map(\.script)
+            #expect(suite.contains(filename) == isTest)
+        }
+    }
+
+    /// A caller that names a tier decides too: the server does not classify a
+    /// data file that the caller filed as a secret test.
+    @Test func postScriptWithATierIsNotClassifiedByItsName() async throws {
+        try await withApp(app) { _ in
+            let body = CreateScriptBody(filename: "data.csv", content: "x\n", tier: "secret", points: 3, isTest: nil)
+            let (reply, setup) = try await postNewScript(setupID: "sc_tier1", body: body)
+
+            #expect(reply.filename == "data.csv")
+            #expect(reply.isTest)
+            #expect(reply.tier == "secret")
+            let manifest = try #require(setup.decodedManifest())
+            let entry = try #require(manifest.testSuites.first)
+            #expect(entry.script == "data.csv")
+            #expect(entry.tier == .secret)
+            #expect(entry.points == 3)
+        }
+    }
+
+    /// A file without an extension is classified by its first line, so the
+    /// classifier must get the content.
+    @Test func postScriptClassifiesAFileWithoutAnExtensionByItsShebang() async throws {
+        try await withApp(app) { _ in
+            let body = CreateScriptBody(
+                filename: "run_checks", content: "#!/bin/sh\nexit 0\n", tier: nil, points: nil, isTest: nil)
+            let (reply, setup) = try await postNewScript(setupID: "sc_sheb1", body: body)
+
+            #expect(reply.isTest)
+            #expect(reply.tier == "public")
+            let suite = try #require(setup.decodedManifest()).testSuites.map(\.script)
+            #expect(suite == ["run_checks"])
+        }
+    }
+
+    /// No points means 1, and a negative value becomes 0, in the reply and in
+    /// the manifest entry.
+    @Test(arguments: [
+        (Int?.none, 1),
+        (Int?.some(-3), 0),
+        (Int?.some(0), 0),
+        (Int?.some(4), 4),
+    ])
+    func postScriptPointsDefaultToOneAndClampAtZero(sent: Int?, expected: Int) async throws {
+        try await withApp(app) { _ in
+            let setupID = "sc_pts_" + (sent.map { String($0).replacingOccurrences(of: "-", with: "m") } ?? "nil")
+            let body = CreateScriptBody(
+                filename: "test_pts.py", content: "pass\n", tier: "release", points: sent, isTest: nil)
+            let (reply, setup) = try await postNewScript(setupID: setupID, body: body)
+
+            #expect(reply.points == expected)
+            let manifest = try #require(setup.decodedManifest())
+            let entry = try #require(manifest.testSuites.first)
+            #expect(entry.points == expected)
+            #expect(entry.tier == .release)
+        }
+    }
+
+    /// An empty filename is refused before anything is written.
+    @Test func postScriptReturns400ForAnEmptyFilename() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsCourseInstructor(
+                username: "testinstructor_scripts", courseCode: "SCR101", on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
+            let setup = try await insertSetup(id: "sc_empty1", withEntries: [])
+            let a = try await insertAssignment(testSetupID: "sc_empty1", title: "PostEmptyName")
+            let entriesBefore = await listZipEntries(zipPath: setup.zipPath)
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(a.publicID)/scripts",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    req.headers.add(name: "x-csrf-token", value: csrf)
+                    try req.content.encode(["filename": "", "content": "pass\n"], as: .json)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .badRequest)
+                }
+            )
+            #expect(await listZipEntries(zipPath: setup.zipPath) == entriesBefore)
+        }
+    }
+
+    /// The import check reads the text that is written. A stale variables
+    /// block in the posted text is dropped before the write, so an import
+    /// inside that block does not refuse the script.
+    @Test func postScriptChecksTheImportsOfTheTextThatIsWritten() async throws {
+        try await withApp(app) { _ in
+            try requireKernelInventory()
+            let banner = TestScriptVariablePrepender.rawScriptBannerComment(language: .python)
+            let body = CreateScriptBody(
+                filename: "test_stale.py", content: "\(banner)\nimport seaborn\n\nprint(1)\n",
+                tier: "public", points: 1, isTest: nil)
+            let (_, setup) = try await postNewScript(setupID: "sc_stale1", body: body)
+
+            let content = try #require(await readScriptFromZip(zipPath: setup.zipPath, filename: "test_stale.py"))
+            #expect(!content.contains("seaborn"), "got: \(content)")
+            #expect(content.contains("print(1)"), "got: \(content)")
+        }
+    }
+
+    // MARK: - DELETE /scripts: the refusal text
+
+    /// The refusal names each script that depends on the file, so the author
+    /// knows what to change first.
+    @Test func deleteScriptConflictNamesTheDependents() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsCourseInstructor(
+                username: "testinstructor_scripts", courseCode: "SCR101", on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/login", cookie: cookie, on: app)
+            let setup = try await insertSetup(
+                id: "sc_del6",
+                withEntries: [
+                    ("test_a.py", "pass\n"),
+                    ("test_b.py", "pass\n"),
+                    ("test_c.py", "pass\n"),
+                ])
+            setup.manifest = """
+                {"schemaVersion":1,"gradingMode":"browser","requiredFiles":[],"testSuites":[
+                  {"script":"test_a.py","tier":"public","order":1,"dependsOn":[],"points":1},
+                  {"script":"test_b.py","tier":"public","order":2,"dependsOn":["test_a.py"],"points":1},
+                  {"script":"test_c.py","tier":"public","order":3,"dependsOn":["test_a.py"],"points":1}
+                ],"timeLimitSeconds":10,"makefile":null}
+                """
+            try await setup.save(on: app.db)
+            let a = try await insertAssignment(testSetupID: "sc_del6", title: "DeleteNamesDependents")
+
+            try await app.asyncTest(
+                .DELETE, "/instructor/\(a.publicID)/scripts/test_a.py",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    req.headers.add(name: "x-csrf-token", value: csrf)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .conflict)
+                    #expect(res.body.string.contains("test_b.py"), "got: \(res.body.string)")
+                    #expect(res.body.string.contains("test_c.py"), "got: \(res.body.string)")
+                }
+            )
+            #expect(await readScriptFromZip(zipPath: setup.zipPath, filename: "test_a.py") == "pass\n")
         }
     }
 }

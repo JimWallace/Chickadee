@@ -64,4 +64,41 @@ struct LegacyMigrationNamespaceGuardTests {
             #expect(before == after)
         }
     }
+
+    /// Every legacy row is counted, and the example is the smallest name, not
+    /// the first row in the history.
+    @Test func countsEveryLegacyRowAndNamesTheSmallest() async throws {
+        let app = try await Application.make(.testing)
+        try await withApp(app) { app in
+            try await configureTestDatabase(app)
+            let logs = try await MigrationLog.query(on: app.db).all()
+            let first = try #require(logs.first { $0.name == "chickadee.CreateUsers" })
+            let last = try #require(logs.last { $0.name.hasPrefix("chickadee.") && $0.name != "chickadee.CreateUsers" })
+            let lastSuffix = String(last.name.dropFirst("chickadee.".count))
+            first.name = "chickadee_server.CreateUsers"
+            try await first.save(on: app.db)
+            last.name = "APIServer." + lastSuffix
+            try await last.save(on: app.db)
+
+            let error = try #require(throws: LegacyMigrationNamespaceError.self) {
+                try refuseLegacyMigrationNamespace(on: app)
+            }
+            #expect(error.legacyRows == 2)
+            #expect(error.example == "APIServer." + lastSuffix)
+            #expect(error.description.contains("records 2 migration(s)"))
+        }
+    }
+
+    /// A database with no migration history (no `_fluent_migrations` table)
+    /// passes the check, because there is no history to check.
+    @Test func passesWhenThereIsNoMigrationTable() async throws {
+        let app = try await Application.make(.testing)
+        try await withApp(app) { app in
+            try await configureTestDatabase(app)
+            try await app.db.schema("_fluent_migrations").delete()
+            #expect(throws: Never.self) {
+                try refuseLegacyMigrationNamespace(on: app)
+            }
+        }
+    }
 }

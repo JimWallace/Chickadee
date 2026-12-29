@@ -89,6 +89,55 @@ import VaporTesting
         }
     }
 
+    /// Only the courses asked for are counted.
+    @Test func submissionCountsByCourseCountsOnlyTheGivenCourses() async throws {
+        try await withApp(app) { _ in
+            let student = try await makeTestUser(on: app, username: "ret_only_student", role: "student")
+            let studentID = try student.requireID()
+
+            let course = try await makeTestCourse(on: app, code: "RETONLY1", name: "Asked")
+            let courseID = try course.requireID()
+            _ = try await makeTestSetup(on: app, id: "ret_only_s1", courseID: courseID, withNotebook: false)
+            _ = try await makeTestSubmission(on: app, id: "ret_only_sub1", setupID: "ret_only_s1", userID: studentID)
+
+            let other = try await makeTestCourse(on: app, code: "RETONLY2", name: "Not asked")
+            let otherID = try other.requireID()
+            _ = try await makeTestSetup(on: app, id: "ret_only_o1", courseID: otherID, withNotebook: false)
+            _ = try await makeTestSubmission(on: app, id: "ret_only_other", setupID: "ret_only_o1", userID: studentID)
+
+            let counts = try await SubmissionRetentionService.submissionCountsByCourse(
+                courseIDs: [courseID], on: app.db)
+            #expect(counts == [courseID: 1])
+        }
+    }
+
+    /// A course with no test setups has no submissions to count, and the
+    /// count does not throw.
+    @Test func submissionCountsByCourseIsEmptyForACourseWithNoSetups() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "RETEMPTY", name: "No setups")
+            let courseID = try course.requireID()
+
+            let counts = try await SubmissionRetentionService.submissionCountsByCourse(
+                courseIDs: [courseID], on: app.db)
+            #expect(counts.isEmpty)
+        }
+    }
+
+    // MARK: - Service: eligibility date
+
+    /// A course becomes eligible exactly `retentionDays` whole days after it
+    /// was archived.
+    @Test func purgeEligibleDateAddsTheRetentionDays() async throws {
+        try await withApp(app) { _ in
+            let archivedAt = Date(timeIntervalSince1970: 1_790_000_000)
+            let eligible = SubmissionRetentionService.purgeEligibleDate(archivedAt: archivedAt, retentionDays: 365)
+            #expect(eligible == archivedAt.addingTimeInterval(365 * dayInSeconds))
+            #expect(
+                SubmissionRetentionService.purgeEligibleDate(archivedAt: archivedAt, retentionDays: 0) == archivedAt)
+        }
+    }
+
     // MARK: - Report page
 
     @Test func retentionPageListsArchivedCoursesAndMarksEligible() async throws {

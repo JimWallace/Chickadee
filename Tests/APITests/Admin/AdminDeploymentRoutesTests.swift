@@ -5,6 +5,12 @@
 // request file it writes and the audit entry it records, and each refusal by
 // writing nothing. The daemon's side (what it accepts) is tested in
 // scripts/test-chickadee-deployer.sh.
+//
+// `DeployStateFolderTests` drives `DeployStateFolder` directly, with no
+// database: the release-tag and release-notes parsing, and the file I/O in a
+// temporary state folder (the history order and limit, a history line that
+// does not parse, the count of waiting requests, and a request write that
+// fails).
 
 import Core
 import Fluent
@@ -136,6 +142,52 @@ final class AdminDeploymentRoutesTests {
         }
     }
 
+    /// Each action redirects with a notice key. The page turns the key into
+    /// its banner: a success banner for a request it sent or did not need,
+    /// an error banner for a request it refused.
+    @Test(arguments: [
+        ("approved", false, "Approved; it deploys on the daemon\u{2019}s next poll."),
+        ("modeRequested", false, "Mode change sent; it takes effect on the daemon\u{2019}s next poll."),
+        ("paused", false, "Pause sent; it takes effect on the daemon\u{2019}s next poll."),
+        ("resumed", false, "Resume sent; it takes effect on the daemon\u{2019}s next poll."),
+        ("alreadyWaiting", false, "Already sent; it takes effect on the daemon\u{2019}s next poll."),
+        ("modeUnchanged", false, "That is already the deploy mode; nothing was sent."),
+        (
+            "versionMismatch", true,
+            "Nothing was sent: the version you typed is neither the held release nor the offered pre-release."
+        ),
+        ("nothingHeld", true, "Nothing was sent: no release or pre-release is waiting for approval."),
+        ("unknownMode", true, "Nothing was sent: that is not a deploy mode."),
+        (
+            "requestsFolderMissing", true,
+            "Nothing was sent: the deploy requests folder is not mounted in this container."
+        ),
+        ("writeFailed", true, "Nothing was sent: the request could not be written."),
+    ])
+    func eachNoticeShowsItsMessageInTheMatchingBanner(notice: String, isError: Bool, message: String) async throws {
+        try await withApp(app) { app in
+            try writeStatus(held: nil)
+            let cookie = try await loginAsAdmin("deploy_admin_notice", on: app)
+            let html = try await getHTML("/admin/deployment?notice=\(notice)", cookie: cookie, on: app)
+            #expect(html.contains(message))
+            #expect(html.contains("class=\"flash flash-error\"") == isError)
+            #expect(html.contains("class=\"flash flash-success\"") == !isError)
+        }
+    }
+
+    /// A notice key that the page does not know shows no banner, so a query
+    /// string cannot put text on the page.
+    @Test func anUnknownNoticeShowsNoBanner() async throws {
+        try await withApp(app) { app in
+            try writeStatus(held: nil)
+            let cookie = try await loginAsAdmin("deploy_admin_bogus", on: app)
+            let html = try await getHTML("/admin/deployment?notice=Deployed%20by%20mallory", cookie: cookie, on: app)
+            #expect(!html.contains("Deployed by mallory"))
+            #expect(!html.contains("class=\"flash flash-error\""))
+            #expect(!html.contains("class=\"flash flash-success\""))
+        }
+    }
+
     // MARK: - The admin MCP status
 
     @Test func getDeployStatusReportsTheModeAndTheHeldRelease() async throws {
@@ -243,6 +295,17 @@ final class AdminDeploymentRoutesTests {
         #expect(entries.map(\.isContractChange) == [false, true, false])
     }
 
+    /// A line that is not a heading or a bullet, and that does not follow a
+    /// bullet, is an entry of its own. Its continuation lines join it, and a
+    /// blank line ends it.
+    @Test func aParagraphOutsideAListIsAnEntryOfItsOwn() {
+        let body = "Maintenance release.\nNo schema change (#3200).\n\n- A fix (#3201).\n"
+        let entries = DeployReleaseNotes.entries(in: body, contractPullRequests: [3200])
+        #expect(entries.map(\.text) == ["Maintenance release. No schema change (#3200).", "A fix (#3201)."])
+        #expect(entries.map(\.isHeading) == [false, false])
+        #expect(entries.map(\.isContractChange) == [true, false])
+    }
+
     @Test func onlyTagsOfTheFormTheDaemonAcceptsAreReleaseTags() {
         #expect(DeployStateFolder.isReleaseTag("v0.6.0"))
         #expect(!DeployStateFolder.isReleaseTag("0.6.0"))
@@ -258,5 +321,139 @@ final class AdminDeploymentRoutesTests {
             deployedVersion: "0.5.980", heldVersion: "v0.6.0", releases: [], minorReleasePullRequests: [])
         let held = AdminDeploymentView.makeHeld(version: "v0.6.1", approved: false, notes: notes)
         #expect(!held.hasNotes)
+    }
+
+    /// A temporary state folder. The caller removes it.
+    private static func makeStateFolder() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("deploy-state-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private static func writeHistory(_ lines: [String], to folder: URL) throws {
+        try lines.joined(separator: "\n").write(
+            to: folder.appendingPathComponent("history.jsonl"), atomically: true, encoding: .utf8)
+    }
+
+    // MARK: - history(limit:)
+
+    @Test func historyIsNewestFirstAndKeepsTheLastLimitLines() throws {
+        let folder = try Self.makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Self.writeHistory(
+            [
+                #"{"version":"v0.6.1","action":"deploy"}"#,
+                #"{"version":"v0.6.2","action":"deploy"}"#,
+                #"{"version":"v0.6.3","action":"deploy"}"#,
+            ], to: folder)
+        let state = DeployStateFolder(directory: folder.path)
+
+        #expect(state.history(limit: 2).map(\.version) == ["v0.6.3", "v0.6.2"])
+        #expect(state.history(limit: 10).map(\.version) == ["v0.6.3", "v0.6.2", "v0.6.1"])
+    }
+
+    @Test func aHistoryLineThatDoesNotParseIsSkipped() throws {
+        let folder = try Self.makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Self.writeHistory(
+            [
+                #"{"version":"v0.6.1","action":"deploy","user":"admin"}"#,
+                "not json at all",
+                "",
+                #"{"version":"v0.6.2","action":"rollback","result":"ok"}"#,
+            ], to: folder)
+        let records = DeployStateFolder(directory: folder.path).history(limit: 10)
+
+        #expect(records.map(\.version) == ["v0.6.2", "v0.6.1"])
+        #expect(records.first?.action == "rollback")
+        #expect(records.first?.result == "ok")
+        #expect(records.last?.user == "admin")
+    }
+
+    /// The page reads the history even when the daemon has written no status.
+    /// A field that a line leaves out shows as empty text, an empty user shows
+    /// as no user, and only a refused or failed step reads as a failure.
+    @Test func thePageMapsEachHistoryLineToARow() throws {
+        let folder = try Self.makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Self.writeHistory(
+            [
+                #"{"ts":"2026-12-01T10:00:00Z","version":"v0.6.1","action":"deploy","result":"ok","detail":"healthy","user":"admin"}"#,
+                #"{"version":"v0.6.2","action":"approve","result":"refused","user":""}"#,
+                #"{"action":"rollback","result":"failed"}"#,
+            ], to: folder)
+
+        let view = AdminDeploymentView.make(folder: DeployStateFolder(directory: folder.path))
+
+        #expect(!view.available)
+        #expect(view.history.map(\.action) == ["rollback", "approve", "deploy"])
+        #expect(view.history.map(\.version) == ["", "v0.6.2", "v0.6.1"])
+        #expect(view.history.map(\.ts) == ["", "", "2026-12-01T10:00:00Z"])
+        #expect(view.history.map(\.detail) == ["", "", "healthy"])
+        #expect(view.history.map(\.user) == [nil, nil, "admin"])
+        #expect(view.history.map(\.isFailure) == [true, true, false])
+    }
+
+    /// A negative limit is treated as zero, not as "from the end".
+    @Test func aZeroOrNegativeLimitGivesNoRecords() throws {
+        let folder = try Self.makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Self.writeHistory([#"{"version":"v0.6.1"}"#], to: folder)
+        let state = DeployStateFolder(directory: folder.path)
+
+        #expect(state.history(limit: 0).isEmpty)
+        #expect(state.history(limit: -3).isEmpty)
+    }
+
+    @Test func aMissingStateFolderReadsAsEmpty() {
+        let state = DeployStateFolder(directory: "/nonexistent-\(UUID().uuidString)")
+        #expect(state.history(limit: 5).isEmpty)
+        #expect(state.status() == nil)
+        #expect(state.pendingNotes() == nil)
+        #expect(state.waitingRequestCount() == 0)
+    }
+
+    // MARK: - Requests
+
+    @Test func aWrittenRequestIsCountedAndATemporaryFileIsNot() throws {
+        let folder = try Self.makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = DeployStateFolder(directory: folder.path)
+        try FileManager.default.createDirectory(at: state.requestsFolder, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: state.requestsFolder.appendingPathComponent("partial.json.tmp"))
+
+        let name = try state.write(.pause, user: "admin", at: Date(timeIntervalSince1970: 1_000))
+
+        #expect(name.hasPrefix("1000000-"))
+        #expect(name.hasSuffix(".json"))
+        #expect(state.waitingRequestCount() == 1)
+        let data = try Data(contentsOf: state.requestsFolder.appendingPathComponent(name))
+        let body = try JSONDecoder().decode([String: String].self, from: data)
+        #expect(body["request"] == "pause")
+        #expect(body["user"] == "admin")
+    }
+
+    @Test func aWriteWithoutARequestsFolderIsRefused() throws {
+        let folder = try Self.makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = DeployStateFolder(directory: folder.path)
+
+        #expect(throws: DeployRequestWriteError.requestsFolderMissing) {
+            try state.write(.resume, user: "admin")
+        }
+    }
+
+    /// A `requests` entry that is a file, not a folder, passes the existence
+    /// check. The write under it then fails.
+    @Test func aWriteThatFailsReportsWriteFailed() throws {
+        let folder = try Self.makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let state = DeployStateFolder(directory: folder.path)
+        try Data("not a folder".utf8).write(to: state.requestsFolder)
+
+        #expect(throws: DeployRequestWriteError.writeFailed) {
+            try state.write(.approve(version: "v0.6.4"), user: "admin")
+        }
     }
 }

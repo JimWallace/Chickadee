@@ -8,7 +8,7 @@ keeps the short form and points here.
   been on Swift Testing since the migration completed (PRs #597–#608). `scripts/no-new-xctest.sh`
   blocks any new `import XCTest` under `Tests/`. The nightly
   `test-coverage.yml` run measures line coverage over all four targets
-  (91.7 % on 2026-10-17) against an 80 % floor. Every other lane runs on
+  (96.6 % on 2026-11-24) against a 94 % floor. Every other lane runs on
   Linux. `macos-build.yml` builds the package on macOS and runs
   the suites that need no Postgres and no interpreter (`CoreTests`,
   `LoadTestTests`, `SandboxIsolationTests`). It is not on the pull request
@@ -43,9 +43,8 @@ keeps the short form and points here.
 - **`withTestApp { app in ... }`** for a test that needs the standard app
   for one body: it builds the app (`makeTestApp`) and tears it down
   (`withApp`). Call `makeTestApp` yourself only for a stored `app` or an
-  app you change before the body runs. `withWebRoutesApp` and
-  `withAssignmentRoutesApp` are older names for `withTestApp`; other
-  `with*App` helpers (`withPatternFamilyFixture`) also seed rows.
+  app you change before the body runs. Other `with*App` helpers
+  (`withPatternFamilyFixture`) also seed rows.
 - **`.serialized` on DB- or env-touching suites.** Swift Testing runs
   tests in parallel within a suite by default; `.serialized` gates
   within-suite parallelism. For cross-suite serialization (e.g. tests
@@ -65,7 +64,7 @@ keeps the short form and points here.
   `static let` built with `.enabled("requires lua on PATH") { … }`. The
   shared traits live once, in `Tests/TestSupport/HostConditionTraits.swift`
   (`ChickadeeTestSupport`): `.ciOnly` and one `.requires…` per interpreter or
-  tool (`Rscript`, `Octave`, `Gpp`, `Javac`, `Racket`, `Lua`, `Python3`,
+  tool (`Rscript`, `Octave`, `Gpp`, `Javac`, `Racket`, `Lua`, `Python3`, `Pandas`, `Matplotlib`,
   `ZipTools`). The two only the worker needs, `.requiresSandbox` and
   `.requiresMake`, are in `Tests/WorkerTests/Support/WorkerTestSkip.swift`.
   Add a new one there, not in a suite. The probes behind them
@@ -82,18 +81,30 @@ keeps the short form and points here.
   parameterized test, or a body whose first half runs without the tool — and
   each such site says so in a comment. "Test setup is broken" is still
   `throw IssueRecorded("...")`, which fails with a clear message.
+- **Each Swift test lane reports its slowest suites.** `scripts/report-slow-suites.sh`
+  writes the 20 suites with the most scheduled test time to the job summary; the
+  times include the wait for a slot, so compare a suite across runs.
 - **APITests is grouped by feature.** Each suite lives in a folder named for
-  the feature it covers: `Admin`, `Assignments`, `Auth`, `BrightSpace`,
-  `Courses`, `Gamification`, `GitHub`, `Grading`, `Guards`, `Infrastructure`,
-  `Languages`, `LTI`, `MCP`, `Notebooks`, `Pages`, `PatternFamilies` and
-  `Personalization`. `Guards` holds the tests that scan source or docs for a
-  rule. The top level holds only the helpers that every folder shares, and
-  `APITestsLayoutTests` fails on a suite placed there.
+  the feature it covers: `Admin`, `Assignments`, `Auth`, `AuthoringChecks`,
+  `BrightSpace`, `Courses`, `Gamification`, `GitHub`, `Grading`, `Groups`,
+  `Guards`, `Infrastructure`, `Languages`, `LTI`, `MCP`, `Notebooks`, `Pages`,
+  `PatternFamilies`, `Performance` and `Personalization`. `Guards` holds the
+  tests that scan source or docs for a rule. One folder holds helpers and no
+  suite: `PageFixtures`. It holds the `ElementaryPageFixtures` renders that
+  the page guards read. A helper that only one folder uses belongs in it.
+  The top level holds only the helpers that several folders share.
+  `APITestsLayoutTests` fails on a suite placed at the top level, on a suite
+  in `PageFixtures`, and on a folder that this list does not name.
 - **CoreTests is grouped by subject.** A suite lives in the folder for the
   subject it covers: `ClassActivities`, `Courses`, `Datasets`,
   `Gamification`, `Grading`, `JSON`, `Languages`, `Manifest`, `Notebooks`,
   `PatternFamilies`, `Runner` and `Subprocesses`. A suite that fits none of
   them stays at the top level, with the shared `ISO8601CodingSuite` coders.
+- **WorkerTests is grouped by subject.** Its folders are `Daemon`,
+  `Grading`, `Matrix`, `Notebooks`, `RunnerProfile`, `Sandbox`, `Scripts`,
+  `Submissions` and `TestSetupCache`; `Support` holds the shared helpers. A
+  suite that fits no folder, such as `WorkerTests.swift`, stays at the top
+  level.
 - **MCP tool tests use the kit.** `Tests/APITests/MCPToolTestKit.swift`
   holds `mcpContext` (a tool context for the `tester` account, with optional
   scopes and acting client), `adminMCPContext` (an admin diagnostic tool
@@ -130,4 +141,4 @@ keeps the short form and points here.
   - Parameterized + `try #require`:
     [Tests/APITests/MCP/MCPModeScopeContractTests.swift](../Tests/APITests/MCP/MCPModeScopeContractTests.swift)
   - Worker-side class suite:
-    [Tests/WorkerTests/DirectorySizeBytesTests.swift](../Tests/WorkerTests/DirectorySizeBytesTests.swift)
+    [Tests/WorkerTests/Submissions/DirectorySizeBytesTests.swift](../Tests/WorkerTests/Submissions/DirectorySizeBytesTests.swift)

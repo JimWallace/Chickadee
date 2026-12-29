@@ -11,6 +11,8 @@
 //   - `releaseVisibilityDeadline`: pushed out to the claim-window end in a
 //     slip-day course, so release output can no longer be read at due+1min
 //     and then acted on with a freshly claimed slip day
+//   - `studentRevealGates`: the result page's one read of both gates, which
+//     must agree with the two database forms above
 
 import Fluent
 import Foundation
@@ -87,6 +89,24 @@ import VaporTesting
         #expect(ceiling == due.addingTimeInterval(24 * 3600))
     }
 
+    /// `SlipDayClaimState` counts an extension as a staff grant only when no
+    /// spend is behind it. An extension that a slip day produced keeps the
+    /// window that the spend holds open.
+    @Test func aClaimStateEndsTheWindowOnlyForAnExtensionWithNoSpend() {
+        let due = Date(timeIntervalSinceNow: -3600)
+        let now = Date()
+        let firstWindowEnd = due.addingTimeInterval(24 * 3600)
+
+        let unspent = SlipDayClaimState(policy: slipPolicy, balance: 2, spentOnAssignment: 0)
+        #expect(unspent.claimWindowCeiling(dueAt: due, extensionDueAt: nil, now: now) == firstWindowEnd)
+        #expect(
+            unspent.claimWindowCeiling(dueAt: due, extensionDueAt: due.addingTimeInterval(48 * 3600), now: now)
+                == nil)
+
+        let spent = SlipDayClaimState(policy: slipPolicy, balance: 1, spentOnAssignment: 1)
+        #expect(spent.claimWindowCeiling(dueAt: due, extensionDueAt: firstWindowEnd, now: now) == firstWindowEnd)
+    }
+
     // MARK: - solutionVisibleToStudent (DB-backed)
 
     /// Seeds student1 (enrolled), the CS101 course with the given slip-day
@@ -119,7 +139,7 @@ import VaporTesting
     }
 
     @Test func hiddenPolicyIsNeverVisible() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv1",
                 dueAt: Date(timeIntervalSinceNow: -25 * 3600),
@@ -131,7 +151,7 @@ import VaporTesting
     }
 
     @Test func visibleAfterDueWhenSlipDaysAreOff() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv2", dueAt: Date(timeIntervalSinceNow: -3600))
             #expect(
@@ -141,7 +161,7 @@ import VaporTesting
     }
 
     @Test func hiddenBeforeTheDeadline() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv3", dueAt: Date(timeIntervalSinceNow: 3600),
                 isOpen: true)
@@ -152,7 +172,7 @@ import VaporTesting
     }
 
     @Test func hiddenWhileASlipDayClaimIsStillReachable() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             // One hour past due, slip days on, full balance: the student could
             // still claim a day and submit — the answer key must wait.
             let (student, assignment) = try await seedGateFixture(
@@ -165,7 +185,7 @@ import VaporTesting
     }
 
     @Test func visibleOnceTheSlipClaimWindowLapses() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv5", dueAt: Date(timeIntervalSinceNow: -25 * 3600),
                 slipDaysEnabled: true)
@@ -176,7 +196,7 @@ import VaporTesting
     }
 
     @Test func hiddenWhileAStaffExtensionIsLive() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv6", dueAt: Date(timeIntervalSinceNow: -25 * 3600))
             let ext = APIAssignmentExtension(
@@ -193,7 +213,7 @@ import VaporTesting
 
     @Test func visibleImmediatelyOnAnOpenAssignmentWithNoDeadline() async throws {
         // The posted-lecture-material case: open, no due date, policy on.
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv7", dueAt: nil, isOpen: true)
             #expect(
@@ -205,7 +225,7 @@ import VaporTesting
     @Test func neverVisibleOnAnUnpublishedDraft() async throws {
         // Closed with no past due date is a draft: not student-visible by
         // state, so the policy must not leak the solution pre-publication.
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv8", dueAt: nil, isOpen: false)
             #expect(
@@ -215,7 +235,7 @@ import VaporTesting
     }
 
     @Test func suppressedWhileADeadlineOverrideIsActive() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv9", dueAt: Date(timeIntervalSinceNow: -25 * 3600),
                 isOpen: true)
@@ -230,7 +250,7 @@ import VaporTesting
     // MARK: - releaseVisibilityDeadline (the pre-existing reveal gate)
 
     @Test func releaseDeadlineIsPushedToTheClaimWindowEnd() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let due = Date(timeIntervalSinceNow: -3600)
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv10", dueAt: due, slipDaysEnabled: true)
@@ -244,7 +264,7 @@ import VaporTesting
     }
 
     @Test func releaseDeadlineStaysTheDueDateWithoutSlipDays() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let due = Date(timeIntervalSinceNow: -3600)
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv11", dueAt: due)
@@ -258,7 +278,7 @@ import VaporTesting
         // A course that switched the reveal hold off gets the pre-hold
         // timing back: release output at the effective deadline, even inside
         // a still-claimable window — the instructor's stated choice.
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let due = Date(timeIntervalSinceNow: -3600)
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv12", dueAt: due,
@@ -269,11 +289,59 @@ import VaporTesting
         }
     }
 
+    // MARK: - studentRevealGates (the result page reads both gates at once)
+
+    /// One hour past due, with a slip day that the student can still claim,
+    /// and then 25 hours past due, after the claim window has closed.
+    /// `studentRevealGates` must give the answer of each database form, for
+    /// each solution policy and each release-hold choice. The release gate
+    /// needs the slip-day state even when the solution policy is hidden, and
+    /// the solution gate needs it even when the course turned the hold off.
+    @Test(arguments: [SolutionVisibility.hidden, .afterDue], [true, false])
+    func revealGatesMatchTheirDatabaseForms(
+        solutionVisibility: SolutionVisibility, releaseRevealHold: Bool
+    ) async throws {
+        try await withTestApp { app in
+            let due = Date(timeIntervalSinceNow: -3600)
+            let (student, assignment) = try await seedGateFixture(
+                app: app, setupID: "setup_sv14", dueAt: due,
+                solutionVisibility: solutionVisibility,
+                slipDaysEnabled: true, releaseRevealHold: releaseRevealHold)
+            let course = try await APICourse.find(assignment.courseID, on: app.db)
+
+            let gates = try await studentRevealGates(
+                for: assignment, course: course, user: student, on: app.db)
+
+            let claimWindowEnd = due.addingTimeInterval(24 * 3600)
+            #expect(gates.releaseDeadline == (releaseRevealHold ? claimWindowEnd : due))
+            let releaseDeadline = try await releaseVisibilityDeadline(
+                for: assignment, user: student, on: app.db)
+            #expect(gates.releaseDeadline == releaseDeadline)
+            #expect(gates.solutionVisible == false)
+            let solutionVisible = try await solutionVisibleToStudent(
+                assignment: assignment, user: student, on: app.db)
+            #expect(gates.solutionVisible == solutionVisible)
+
+            // 25 hours past due the claim window has closed: release output
+            // waits for nothing, and an `.afterDue` solution shows.
+            let longPast = Date(timeIntervalSinceNow: -25 * 3600)
+            assignment.dueAt = longPast
+            try await assignment.save(on: app.db)
+            let lapsed = try await studentRevealGates(
+                for: assignment, course: course, user: student, on: app.db)
+            #expect(lapsed.releaseDeadline == longPast)
+            #expect(lapsed.solutionVisible == (solutionVisibility == .afterDue))
+            let lapsedSolutionVisible = try await solutionVisibleToStudent(
+                assignment: assignment, user: student, on: app.db)
+            #expect(lapsed.solutionVisible == lapsedSolutionVisible)
+        }
+    }
+
     @Test func solutionGateIgnoresTheReleaseOptOut() async throws {
         // The opt-out relaxes release output only. The answer key must never
         // be readable while a slip-day claim is still on the table, whatever
         // the course chose for release timing.
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let (student, assignment) = try await seedGateFixture(
                 app: app, setupID: "setup_sv13", dueAt: Date(timeIntervalSinceNow: -3600),
                 slipDaysEnabled: true, releaseRevealHold: false)

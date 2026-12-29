@@ -74,6 +74,16 @@ HEALTH_TIMEOUT_SECS="${CHICKADEE_HEALTH_TIMEOUT_SECS:-180}"
 # back, as a SIGKILL would, which --recover must then repair.
 TEST_FAIL_AT="${CHICKADEE_DB_UPGRADE_TEST_FAIL_AT:-}"
 TEST_CRASH_AT="${CHICKADEE_DB_UPGRADE_TEST_CRASH_AT:-}"
+# SQL_AT_RESTORE runs SQL on the new database right after the restore, so the
+# test can remove a grant and see verify catch it.
+TEST_SQL_AT_RESTORE="${CHICKADEE_DB_UPGRADE_TEST_SQL_AT_RESTORE:-}"
+
+# docker-compose.yml names ${HOSTNAME} in the runner command. Compose resolves
+# it from this process environment, and the deploy daemon does not export it,
+# so every compose call warns "The HOSTNAME variable is not set". Export it as
+# empty only when it is not exported already: Compose then resolves the same
+# empty value as before, without the warning, and the runner config is unchanged.
+if ! printenv HOSTNAME >/dev/null 2>&1; then export HOSTNAME=""; fi
 
 mapfile -t COMPOSE_ARGS < <(chickadee_compose_file_args "$COMPOSE_DIR" "$COMPOSE_FILE")
 compose() { docker compose --project-directory "$COMPOSE_DIR" "${COMPOSE_ARGS[@]}" "$@"; }
@@ -210,6 +220,10 @@ test_hook() {  # $1 = step name
     trap - ERR EXIT
     exit 99
   fi
+  if [[ -n "$TEST_SQL_AT_RESTORE" && "$1" == "restore" ]]; then
+    printf 'TEST: running SQL on the new database after the restore\n' >&2
+    dbpsql "$DB_NAME" -qc "$TEST_SQL_AT_RESTORE" >/dev/null || return 1
+  fi
   if [[ -n "$TEST_FAIL_AT" && "$TEST_FAIL_AT" == "$1" ]]; then
     printf 'TEST: simulated failure at %s\n' "$1" >&2
     return 1
@@ -219,14 +233,25 @@ test_hook() {  # $1 = step name
 # ---------------------------------------------------------------------------
 # Inventory: everything a correct restore must reproduce exactly. Extension
 # VERSIONS are left out on purpose (the new server installs its own), as are
-# policy expressions (their deparsed text can change between majors).
+# policy expressions (their deparsed text can change between majors) and the
+# MAINTAIN table privilege, which PostgreSQL 17 added: on 17+ an owner holds
+# it implicitly, so it appears after the restore with nothing having changed.
+#
+# Privileges are compared as EFFECTIVE privileges, not as the raw ACL column:
+# coalesce(acl, acldefault(type, owner)), expanded with aclexplode. A NULL ACL
+# means "the owner's defaults". An explicit ACL can hold exactly those defaults,
+# for example after a GRANT to another role and a later REVOKE. pg_dump writes
+# no GRANT for such an ACL, so the restore gives NULL. Both forms must compare
+# equal; a missing or extra grant must still differ. pg_default_acl needs no
+# such step: PostgreSQL deletes a row once it equals the built-in default.
+# Function ACLs are not recorded.
 # ---------------------------------------------------------------------------
 INVENTORY_SQL="$(cat <<'SQL'
 SELECT 'db|' || pg_encoding_to_char(encoding) || '|' || datcollate || '|' || datctype
        || '|' || pg_get_userbyid(datdba)
        || '|' || coalesce((SELECT string_agg(coalesce(nullif(a.grantee, 0)::regrole::text, 'PUBLIC') || ':' || a.privilege_type,
                                              ',' ORDER BY coalesce(nullif(a.grantee, 0)::regrole::text, 'PUBLIC'), a.privilege_type)
-                           FROM aclexplode(datacl) a), '')
+                           FROM aclexplode(coalesce(datacl, acldefault('d', datdba))) a), '')
   FROM pg_database WHERE datname = current_database();
 SELECT 'dbsetting|' || coalesce(r.rolname, '*') || '|' || array_to_string(s.setconfig, ',')
   FROM pg_db_role_setting s
@@ -243,14 +268,15 @@ SELECT 'member|' || r.rolname || '|' || m.rolname
 SELECT 'schema|' || n.nspname || '|' || pg_get_userbyid(n.nspowner) || '|'
        || coalesce((SELECT string_agg(coalesce(nullif(a.grantee, 0)::regrole::text, 'PUBLIC') || ':' || a.privilege_type,
                                       ',' ORDER BY coalesce(nullif(a.grantee, 0)::regrole::text, 'PUBLIC'), a.privilege_type)
-                    FROM aclexplode(n.nspacl) a), '')
+                    FROM aclexplode(coalesce(n.nspacl, acldefault('n', n.nspowner))) a), '')
   FROM pg_namespace n
  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' ORDER BY 1;
-SELECT 'rel|' || n.nspname || '.' || c.relname || '|' || c.relkind || '|' || pg_get_userbyid(c.relowner)
+SELECT 'rel|' || n.nspname || '.' || c.relname || '|' || c.relkind::text || '|' || pg_get_userbyid(c.relowner)
        || '|' || c.relrowsecurity || '|' || c.relforcerowsecurity || '|'
        || coalesce((SELECT string_agg(coalesce(nullif(a.grantee, 0)::regrole::text, 'PUBLIC') || ':' || a.privilege_type,
                                       ',' ORDER BY coalesce(nullif(a.grantee, 0)::regrole::text, 'PUBLIC'), a.privilege_type)
-                    FROM aclexplode(c.relacl) a), '')
+                    FROM aclexplode(coalesce(c.relacl, acldefault(CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END::"char", c.relowner))) a
+                   WHERE a.privilege_type <> 'MAINTAIN'), '')
   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
    AND c.relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
@@ -264,10 +290,10 @@ SELECT 'column|' || n.nspname || '.' || c.relname || '|' || a.attname || '|'
  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
    AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
  ORDER BY 1;
-SELECT 'defacl|' || pg_get_userbyid(d.defaclrole) || '|' || coalesce(n.nspname, '*') || '|' || d.defaclobjtype || '|'
+SELECT 'defacl|' || pg_get_userbyid(d.defaclrole) || '|' || coalesce(n.nspname, '*') || '|' || d.defaclobjtype::text || '|'
        || coalesce((SELECT string_agg(coalesce(nullif(a.grantee, 0)::regrole::text, 'PUBLIC') || ':' || a.privilege_type,
                                       ',' ORDER BY coalesce(nullif(a.grantee, 0)::regrole::text, 'PUBLIC'), a.privilege_type)
-                    FROM aclexplode(d.defaclacl) a), '')
+                    FROM aclexplode(d.defaclacl) a WHERE a.privilege_type <> 'MAINTAIN'), '')
   FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace ORDER BY 1;
 SELECT 'policy|' || schemaname || '.' || tablename || '|' || policyname || '|' || permissive || '|'
        || array_to_string(roles, ',') || '|' || cmd
@@ -276,11 +302,11 @@ SELECT 'index|' || schemaname || '.' || indexname || '|' || tablename
   FROM pg_indexes WHERE schemaname !~ '^pg_' AND schemaname <> 'information_schema' ORDER BY 1;
 -- NOT NULL (contype 'n') is left out: 18 stores it in pg_constraint, 16 does
 -- not. The column lines above compare attnotnull instead.
-SELECT 'constraint|' || conrelid::regclass::text || '|' || conname || '|' || contype
+SELECT 'constraint|' || conrelid::regclass::text || '|' || conname || '|' || contype::text
   FROM pg_constraint c JOIN pg_namespace n ON n.oid = c.connamespace
  WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema' AND c.contype <> 'n'
  ORDER BY 1;
-SELECT 'trigger|' || tgrelid::regclass::text || '|' || tgname || '|' || tgenabled
+SELECT 'trigger|' || tgrelid::regclass::text || '|' || tgname || '|' || tgenabled::text
   FROM pg_trigger WHERE NOT tgisinternal ORDER BY 1;
 SELECT 'function|' || n.nspname || '.' || p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')'
   FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -359,6 +385,11 @@ rollback() {  # uses OLD_IMAGE OLD_VOLUME OLD_MAJOR STOPPED_SERVERS RUNNER_WAS_R
 on_error() {
   local line="$1"
   trap - ERR
+  # The failing command may be a function called with its stdout redirected
+  # (take_inventory > file, dbq > /dev/null). The trap runs inside that
+  # redirection, so point stdout and stderr back at the run log first, or the
+  # rollback's messages land in the inventory file or nowhere.
+  if [[ -n "${LOG_FD:-}" ]]; then exec 1>&"$LOG_FD" 2>&"$LOG_FD"; fi
   warn "step '$STEP' failed (line $line)."
   if [[ "${ARMED:-0}" == "1" ]]; then
     rollback || true
@@ -499,8 +530,21 @@ RUN_DIR="$BACKUP_DIR/db-upgrade-$STAMP-pg$OLD_MAJOR-to-pg$TARGET_MAJOR"
 mkdir -p "$RUN_DIR"
 exec > >(tee -a "$RUN_DIR/upgrade.log") 2>&1
 TEE_PID=$!
-# Let tee finish writing before the script's exit is reported.
-trap 'exec 1>&- 2>&-; wait "$TEE_PID" 2>/dev/null' EXIT
+exec {LOG_FD}>&1
+# Let tee finish writing before the script's exit is reported, but never wait
+# for it unbounded. When the script exits from inside a redirected function
+# call (an ERR trap), bash still holds a saved copy of the pipe on a private
+# fd, so tee sees no EOF until this process is gone. An unbounded wait here
+# deadlocked every failed run after its rollback had finished (#3148).
+finish_log() {
+  exec 1>&- 2>&- {LOG_FD}>&-
+  local i
+  for i in $(seq 1 50); do
+    kill -0 "$TEE_PID" 2>/dev/null || return 0
+    sleep 0.1
+  done
+}
+trap finish_log EXIT
 log "run directory: $RUN_DIR"
 
 STEP="snapshot"

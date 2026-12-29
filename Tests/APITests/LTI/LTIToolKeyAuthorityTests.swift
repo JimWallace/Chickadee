@@ -101,6 +101,41 @@ import Testing
         #expect(decoded["kid"] == authority.keyID.string)
     }
 
+    /// docs/lti-1-3.md "The tool key": a generated key is 2048 bits, so its
+    /// published modulus is 256 bytes.
+    @Test func aGeneratedKeyHasA2048BitModulus() async throws {
+        let authority = try await LTIToolKeyAuthority.loadOrGenerate(path: keyPath)
+        let modulus = try #require(await authority.publicJWK()["n"])
+        let bytes = try #require(Data(base64URLEncoded: modulus))
+        #expect(bytes.count == 256)
+    }
+
+    /// The deep-linking bind token goes through `verify`: it accepts the
+    /// authority's own unexpired token, and refuses a token that another key
+    /// signed or that has expired.
+    @Test func verifyAcceptsOnlyItsOwnUnexpiredTokens() async throws {
+        let authority = try await LTIToolKeyAuthority.loadOrGenerate(path: keyPath)
+        let otherPath = directory.appendingPathComponent(".other-tool-key").path
+        let other = try await LTIToolKeyAuthority.loadOrGenerate(path: otherPath)
+        let later = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 + 300).rounded())
+        let payload = TestPayload(sub: SubjectClaim(value: "tool"), exp: ExpirationClaim(value: later))
+
+        let own = try await authority.sign(payload)
+        #expect(try await authority.verify(own, as: TestPayload.self) == payload)
+
+        let foreign = try await other.sign(payload)
+        await #expect(throws: (any Error).self) {
+            _ = try await authority.verify(foreign, as: TestPayload.self)
+        }
+
+        let earlier = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 - 300).rounded())
+        let expired = try await authority.sign(
+            TestPayload(sub: SubjectClaim(value: "tool"), exp: ExpirationClaim(value: earlier)))
+        await #expect(throws: (any Error).self) {
+            _ = try await authority.verify(expired, as: TestPayload.self)
+        }
+    }
+
     @Test func concurrentFirstCallersShareOneKey() async throws {
         let provider = LTIToolKeyCache(ttl: .infinity)
         let path = keyPath

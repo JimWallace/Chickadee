@@ -2,7 +2,8 @@
 //
 // `WorkerJobClaim.hasPendingWork` is the idle runner poll's short-circuit. It
 // now runs through SQLKit (#2905) and must still see a pending row of any
-// kind, and nothing else.
+// kind, and nothing else. `WorkerJobClaim.pendingCount` is the held poll's
+// watcher (`PendingWorkSignal`): it counts the same rows, up to its cap.
 
 import Core
 import Fluent
@@ -68,6 +69,24 @@ import VaporTesting
             try await makeSubmission(id: "probe_pending", setupID: setupID, status: .pending, kind: kind)
             let pending = try await WorkerJobClaim.hasPendingWork(on: app.db)
             #expect(pending)
+        }
+    }
+
+    @Test func thePendingCountSeesOnlyPendingRowsOfEveryKindUpToItsCap() async throws {
+        try await withApp(app) { app in
+            let setupID = try await makeSetup()
+            try await makeSubmission(
+                id: "probe_done", setupID: setupID, status: .complete, kind: APISubmission.Kind.student)
+            try await makeSubmission(
+                id: "probe_assigned", setupID: setupID, status: .assigned, kind: APISubmission.Kind.student)
+            let kinds = [
+                APISubmission.Kind.student, APISubmission.Kind.validation, APISubmission.Kind.starterValidation,
+            ]
+            for (index, kind) in kinds.enumerated() {
+                try await makeSubmission(id: "probe_pending_\(index)", setupID: setupID, status: .pending, kind: kind)
+            }
+            #expect(try await WorkerJobClaim.pendingCount(on: app.db) == 3)
+            #expect(try await WorkerJobClaim.pendingCount(on: app.db, limit: 2) == 2)
         }
     }
 }

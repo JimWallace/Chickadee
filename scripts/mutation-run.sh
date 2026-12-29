@@ -43,7 +43,10 @@ set -euo pipefail
 # the name then fails to compile, and schemata put every mutant in one binary,
 # so shard 10 of the 2026-11-10 sweep produced no outcomes at all (#2970).
 # Tools/mutation/0003-keep-named-bindings.patch skips a declaration that names a
-# binding. `let _ = f()` stays a mutant, because removing it still compiles.
+# binding, and a `guard` with an optional-binding or pattern condition, which
+# binds names for the rest of its scope in the same way (`guard let since = ...`
+# in DatasetPartStore.swift, 2026-12-06). `let _ = f()` stays a mutant, because
+# removing it still compiles.
 #
 # Every `Tools/mutation/*.patch` is applied, in name order. Adding one means
 # re-verifying with the probe, exactly as for a new MUTER_REF.
@@ -139,18 +142,27 @@ for loc, path in files:
     shards[i].append(path)
     load[i] += loc
 if want == "plan":
-    # Constants MEASURED across run 3's three shards, not guessed. The estimate
-    # used to be `mutants * 16s` with no fixed term, which understated an
-    # eight-shard plan by a quarter: the per-mutant cost is lower than the pilot
-    # suggested, and the setup cost it omitted is the larger of the two.
-    FIXED_MIN, PER_MUTANT_S = 29, 9.8
+    # Constants MEASURED in run 48117989506 (2026-12-08), all twelve shards,
+    # from the "Inserting mutant N of M" lines. Fixed cost (cold build plus the
+    # unmutated baseline) was 21-33 min; 32 is the slow end. Per mutant it was
+    # 42-99 s by shard, 61 s on average; 65 s is the slow shards' figure. The
+    # real mutant count was 1,195 over 29,406 LOC, one per ~25 lines, so the
+    # pilot's one-per-6 overstated it fourfold. The old constants (29 min,
+    # 9.8 s, LOC//6, from run 3) printed ~96 min a shard when real shards
+    # needed up to ~230.
+    FIXED_MIN, PER_MUTANT_S, LOC_PER_MUTANT = 32, 65, 25
     total = sum(load)
-    est = lambda loc: FIXED_MIN + (loc // 6) * PER_MUTANT_S / 60
-    print(f"{len(files)} files, {total} LOC, ~{total // 6} mutants across {count} shards")
+    est = lambda loc: FIXED_MIN + (loc // LOC_PER_MUTANT) * PER_MUTANT_S / 60
+    print(f"{len(files)} files, {total} LOC, ~{total // LOC_PER_MUTANT} mutants across {count} shards")
     print(f"  (~{FIXED_MIN} min fixed per shard for the cold build + baseline, "
-          f"then ~{PER_MUTANT_S}s per mutant -- both measured)")
+          f"then ~{PER_MUTANT_S}s per mutant, one mutant per ~{LOC_PER_MUTANT} LOC -- all measured)")
     for i, s in enumerate(shards):
-        print(f"  shard {i}: {len(s):>3} files, {load[i]:>6} LOC, ~{load[i] // 6:>4} mutants, ~{est(load[i]):>4.0f} min")
+        print(f"  shard {i}: {len(s):>3} files, {load[i]:>6} LOC, ~{load[i] // LOC_PER_MUTANT:>4} mutants, ~{est(load[i]):>4.0f} min")
+    # Shards are balanced by LOC, and mutant density is not uniform: on
+    # 2026-12-08 equal-LOC shards held 22 to 183 mutants. Say so, so nobody
+    # sizes a timeout from the mean.
+    print("  note: mutants per LOC vary by file; the heaviest shard measured "
+          "~1.8x the mean (183 mutants, ~230 min)")
     print(f"  wall clock: ~{max(est(l) for l in load):.0f} min")
 else:
     for p in shards[int(want)]:
@@ -193,11 +205,15 @@ command -v swift >/dev/null || { echo "swift not on PATH" >&2; exit 1; }
 # the guard-self-tests job runs the PLAIN swift image, which carries no python3.
 # Re-check it by hand whenever you touch the demotion:
 #     scripts/mutation-run.sh --check-build-flags
+#
+# One probe directory PER RUN. A fixed path was shared by every run on the
+# machine, so two concurrent runs (two steward work items, say) deleted and
+# rewrote each other's probe, and one failed on that race (2026-12-06).
+probe_dir="$(mktemp -d "${TMPDIR:-/tmp}/chickadee-mutation-flag-probe.XXXXXX")"
+trap 'rm -rf "$probe_dir"' EXIT
 check_warning_demotion() {
-    local probe
+    local probe="$probe_dir"
     local extra_args line
-    probe="${TMPDIR:-/tmp}/chickadee-mutation-flag-probe"
-    rm -rf "$probe"
     mkdir -p "$probe/Sources/Probe"
 
     # `test`, and each `--skip <suite>` or `--filter <suite>`, select tests
@@ -256,7 +272,6 @@ if check_warning_demotion; then
     echo "    ok"
     [ "$check_flags_only" -eq 0 ] || exit 0
 else
-    probe_dir="${TMPDIR:-/tmp}/chickadee-mutation-flag-probe"
     echo "::error::The mutation run's warning demotion no longer works." >&2
     cat >&2 <<'EXPLAIN'
 An unused binding still compiles as an ERROR under the arguments in
@@ -271,6 +286,8 @@ EXPLAIN
     sed -n '1,40p' "$probe_dir/log.txt" >&2 || true
     exit 1
 fi
+rm -rf "$probe_dir"
+trap - EXIT
 
 if [ "${#EXPLICIT_FILES[@]}" -gt 0 ]; then
     shard_files=("${EXPLICIT_FILES[@]}")
@@ -342,8 +359,12 @@ rm -rf .build
 python3 - "$config" "$repo_root" <<'PY' > muter.conf.yml
 import json, shutil, sys
 cfg = json.load(open(sys.argv[1]))
-print("executable: " + (shutil.which("swift") or "/usr/bin/swift"))
+# Muter runs the WRAPPER, which runs `swift` in a process group of its own and
+# stops the whole group when Muter interrupts a timed-out mutant. Without it,
+# each timeout left a `swift-test` running with no parent (run-in-group.py).
+print("executable: " + sys.argv[2] + "/Tools/mutation/run-in-group.py")
 print("arguments:")
+print("  - " + (shutil.which("swift") or "/usr/bin/swift"))
 for a in cfg["testArgs"]:
     print(f"  - {a.replace('{repoRoot}', sys.argv[2])}")
 print("exclude:")
@@ -404,6 +425,53 @@ FINGERPRINT
 # lost shards 4 and 5 to the three-hour limit with nothing after the baseline
 # in either log: whatever mutant hung, the buffer holding its progress line
 # died with the job.
+#
+# The mutated copy is a SIBLING of the project directory. Anything still running
+# from it when this script ends -- a test the wrapper could not reach, or a run
+# cut off by ^C -- is stopped, so a local run leaves no stray process behind. A
+# CI runner is discarded anyway; a workstation is not. (A SIGTERM sent to this
+# script alone runs the trap only after Muter ends: bash defers it while a
+# foreground pipeline runs. ^C signals the whole group, so it does not wait.)
+mutated_root="$(dirname "$PWD")/$(basename "$PWD")_mutated"
+#
+# Match on the working directory, not only the command line: the stray
+# `swift-test` processes of 2026-11 named only the real checkout in their
+# arguments, and only their test helper named the copy. Every match is a
+# plain prefix or substring test, never a regex, so a `.` or `(` in the path
+# means itself. Both the given and the resolved path are tried (/var and
+# /private/var on macOS). SIGKILL at once: nothing in the copy needs a clean
+# stop -- but a shell that someone cd'ed into a kept copy is stopped too.
+stop_mutated_processes() {
+    local pids="" real="$mutated_root"
+    if [ -d "$mutated_root" ]; then real=$(cd "$mutated_root" && pwd -P); fi
+    local in_copy='
+        function inside(path) {
+            return path == a || index(path, a "/") == 1 || path == b || index(path, b "/") == 1
+        }'
+    if command -v lsof >/dev/null; then
+        pids=$(lsof -w -d cwd -Fpn 2>/dev/null | awk -v a="$mutated_root" -v b="$real" "$in_copy"'
+            /^p/ { pid = substr($0, 2) }
+            /^n/ { if (inside(substr($0, 2))) print pid }') || true
+    elif [ -d /proc ]; then
+        local link
+        for link in /proc/[0-9]*/cwd; do
+            case "$(readlink "$link" 2>/dev/null || true)" in
+                "$mutated_root" | "$mutated_root"/* | "$real" | "$real"/*)
+                    link=${link#/proc/}; pids="$pids ${link%/cwd}" ;;
+            esac
+        done
+    fi
+    pids="$pids $(ps -A -o pid=,command= 2>/dev/null | awk -v a="$mutated_root/" -v b="$real/" '
+        { pid = $1; sub(/^ *[0-9]+ +/, ""); if (index($0, a) || index($0, b)) print pid }' || true)"
+    pids=$(printf '%s\n' $pids | grep -v -x -e "$$" -e '' | sort -u || true)
+    if [ -n "$pids" ]; then
+        echo "==> stopping $(printf '%s\n' $pids | wc -l | tr -d ' ') process(es) left in $mutated_root"
+        kill -KILL $pids 2>/dev/null || true
+    fi
+}
+# The trap runs the function a second time after the copy is deleted: cheap,
+# and the only cover for a run that ends early.
+trap stop_mutated_processes EXIT
 line_buffered=()
 if command -v stdbuf >/dev/null; then
     line_buffered=(stdbuf -oL -eL)
@@ -412,13 +480,12 @@ set +e
 ${line_buffered[@]+"${line_buffered[@]}"} "$muter_bin" run --skip-coverage --skip-update-check -f plain "${files_args[@]}" 2>&1 | tee "$raw"
 echo "==> muter exit status: ${PIPESTATUS[0]}"
 set -e
+stop_mutated_processes
 
 rm -f muter.conf.yml
 rm -rf muter_logs
 
-# The mutated copy is a SIBLING of the project directory, and it is what carries
-# the true mutant positions. Report before deleting it.
-mutated_root="$(dirname "$PWD")/$(basename "$PWD")_mutated"
+# The mutated copy carries the true mutant positions. Report before deleting it.
 # `set -e` would abort on a non-zero report, so capture the status explicitly.
 if python3 Tools/mutation/report.py "$raw" "$OUT_DIR" "$label" "$mutated_root"; then
     status=0

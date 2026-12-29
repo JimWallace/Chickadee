@@ -47,9 +47,11 @@ import VaporTesting
     }
 
     /// Points the app at a fake GitHub. `installation` nil means the App is not
-    /// installed; `tarball` is what a download returns.
+    /// installed; `branches` is the branch list, in GitHub's order; `tarball`
+    /// is what a download returns.
     private func useGitHub(
         installation: GitHubInstallation? = GitHubInstallation(id: 5, accountID: githubUserID),
+        branches: [String] = ["main", "dev"],
         tarball: @escaping @Sendable () async throws -> Data = {
             try await GitHubTarballFixture.make(
                 files: ["main.py": "print(1)\n", "src/util.py": "x = 2\n"], symlinks: ["link": "/etc/passwd"])
@@ -66,7 +68,7 @@ import VaporTesting
             },
             repositories: { _ in all },
             repository: { _, id in all.first { $0.id == id } },
-            branches: { _, _ in ["main", "dev"] },
+            branches: { _, _ in branches },
             commit: { _, _, ref in
                 ref == "main" || ref == "dev" ? GitHubCommit(sha: Self.sha, message: "Finish lab 1\n\nDetails") : nil
             },
@@ -266,6 +268,29 @@ import VaporTesting
         }
     }
 
+    /// With one owned repository and no query, the page chooses it and its
+    /// default branch, even when GitHub does not list that branch first. A
+    /// branch that the repository does not have falls back to the default.
+    @Test func theOnlyRepositoryAndItsDefaultBranchAreChosenWithoutAQuery() async throws {
+        useGitHub(branches: ["dev", "main"])
+        try await withApp(app) { _ in
+            try await registerApp()
+            let cookie = try await student()
+            try await get("/testsetups/gh_setup/github", cookie: cookie) { res in
+                let body = res.body.string
+                #expect(body.contains(#"<option value="100" selected>octo-student/lab1</option>"#))
+                #expect(body.contains(#"<option value="main" selected>"#))
+                #expect(!body.contains(#"<option value="dev" selected>"#))
+                #expect(body.contains("<code>0123abc</code>"))
+                #expect(body.contains(#"href="https://github.com/octo-student/lab1/commit/\#(Self.sha)""#))
+                #expect(body.contains(#"href="https://github.com/apps/chickadee-courses/installations/new""#))
+            }
+            try await get("/testsetups/gh_setup/github?repo=100&branch=gone", cookie: cookie) { res in
+                #expect(res.body.string.contains(#"<option value="main" selected>"#))
+            }
+        }
+    }
+
     @Test func theInstallationTokenIsReusedAcrossRequests() async throws {
         try await withApp(app) { _ in
             try await registerApp()
@@ -273,6 +298,63 @@ import VaporTesting
             try await get("/testsetups/gh_setup/github", cookie: cookie) { _ in }
             try await get("/testsetups/gh_setup/github?repo=100", cookie: cookie) { _ in }
             #expect(tokenRequests.withLockedValue { $0 } == 1)
+        }
+    }
+
+    // MARK: - The chips
+
+    private func callingStudent() async throws -> APIUser {
+        try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+    }
+
+    /// The attempt chip counts the caller's own submissions to this
+    /// assignment: not a classmate's, and not the caller's to another one.
+    @Test func theAttemptChipCountsOnlyTheCallersSubmissionsToThisAssignment() async throws {
+        try await withApp(app) { app in
+            _ = try await student()
+            let user = try await callingStudent()
+            let userID = try user.requireID()
+            let classmate = try await makeTestStudent(on: app, username: "gh_classmate")
+            try await wrInsertSetup(id: "gh_other_setup", on: app)
+            try await wrInsertSubmission(id: "gh_own_1", testSetupID: "gh_setup", userID: userID, on: app)
+            try await wrInsertSubmission(
+                id: "gh_own_2", testSetupID: "gh_setup", userID: userID, attemptNumber: 2, on: app)
+            try await wrInsertSubmission(
+                id: "gh_classmate_1", testSetupID: "gh_setup", userID: try classmate.requireID(), on: app)
+            try await wrInsertSubmission(id: "gh_elsewhere_1", testSetupID: "gh_other_setup", userID: userID, on: app)
+
+            let chips = try await SubmitChips.make(setupID: "gh_setup", assignment: nil, user: user, on: app.db)
+
+            #expect(chips.attemptNumber == 3)
+            #expect(chips.deadlineText == nil)
+            #expect(chips.deadlineISO == nil)
+        }
+    }
+
+    /// A personal extension later than the class due date is the deadline
+    /// in force, so the deadline chip shows the extension.
+    @Test func theDeadlineChipShowsAPersonalExtension() async throws {
+        try await withApp(app) { app in
+            let now = Date().timeIntervalSince1970.rounded()
+            let due = Date(timeIntervalSince1970: now + 86_400)
+            let extended = Date(timeIntervalSince1970: now + 3 * 86_400)
+            _ = try await student(dueAt: due)
+            let user = try await callingStudent()
+            let assignment = try #require(
+                try await APIAssignment.query(on: app.db).filter(\.$testSetupID == "gh_setup").first())
+
+            let classDate = try await SubmitChips.make(
+                setupID: "gh_setup", assignment: assignment, user: user, on: app.db)
+            #expect(classDate.deadlineISO == iso8601String(due))
+            #expect(classDate.deadlineText == waterlooDateTimeText(due))
+
+            try await APIAssignmentExtension(
+                assignmentID: try assignment.requireID(), userID: try user.requireID(), extendedDueAt: extended
+            ).save(on: app.db)
+            let personal = try await SubmitChips.make(
+                setupID: "gh_setup", assignment: assignment, user: user, on: app.db)
+            #expect(personal.deadlineISO == iso8601String(extended))
+            #expect(personal.deadlineText == waterlooDateTimeText(extended))
         }
     }
 
@@ -374,6 +456,116 @@ import VaporTesting
             #expect(try await submissions().isEmpty)
             let left = try FileManager.default.contentsOfDirectory(atPath: app.submissionsDirectory)
             #expect(left.isEmpty)
+        }
+    }
+
+    // MARK: - The access layer
+
+    /// The linked student, resolved directly. The classmate is linked first,
+    /// so a lookup that loses the user filter finds the wrong link.
+    private func resolvedAccess() async throws -> (GitHubSubmissionAccess, Request) {
+        try await registerApp()
+        let classmate = try await makeTestStudent(on: app, username: "gh_classmate")
+        try await APIGitHubAccountLink(
+            userID: try classmate.requireID(), githubUserID: Self.classmates.ownerID, githubLogin: "classmate"
+        ).save(on: app.db)
+        _ = try await student()
+        let user = try #require(try await APIUser.query(on: app.db).filter(\.$username == "gh_student").first())
+        let req = makeTestRequest(on: app)
+        return (try await GitHubSubmissionAccess.resolve(userID: try user.requireID(), req: req), req)
+    }
+
+    @Test func theAccessIsResolvedForTheCallersOwnLink() async throws {
+        try await withApp(app) { _ in
+            let (access, _) = try await resolvedAccess()
+            #expect(access.githubUserID == Self.githubUserID)
+            #expect(access.link.githubLogin == "octo-student")
+            #expect(access.tokenAccountID == Self.githubUserID)
+        }
+    }
+
+    /// When the lookup by login misses, the token is made for the
+    /// installation that the lookup by account ID found (#2206).
+    @Test func theTokenIsMadeForTheInstallationFoundByAccountID() async throws {
+        useGitHub(installation: nil)
+        let tokenFor = NIOLockedValueBox<[Int64]>([])
+        app.githubRepoClient.createInstallationToken = { _, installationID in
+            tokenFor.withLockedValue { $0.append(installationID) }
+            return GitHubInstallationToken(token: "installation-token", expiresAt: Date().addingTimeInterval(3_600))
+        }
+        app.githubRepoClient.installationByAccountID = { _, accountID in
+            GitHubUserInstallation(
+                installationID: 77, accountID: accountID, accountLogin: "octo-student", accountType: "User")
+        }
+        try await withApp(app) { _ in
+            _ = try await resolvedAccess()
+            #expect(tokenFor.withLockedValue { $0 } == [77])
+        }
+    }
+
+    @Test func repositoriesAreListedByNameIgnoringCase() async throws {
+        let names = ["octo-student/zeta", "octo-student/Beta", "octo-student/alpha"]
+        app.githubRepoClient.repositories = { _ in
+            names.enumerated().map { index, name in
+                GitHubRepository(
+                    id: Int64(index), fullName: name, ownerID: Self.githubUserID, defaultBranch: "main")
+            }
+        }
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            let listed = try await access.ownedRepositories(req: req).map(\.fullName)
+            #expect(listed == ["octo-student/alpha", "octo-student/Beta", "octo-student/zeta"])
+        }
+    }
+
+    @Test func branchesAreListedInOrder() async throws {
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            #expect(try await access.branches(of: Self.owned, req: req) == ["dev", "main"])
+        }
+    }
+
+    @Test func aRefThatNamesNoCommitIsCommitNotFound() async throws {
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            await #expect(throws: GitHubSubmitError.commitNotFound) {
+                try await access.commit("no-such-branch", in: Self.owned, req: req)
+            }
+        }
+    }
+
+    @Test func theTarballIsAskedForWithTheTarCap() async throws {
+        let caps = NIOLockedValueBox<[Int]>([])
+        app.githubRepoClient.tarball = { _, _, _, cap in
+            caps.withLockedValue { $0.append(cap) }
+            return Data()
+        }
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            _ = try await access.tarball(of: Self.owned, sha: Self.sha, req: req)
+            #expect(caps.withLockedValue { $0 } == [GitHubTarball.maxTarBytes])
+        }
+    }
+
+    /// A transport error is `githubFailed`: the student sees one sentence,
+    /// not the detail of the error.
+    @Test func aTransportErrorIsGitHubFailed() async throws {
+        app.githubRepoClient.repositories = { _ in throw URLError(.timedOut) }
+        try await withApp(app) { _ in
+            let (access, req) = try await resolvedAccess()
+            await #expect(throws: GitHubSubmitError.githubFailed) {
+                try await access.ownedRepositories(req: req)
+            }
+        }
+    }
+
+    @Test func theInstallLinkEscapesTheSlug() async throws {
+        try await withApp(app) { _ in
+            let gitHubApp = APIGitHubApp()
+            gitHubApp.slug = "course app"
+            #expect(
+                GitHubSubmissionAccess.installURL(for: gitHubApp)
+                    == "https://github.com/apps/course%20app/installations/new")
         }
     }
 

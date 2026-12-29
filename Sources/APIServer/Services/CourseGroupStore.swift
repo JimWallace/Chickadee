@@ -10,7 +10,11 @@
 //     with the unique key (set, user); `setMembership` replaces the row.
 //   * Only a manual set is written by hand (`CourseGroupError.setNotEditable`),
 //     and only a synced set is written by the LEARN sync (`setNotSynced`).
-//   * A removed group keeps its row and loses its members.
+//   * A removed group keeps its row and loses its members, and its pending
+//     placements.
+//   * A pending student (a pre-enrolment) is never a member. The LEARN sync
+//     records their lab as a pending placement (`CourseGroupStore+Pending`),
+//     and their first sign-in turns it into a membership.
 //   * A membership names a person enrolled in the set's course when it is
 //     written. A membership of a person who later leaves the course stays,
 //     and every read that counts members counts enrolled students only.
@@ -217,19 +221,25 @@ enum CourseGroupStore {
     // MARK: - LEARN sync
 
     /// Sets where the course's group set reads its groups: made in Chickadee
-    /// (`manual`) or the LEARN Sections of the course offering
-    /// (`learnSections`). A course with no set gets one. The groups and the
+    /// (`manual`), the LEARN Sections of the course offering
+    /// (`learnSections`), or one LEARN group category (`learnGroups`, whose
+    /// D2L category ID is `externalID`). A course with no set gets one. The groups and the
     /// memberships stay as they are: a manual set keeps the groups that LEARN
     /// gave it, and a LEARN set changes at its next sync. A caller whose
     /// change succeeds ends the join placements (`endJoinPlacements`).
     @discardableResult
     static func setSource(
-        _ source: CourseGroupSource, courseID: UUID, on db: any Database
+        _ source: CourseGroupSource, externalID: String? = nil, courseID: UUID, on db: any Database
     ) async throws -> APICourseGroupSet {
         func apply(_ set: APICourseGroupSet) async throws -> APICourseGroupSet {
             set.sourceRaw = source.rawValue
-            set.externalID = nil
-            try await set.save(on: db)
+            set.externalID = externalID
+            try await db.transaction { tx in
+                try await set.save(on: tx)
+                // A pending placement is LEARN's word for the old source; the
+                // next sync of a synced source writes them again.
+                try await APIPendingGroupPlacement.query(on: tx).filter(\.$setID == set.requireID()).delete()
+            }
             return set
         }
         if let existing = try await sets(courseID: courseID, on: db).first { return try await apply(existing) }
@@ -267,6 +277,8 @@ enum CourseGroupStore {
     struct SyncResult: Equatable, Sendable {
         /// Students placed in a group.
         var placed = 0
+        /// Pending students (pre-enrolments) whose LEARN group was recorded.
+        var pendingPlaced = 0
         /// Groups made, and removed groups that LEARN lists again.
         var added = 0
         var renamed = 0
@@ -277,7 +289,8 @@ enum CourseGroupStore {
     /// id, and each student of `members` (user id to the external id of their
     /// group) is in that group, and every other person in none. A new group
     /// goes at the end, a renamed one takes the new name, and a removed one
-    /// that LEARN lists again comes back.
+    /// that LEARN lists again comes back. Quest's class-section names are
+    /// shortened ("1271-HLTH.230.101.1.LAB" to "Lab 101", `displayNames`).
     ///
     /// An active group made in Chickadee matches a LEARN group of the same
     /// name and takes its external id. A group that LEARN no longer lists loses its
@@ -286,9 +299,13 @@ enum CourseGroupStore {
     /// held a session keeps its row active, so its joins, its rankings and
     /// its students' class-goal bonus still count (`LabGoalGroups` reads
     /// active groups only).
+    ///
+    /// `pending` (pre-enrolment id to the external id of a group) replaces
+    /// every pending placement of the set in the same transaction
+    /// (`replacePendingPlacements`). A pending student is never a member.
     static func applySync(
-        _ remote: [SyncedGroup], members: [UUID: String], to set: APICourseGroupSet, now: Date,
-        on db: any Database
+        _ remote: [SyncedGroup], members: [UUID: String], pending: [UUID: String] = [:],
+        to set: APICourseGroupSet, now: Date, on db: any Database
     ) async throws -> SyncResult {
         guard set.source == .learnGroups || set.source == .learnSections else {
             throw CourseGroupError.setNotSynced
@@ -302,11 +319,20 @@ enum CourseGroupStore {
         // name, so a set that switches to LEARN keeps its labs, their sessions
         // and their joins. A removed one stays removed: a removed group counts
         // for nobody, and LEARN gets a new group instead.
+        let listedIDs = Set(remote.map(\.externalID))
+        let keptNames = existing.compactMap { group -> String? in
+            guard group.removedAt == nil, let id = group.externalID, !listedIDs.contains(id) else { return nil }
+            return group.name
+        }
+        let names = displayNames(for: remote, besides: keptNames)
         var madeHereByName = Dictionary(
             existing.filter { $0.externalID == nil && $0.removedAt == nil }.map { ($0.name.lowercased(), $0) },
             uniquingKeysWith: { first, _ in first })
         for item in remote where byExternalID[item.externalID] == nil {
-            guard let group = madeHereByName.removeValue(forKey: syncedName(item).lowercased()) else { continue }
+            let candidates = [names[item.externalID], syncedName(item)].compactMap { $0?.lowercased() }
+            guard let key = candidates.first(where: { madeHereByName[$0] != nil }),
+                let group = madeHereByName.removeValue(forKey: key)
+            else { continue }
             group.externalID = item.externalID
             byExternalID[item.externalID] = group
         }
@@ -321,13 +347,24 @@ enum CourseGroupStore {
                 .all()
                 .map(\.groupID))
         let toRemove = unlisted.filter { group in group.id.map { !heldSessions.contains($0) } ?? false }
+        // LEARN's order, not the short names': a Quest name sorts by section.
         let ordered = remote.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        let readSource = set.sourceRaw
+        let readExternalID = set.externalID
         return try await db.transaction { tx in
+            // The LEARN reads before this took seconds. A set that an
+            // instructor switched in that time (to manual, or to another
+            // category) is not written with what was read for its old source.
+            guard let fresh = try await APICourseGroupSet.find(setID, on: tx),
+                fresh.sourceRaw == readSource, fresh.externalID == readExternalID
+            else {
+                throw CourseGroupError.setNotSynced
+            }
             var result = SyncResult()
             var inSet = existing
             var groupIDByExternalID: [String: UUID] = [:]
             for item in ordered where groupIDByExternalID[item.externalID] == nil {
-                let name = syncedName(item)
+                let name = names[item.externalID] ?? syncedName(item)
                 let group: APICourseGroup
                 if let match = known[item.externalID] {
                     group = match
@@ -355,10 +392,33 @@ enum CourseGroupStore {
             }
             let assignments = members.compactMapValues { groupIDByExternalID[$0] }
             try await replaceMemberships(in: set, assignments: assignments, on: tx)
+            result.pendingPlaced = try await replacePendingPlacements(
+                inSet: setID, placements: pending.compactMapValues { groupIDByExternalID[$0] }, on: tx)
             set.lastSyncedAt = now
             try await set.save(on: tx)
             result.placed = assignments.count
             return result
+        }
+    }
+
+    /// The group name for each LEARN group, by external id. A Quest
+    /// class-section name is shortened ("Lab 101", `QuestGroupName`) unless
+    /// its short name is another listed group's short or LEARN name, or the
+    /// name of a group the set keeps after LEARN dropped it (`keptNames`), so
+    /// no two labs of the set share a name. Every other group keeps LEARN's
+    /// name, so one odd group does not change the others.
+    private static func displayNames(for remote: [SyncedGroup], besides keptNames: [String]) -> [String: String] {
+        let full = Dictionary(remote.map { ($0.externalID, syncedName($0)) }, uniquingKeysWith: { first, _ in first })
+        var shortCounts: [String: Int] = [:]
+        for name in full.values {
+            if let short = QuestGroupName.short(name) { shortCounts[short.lowercased(), default: 0] += 1 }
+        }
+        let taken = Set(full.values.map { $0.lowercased() } + keptNames.map { $0.lowercased() })
+        return full.mapValues { name in
+            guard let short = QuestGroupName.short(name), shortCounts[short.lowercased()] == 1,
+                !taken.contains(short.lowercased())
+            else { return name }
+            return short
         }
     }
 
@@ -377,6 +437,7 @@ enum CourseGroupStore {
     private static func markRemoved(_ group: APICourseGroup, now: Date, on db: any Database) async throws {
         let groupID = try group.requireID()
         try await APICourseGroupMembership.query(on: db).filter(\.$groupID == groupID).delete()
+        try await APIPendingGroupPlacement.query(on: db).filter(\.$groupID == groupID).delete()
         try await APIActivitySession.query(on: db)
             .filter(\.$groupID == groupID)
             .filter(\.$closedAt == nil)

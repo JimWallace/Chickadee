@@ -28,6 +28,12 @@ final class APICourseGroup: Model, Content, @unchecked Sendable {
     @Field(key: "sort_order")
     var sortOrder: Int
 
+    /// The Quest class number of the section that UW's Schedule of Classes
+    /// matched to this group's name ("Lab 103" is LAB 103), or nil when no
+    /// fetch matched it (docs/lab-groups.md, "Lab times").
+    @OptionalField(key: "class_number")
+    var classNumber: Int?
+
     /// When the group was removed. Nil while it is in use.
     @OptionalField(key: "removed_at")
     var removedAt: Date?

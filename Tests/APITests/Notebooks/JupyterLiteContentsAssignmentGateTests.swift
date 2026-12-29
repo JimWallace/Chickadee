@@ -205,6 +205,79 @@ import VaporTesting
         }
     }
 
+    /// A student who left the course still reads their own copy, but as
+    /// read-only: the write routes refuse an unenrolled student too.
+    @Test func anUnenrolledStudentReadsTheirCopyAsReadOnly() async throws {
+        try await withApp(app) { _ in
+            try await seed(visibility: .open)
+            try await APICourseEnrollment.query(on: app.db)
+                .filter(\.$userID == (try student.requireID())).delete()
+            let path = try folder(of: student) + "/assignment.ipynb"
+            try await app.asyncTest(.GET, "/jupyterlite/api/contents/\(path)") { res in
+                #expect(res.status == .ok)
+                let model = try JSONSerialization.jsonObject(with: Data(res.body.string.utf8)) as? [String: Any]
+                #expect(model?["writable"] as? Bool == false)
+            }
+        }
+    }
+
+    /// A path that starts in the student's folder and steps out of it with
+    /// `..` is refused, even when it lands in another user's folder.
+    @Test func aStudentCannotStepOutOfTheirFolder() async throws {
+        try await withApp(app) { _ in
+            try await seed(visibility: .open)
+            let studentRoot = "users/\(try #require(student.id).uuidString.lowercased())"
+            let taCopy = try folder(of: ta) + "/assignment.ipynb"
+            try await app.asyncTest(.GET, "/jupyterlite/api/contents/\(studentRoot)/../../\(taCopy)") { res in
+                #expect(res.status == .forbidden)
+                #expect(!res.body.string.contains("original"))
+            }
+        }
+    }
+
+    /// A lecture notebook (docs/lecture-notebooks.md): a setup with no
+    /// assignment row, named by a course content item.
+    private func seedLecture(published: Bool, enrolled: Bool) async throws -> String {
+        try await student.save(on: app.db)
+        let course = APICourse(code: "NOTE101", name: "Lecture Course")
+        try await course.save(on: app.db)
+        let courseID = try course.requireID()
+        let setupID = "setup_lecture"
+        try await APITestSetup(
+            id: setupID, manifest: Self.manifest, zipPath: setupZipPath, courseID: courseID
+        ).save(on: app.db)
+        if enrolled {
+            try await APICourseEnrollment(userID: try student.requireID(), courseID: courseID, role: .student)
+                .save(on: app.db)
+        }
+        let item = APICourseContentItem(
+            courseID: courseID, sortOrder: 0, title: "Lecture 1", kind: .notebook, isPublished: published)
+        item.lectureTestSetupID = setupID
+        try await item.save(on: app.db)
+        let dir = "users/\(try #require(student.id).uuidString.lowercased())/\(setupID)"
+        try FileManager.default.createDirectory(atPath: filesDir + dir, withIntermediateDirectories: true)
+        try Data("original".utf8).write(to: URL(fileURLWithPath: filesDir + dir + "/lecture.ipynb"))
+        return dir + "/lecture.ipynb"
+    }
+
+    /// A student writes their copy of a lecture notebook only while they are
+    /// enrolled and the item is published. An unpublished item answers as if
+    /// it does not exist.
+    @Test(arguments: [
+        (true, true, HTTPStatus.ok),
+        (false, true, .notFound),
+        (true, false, .forbidden),
+    ])
+    func aStudentWritesALectureNotebookCopyOnlyWhileEnrolledAndPublished(
+        published: Bool, enrolled: Bool, expected: HTTPStatus
+    ) async throws {
+        try await withApp(app) { _ in
+            let path = try await seedLecture(published: published, enrolled: enrolled)
+            try await put(path, expecting: expected)
+            #expect(try contents(path) == (expected == .ok ? "changed" : "original"))
+        }
+    }
+
     /// Course staff are not under the storage quota: their copies keep outputs.
     @Test func courseStaffAreNotUnderTheStorageQuota() async throws {
         try await withApp(app) { _ in

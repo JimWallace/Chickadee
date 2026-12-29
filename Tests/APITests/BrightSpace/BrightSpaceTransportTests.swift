@@ -45,6 +45,12 @@ import Testing
         #expect(base == "GET&/d2l/api/lp/1.47/users/whoami&1700000000")
     }
 
+    /// A path with a malformed percent escape cannot be decoded. It is signed
+    /// as it is, not as an empty path.
+    @Test func valencePath_keepsAnUndecodablePath() {
+        #expect(valencePath(of: "https://h/d2l/a%zz/b") == "/d2l/a%zz/b")
+    }
+
     // MARK: - Pagination (bookmark convention)
 
     @Test func nextPageURL_bookmarkConvention_followsWhileMoreItems() {
@@ -100,6 +106,34 @@ import Testing
                 == "https://h/d2l/api/x")
     }
 
+    /// A `PagingInfo` block decides alone, even when it has only one of its
+    /// two fields: a `Next` beside it is not followed, and a bookmark without
+    /// `HasMoreItems: true` ends the list.
+    @Test func nextPageURL_aPartialPagingInfoEndsTheList() {
+        #expect(
+            valenceNextPageURL(
+                firstPageURL: "https://h/x", baseURL: "https://h",
+                pagingBookmark: nil, pagingHasMore: false, next: "/d2l/api/x") == nil)
+        #expect(
+            valenceNextPageURL(
+                firstPageURL: "https://h/x", baseURL: "https://h",
+                pagingBookmark: "abc", pagingHasMore: nil, next: nil) == nil)
+    }
+
+    /// An empty `Next` ends the list, and an absolute `http://` `Next` is
+    /// used as it is.
+    @Test func nextPageURL_emptyNextEndsAndHTTPNextIsAbsolute() {
+        #expect(
+            valenceNextPageURL(
+                firstPageURL: "https://h/x", baseURL: "https://h",
+                pagingBookmark: nil, pagingHasMore: nil, next: "") == nil)
+        #expect(
+            valenceNextPageURL(
+                firstPageURL: "https://h/x", baseURL: "https://h",
+                pagingBookmark: nil, pagingHasMore: nil, next: "http://h/d2l/api/x")
+                == "http://h/d2l/api/x")
+    }
+
     @Test func nextPageURL_singlePage_isNil() {
         // No PagingInfo and no Next (e.g. a plain object) → no further pages.
         #expect(
@@ -149,6 +183,14 @@ import Testing
         #expect(env.elements.map(\.id) == [7])
         #expect(env.pagingInfo == nil)
         #expect(env.next == "/d2l/api/x?bookmark=z")
+    }
+
+    /// `elements` reads `Items` before `Objects`, so an envelope that carries
+    /// both lists gives the `Items` elements.
+    @Test func pagedEnvelope_withBothListsUsesItems() throws {
+        let json = #"{ "Items": [1], "Objects": [2] }"#
+        let env = try JSONDecoder().decode(ValencePagedEnvelope<Int>.self, from: Data(json.utf8))
+        #expect(env.elements == [1])
     }
 
     // MARK: - Clock-skew error parse

@@ -149,8 +149,9 @@ import VaporTesting
             #expect(table.points(for: f.grace) == 2)
             #expect(table.points(for: UUID()) == 0, "a student in no lab earns no lab bonus")
 
-            let views = try await loadClassGoalViews(
+            let snapshots = try await LabGoalGroups.snapshots(
                 testSetupID: setupID, props: f.props, userID: f.ada, on: app.db)
+            let views = classGoalViews(goals: f.props.achievements.filter(\.isClassGoal), snapshots: snapshots)
             #expect(views.map(\.progressPercent) == [50])
 
             // The LEARN and LTI push: both passed, so each earns the suite
@@ -172,6 +173,21 @@ import VaporTesting
             let labs = try await LabGoalGroups.byStudent(assignment: f.assignment, on: app.db)
             #expect(labs[f.ada] == nil, "a removed lab's join and membership do not count")
             #expect(labs[f.alan] == f.labB)
+        }
+    }
+
+    /// Staff removed ben from Lab 101's session. A removed join is not a
+    /// join, and the removal undid the group placement that his join made, so
+    /// he is in no lab. ada's join still counts.
+    @Test func aStudentRemovedFromTheSessionIsInNoLab() async throws {
+        try await withApp(app) { _ in
+            let f = try await fixture()
+            let session = try #require(
+                try await APIActivitySession.query(on: app.db).filter(\.$groupID == f.labA).first())
+            #expect(try await ActivitySessionStore.remove(userID: f.ben, from: session, on: app.db))
+            let labs = try await LabGoalGroups.byStudent(assignment: f.assignment, on: app.db)
+            #expect(labs[f.ben] == nil, "a removed join does not count")
+            #expect(labs[f.ada] == f.labA)
         }
     }
 

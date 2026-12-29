@@ -79,4 +79,26 @@ import Testing
         #expect(refusal("\n\n") == .emptyFile)
         #expect(refusal("username,group\n") == .emptyFile)
     }
+
+    /// The Groups tab shows the refusal's sentence, so each one must tell the
+    /// instructor what to fix. A conflict names the students, and at most ten.
+    @Test func eachRefusalSaysWhatToFix() throws {
+        let rows = (1...12).map { "s\($0),Lab 101\ns\($0),Lab 102" }.joined(separator: "\n")
+        let conflict = try #require(refusal(rows))
+        #expect(conflict == .conflictingRows(usernames: (1...10).map { "s\($0)" }))
+        #expect(
+            conflict.description
+                == "The file puts these students in two groups: s1, s2, s3, s4, s5, s6, s7, s8, s9, s10.")
+        #expect(refusal("\n")?.description == "The file has no rows.")
+        #expect(refusal("ada\n")?.description == "The file needs a username column and a group column.")
+        #expect(CourseGroupError.unreadableFile.description == "The file is not a readable CSV file.")
+    }
+
+    /// A group name longer than a stored group name can be is cut, not refused:
+    /// a LEARN export is not the instructor's to edit.
+    @Test func aLongGroupNameIsCutToTheLimit() throws {
+        let long = String(repeating: "x", count: CourseGroupStore.nameLimit + 5)
+        let parsed = try parse("ada,\(long)\n")
+        #expect(parsed.groupByUsername["ada"]?.count == CourseGroupStore.nameLimit)
+    }
 }

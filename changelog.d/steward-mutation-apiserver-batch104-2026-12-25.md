@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 104).** New tests check the active-course resolution of a request and the starter run of a validation. The session keeps the active course when a course that sorts first is added, a new session starts from the first course, and each course tab carries its role, term and URL key. A new auto course is active on the first request, an archived auto course enrols nobody, and the course-aware context draws a missing bird. A save removes only its own setup's queued starter run and that run's grading copy, `latest` reads the newest result of the newest complete starter run, and the reason a starter did not run falls back to a fixed sentence when the text has no non-blank first line. No behaviour changes.

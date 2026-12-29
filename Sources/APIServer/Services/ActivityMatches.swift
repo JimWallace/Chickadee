@@ -86,16 +86,7 @@ func latestStudentSubmissionsByUser(
     let students = Array(studentSet)
     guard !students.isEmpty else { return [:] }
     guard let sql = db as? (any SQLDatabase) else {
-        let candidates = try await APISubmission.query(on: db)
-            .filter(\.$testSetupID == setupID)
-            .filter(\.$kind == APISubmission.Kind.student)
-            .filter(\.$status == SubmissionStatus.complete.rawValue)
-            .filter(\.$userID ~~ students)
-            .sort(\.$submittedAt, .descending)
-            .all()
-        return latestStudentSubmissions(from: candidates, students: studentSet).compactMapValues {
-            LatestStudentSubmission($0)
-        }
+        throw AppError.internalFailure(reason: "The latest student submissions read needs a SQL database.")
     }
     // One statement picks the newest per student and reads the five columns
     // the readers use: the claim path runs this per job, and a setup's
@@ -301,21 +292,8 @@ func voidCompletedMatrixRows(submissionID: String, on db: any Database) async th
 /// - A **loss to the current champion** counts one defence.
 /// - Only a `.student` in the setup's own course can hold the hill, so a
 ///   staff validation run completes its row and changes nothing.
-func recordActivityMatch(
-    testSetupID: String,
-    userID: UUID,
-    submissionID: String,
-    outcomes: [TestOutcome],
-    matches: [MatchReport]? = nil,
-    on db: any Database
-) async throws {
-    guard let setup = try await APITestSetup.find(testSetupID, on: db) else { return }
-    try await recordActivityMatch(
-        setup: setup, userID: userID, submissionID: submissionID, outcomes: outcomes, matches: matches, on: db)
-}
-
-/// `recordActivityMatch(testSetupID:…)` for a caller that has already loaded
-/// the setup: the result path reads it once for every effect.
+///
+/// Takes the loaded setup: the result path reads it once for every effect.
 func recordActivityMatch(
     setup: APITestSetup,
     userID: UUID,

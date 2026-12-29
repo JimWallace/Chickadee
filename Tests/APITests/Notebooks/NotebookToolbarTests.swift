@@ -51,6 +51,20 @@ import Testing
         #expect(menu.lowerBound < submit.lowerBound)
     }
 
+    /// The due line renders through `DueDate`: the absolute time, an empty
+    /// relative span for `relative-time.js`, and the extension note.
+    @Test func theDueLineIsADueDateWithItsNote() {
+        var body = ElementaryPageFixtures.notebookBody(.init(showSubmit: true))
+        body.assignmentTitle = "Lab 4: Loops"
+        body.dueLabel = "Thu Oct 23, 23:59"
+        body.dueISO = "2026-10-24T03:59:00Z"
+        body.dueNote = "(extension)"
+        let html = body.render()
+        #expect(html.contains("Due Thu Oct 23, 23:59"))
+        #expect(html.contains(#"<span class="due-relative js-relative-time" data-iso="2026-10-24T03:59:00Z"></span>"#))
+        #expect(html.contains(#"<span class="card-meta">(extension)</span>"#))
+    }
+
     @Test func aReadOnlyNotebookHasNoEditButtons() {
         let html = render(.init(isClosed: true, isReadOnly: true))
         #expect(!html.contains("notebook:run-all-cells"))

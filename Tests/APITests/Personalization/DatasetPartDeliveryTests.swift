@@ -37,7 +37,7 @@ import VaporTesting
                 zipPath: app.testSetupsDirectory + "\(setupID).zip", courseID: courseID)
             try await setup.save(on: app.db)
             let assignment = APIAssignment(
-                testSetupID: setupID, title: "Parts Lab", dueAt: nil, isOpen: true, courseID: courseID)
+                testSetupID: setupID, title: "Parts Lab", dueAt: nil, visibility: .open, courseID: courseID)
             try await assignment.save(on: app.db)
             let assignmentID = try assignment.requireID()
 
@@ -77,5 +77,31 @@ import VaporTesting
             #expect(targets[0] != targets[1], "two students dealt in turn hold different parts")
             #expect(try String(contentsOfFile: sharedDir + "cases.csv", encoding: .utf8) == Self.pool)
         }
+    }
+
+    /// The parts that a sweep keeps are those of each partition whose source
+    /// is present. A file delivered whole has no parts, so it adds no
+    /// fingerprint.
+    @Test func onlyAPresentPartitionHasACurrentFingerprint() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("chickadee-ds-fingerprints-\(UUID().uuidString)").path
+        defer { try? fm.removeItem(atPath: root) }
+        let sharedDir = root + "/shared/"
+        try fm.createDirectory(atPath: sharedDir, withIntermediateDirectories: true)
+        try Self.pool.write(toFile: sharedDir + "cases.csv", atomically: true, encoding: .utf8)
+        try Self.pool.write(toFile: sharedDir + "notes.csv", atomically: true, encoding: .utf8)
+
+        let partition = DatasetSpec(file: "cases.csv", kind: .partition, partCount: 2)
+        let whole = DatasetSpec(file: "notes.csv")
+        let absent = DatasetSpec(file: "missing.csv", kind: .partition, partCount: 2)
+        #expect(partition.deliveryMode == .perPart)
+        #expect(whole.deliveryMode == .shared)
+
+        let targets = DatasetLinkTargets(
+            sharedDir: sharedDir, partsRoot: root + "/dataset-parts/", setupID: "setup_ds_fingerprints",
+            dealNumber: 0, holdsNoPartYet: false)
+        let expected = try #require(
+            DatasetPartStore.fingerprint(spec: partition, sourcePath: sharedDir + "cases.csv"))
+        #expect(targets.currentFingerprints(of: [partition, whole, absent]) == [expected])
     }
 }

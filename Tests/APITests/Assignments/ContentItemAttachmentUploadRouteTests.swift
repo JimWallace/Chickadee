@@ -3,13 +3,16 @@
 // The web content-item handlers (CourseAdminRoutes+ContentItems) on paths that
 // ContentItemRoutesTests does not walk: a multipart upload of hosted
 // attachments (stored, refused by type, empty part ignored), a malformed or
-// unknown item or attachment id, the URL rule on an edit, and the course scope
-// of a write (an instructor of one course cannot edit another course's item).
+// unknown item or attachment id, the URL rule on an edit, the course scope
+// of a write (an instructor of one course cannot edit another course's item),
+// the cleanup after a file write fails, the add-lecture-notebook form and a
+// reorder by an admin who has no active course.
 
 import Core
 import Fluent
 import Foundation
 import Testing
+import Vapor
 import VaporTesting
 
 @testable import APIServer
@@ -24,35 +27,15 @@ import VaporTesting
 
     // MARK: - Helpers
 
-    /// One part of a multipart body: a plain field, or a file when
-    /// `filename` is set.
-    private struct Part {
-        let name: String
-        let value: Data
-        var filename: String?
+    // swiftlint:disable large_tuple
+    /// One uploaded file part. The route stores attachment bytes as sent, so
+    /// every part is `application/octet-stream`.
+    private static func file(
+        _ name: String, _ filename: String, _ data: Data
+    ) -> (name: String, filename: String, contentType: String, data: Data) {
+        (name, filename, "application/octet-stream", data)
     }
-
-    private static func field(_ name: String, _ value: String) -> Part {
-        Part(name: name, value: Data(value.utf8))
-    }
-
-    private static func multipartBody(_ parts: [Part], boundary: String) -> ByteBuffer {
-        var buffer = ByteBufferAllocator().buffer(capacity: 1024)
-        for part in parts {
-            buffer.writeString("--\(boundary)\r\n")
-            if let filename = part.filename {
-                buffer.writeString(
-                    "Content-Disposition: form-data; name=\"\(part.name)\"; filename=\"\(filename)\"\r\n")
-                buffer.writeString("Content-Type: application/octet-stream\r\n\r\n")
-            } else {
-                buffer.writeString("Content-Disposition: form-data; name=\"\(part.name)\"\r\n\r\n")
-            }
-            buffer.writeBytes(part.value)
-            buffer.writeString("\r\n")
-        }
-        buffer.writeString("--\(boundary)--\r\n")
-        return buffer
-    }
+    // swiftlint:enable large_tuple
 
     /// An instructor of a new `.auto` course with an active course and a
     /// fresh CSRF token. Returns the course id, the token and the cookie.
@@ -76,20 +59,15 @@ import VaporTesting
     }
 
     private func postMultipart(
-        _ path: String, parts: [Part], cookie: String
+        _ path: String, fields: [(String, String)],
+        // swiftlint:disable:next large_tuple
+        files: [(name: String, filename: String, contentType: String, data: Data)] = [],
+        cookie: String
     ) async throws -> HTTPStatus {
-        let boundary = "content-upload-\(UUID().uuidString)"
-        var status = HTTPStatus.internalServerError
-        try await app.asyncTest(
-            .POST, path,
-            beforeRequest: { req in
-                req.headers.add(name: .cookie, value: cookie)
-                req.headers.contentType = HTTPMediaType(
-                    type: "multipart", subType: "form-data", parameters: ["boundary": boundary])
-                req.body = .init(buffer: Self.multipartBody(parts, boundary: boundary))
-            },
-            afterResponse: { res in status = res.status })
-        return status
+        try await postMultipartForm(
+            path, cookie: cookie, fields: fields, files: files,
+            boundary: "content-upload-\(UUID().uuidString)", on: app
+        ).status
     }
 
     private func postForm(_ path: String, fields: [String: String], cookie: String) async throws -> HTTPStatus {
@@ -104,11 +82,11 @@ import VaporTesting
         return status
     }
 
-    private func editParts(token: String, url: String = "https://example.com") -> [Part] {
+    private func editFields(token: String, url: String = "https://example.com") -> [(String, String)] {
         [
-            Self.field("_csrf", token), Self.field("title", "Reading"), Self.field("kind", "link"),
-            Self.field("linkLabels[]", "Site"), Self.field("linkURLs[]", url),
-            Self.field("isPublished", "true"),
+            ("_csrf", token), ("title", "Reading"), ("kind", "link"),
+            ("linkLabels[]", "Site"), ("linkURLs[]", url),
+            ("isPublished", "true"),
         ]
     }
 
@@ -120,11 +98,11 @@ import VaporTesting
             let pdf = Data("%PDF-1.4 reading\n".utf8)
             let status = try await postMultipart(
                 "/instructor/content-items",
-                parts: [
-                    Self.field("_csrf", session.token), Self.field("title", "Week 1 notes"),
-                    Self.field("kind", "document"), Self.field("isPublished", "true"),
-                    Part(name: "attachmentFiles", value: pdf, filename: "notes.pdf"),
+                fields: [
+                    ("_csrf", session.token), ("title", "Week 1 notes"),
+                    ("kind", "document"), ("isPublished", "true"),
                 ],
+                files: [Self.file("attachmentFiles", "notes.pdf", pdf)],
                 cookie: session.cookie)
             #expect(status == .seeOther)
 
@@ -140,6 +118,30 @@ import VaporTesting
             #expect(attachment.sortOrder == 1)
             let onDisk = ContentAttachmentStore.path(app, itemID: itemID, attachmentID: attachment.id)
             #expect(FileManager.default.contents(atPath: onDisk) == pdf)
+        }
+    }
+
+    /// A create with a refused file returns 400 and keeps no item: the
+    /// uploads are checked before the item is saved (#3214).
+    @Test func aCreateWithARefusedFileKeepsNoItem() async throws {
+        try await withApp(app) { _ in
+            let session = try await instructorSession(code: "CIU_CREATE_BAD", username: "ciu_create_bad")
+            let status = try await postMultipart(
+                "/instructor/content-items",
+                fields: [
+                    ("_csrf", session.token), ("title", "Week 2 notes"),
+                    ("kind", "document"), ("isPublished", "true"),
+                ],
+                files: [
+                    Self.file("attachmentFiles[]", "ok.txt", Data("ok".utf8)),
+                    Self.file("attachmentFiles[]", "setup.exe", Data("MZ".utf8)),
+                ],
+                cookie: session.cookie)
+            #expect(status == .badRequest)
+
+            let items = try await APICourseContentItem.query(on: app.db)
+                .filter(\.$courseID == session.courseID).all()
+            #expect(items.isEmpty)
         }
     }
 
@@ -159,9 +161,10 @@ import VaporTesting
             // the brackets decodes to the last file only (see the PR body).
             let status = try await postMultipart(
                 "/instructor/content-items/\(itemID.uuidString)/edit",
-                parts: editParts(token: session.token) + [
-                    Part(name: "attachmentFiles[]", value: Data("a,b\n1,2\n".utf8), filename: "data.csv"),
-                    Part(name: "attachmentFiles[]", value: Data("# Notes\n".utf8), filename: "notes.md"),
+                fields: editFields(token: session.token),
+                files: [
+                    Self.file("attachmentFiles[]", "data.csv", Data("a,b\n1,2\n".utf8)),
+                    Self.file("attachmentFiles[]", "notes.md", Data("# Notes\n".utf8)),
                 ],
                 cookie: session.cookie)
             #expect(status == .seeOther)
@@ -181,9 +184,10 @@ import VaporTesting
             // One good file and one bad one: the whole batch is checked first.
             let status = try await postMultipart(
                 "/instructor/content-items/\(itemID.uuidString)/edit",
-                parts: editParts(token: session.token) + [
-                    Part(name: "attachmentFiles[]", value: Data("ok".utf8), filename: "ok.txt"),
-                    Part(name: "attachmentFiles[]", value: Data("MZ".utf8), filename: "setup.exe"),
+                fields: editFields(token: session.token),
+                files: [
+                    Self.file("attachmentFiles[]", "ok.txt", Data("ok".utf8)),
+                    Self.file("attachmentFiles[]", "setup.exe", Data("MZ".utf8)),
                 ],
                 cookie: session.cookie)
             #expect(status == .badRequest)
@@ -204,9 +208,8 @@ import VaporTesting
             // An untouched file input posts a part with no bytes.
             let status = try await postMultipart(
                 "/instructor/content-items/\(itemID.uuidString)/edit",
-                parts: editParts(token: session.token) + [
-                    Part(name: "attachmentFiles", value: Data(), filename: "")
-                ],
+                fields: editFields(token: session.token),
+                files: [Self.file("attachmentFiles", "", Data())],
                 cookie: session.cookie)
             #expect(status == .seeOther)
 
@@ -226,7 +229,7 @@ import VaporTesting
 
             let status = try await postMultipart(
                 "/instructor/content-items/\(itemID.uuidString)/edit",
-                parts: editParts(token: session.token, url: url), cookie: session.cookie)
+                fields: editFields(token: session.token, url: url), cookie: session.cookie)
             #expect(status == .badRequest)
 
             let reloaded = try #require(try await APICourseContentItem.find(itemID, on: app.db))
@@ -284,7 +287,7 @@ import VaporTesting
 
             let edit = try await postMultipart(
                 "/instructor/content-items/\(foreignID.uuidString)/edit",
-                parts: editParts(token: session.token), cookie: session.cookie)
+                fields: editFields(token: session.token), cookie: session.cookie)
             #expect(edit == .forbidden || edit == .notFound)
             let delete = try await postForm(
                 "/instructor/content-items/\(foreignID.uuidString)/delete",
@@ -293,6 +296,165 @@ import VaporTesting
 
             let reloaded = try #require(try await APICourseContentItem.find(foreignID, on: app.db))
             #expect(reloaded.title == "Theirs")
+        }
+    }
+
+    // MARK: - A failed file write on create
+
+    /// The upload passes the checks, but the file cannot be written. The
+    /// create is all or nothing, so the new item is removed again.
+    @Test func aCreateWhoseFileWriteFailsKeepsNoItem() async throws {
+        try await withApp(app) { _ in
+            let session = try await instructorSession(code: "CIU_WRITE_FAIL", username: "ciu_write_fail")
+            // A regular file where the attachments directory should be, so
+            // the item directory under it cannot be made.
+            let blocker = NSTemporaryDirectory() + "ciu-blocker-\(UUID().uuidString)"
+            #expect(FileManager.default.createFile(atPath: blocker, contents: Data("x".utf8)))
+            defer { try? FileManager.default.removeItem(atPath: blocker) }
+            app.contentFilesDirectory = blocker + "/"
+
+            let status = try await postMultipart(
+                "/instructor/content-items",
+                fields: [
+                    ("_csrf", session.token), ("title", "Week 3 notes"),
+                    ("kind", "document"), ("isPublished", "true"),
+                ],
+                files: [Self.file("attachmentFiles", "notes.txt", Data("notes".utf8))],
+                cookie: session.cookie)
+            #expect(status != .seeOther)
+
+            let items = try await APICourseContentItem.query(on: app.db)
+                .filter(\.$courseID == session.courseID).all()
+            #expect(items.isEmpty)
+        }
+    }
+
+    // MARK: - Add a lecture notebook
+
+    private func lectureFields(
+        token: String, language: String?, sectionID: UUID? = nil, isPublished: String? = nil
+    ) -> [(String, String)] {
+        var fields = [("_csrf", token), ("title", "Lecture 4: Joins")]
+        if let language { fields.append(("language", language)) }
+        if let sectionID { fields.append(("sectionID", sectionID.uuidString)) }
+        if let isPublished { fields.append(("isPublished", isPublished)) }
+        return fields
+    }
+
+    private func lectures(in courseID: UUID) async throws -> [APICourseContentItem] {
+        try await APICourseContentItem.query(on: app.db).filter(\.$courseID == courseID).all()
+    }
+
+    private func notebookText(of item: APICourseContentItem) async throws -> String {
+        let setupID = try #require(item.lectureTestSetupID)
+        let setup = try #require(try await APITestSetup.find(setupID, on: app.db))
+        return try String(contentsOfFile: try #require(setup.notebookPath), encoding: .utf8)
+    }
+
+    /// With no file, the form makes a blank notebook in the chosen section.
+    /// A lecture is hidden unless the form says to show it.
+    @Test func theLectureFormMakesAHiddenBlankNotebookInTheSection() async throws {
+        try await withApp(app) { _ in
+            let session = try await instructorSession(code: "CIU_LECTURE", username: "ciu_lecture")
+            let section = APICourseSection(name: "Lectures", sortOrder: 1, courseID: session.courseID)
+            try await section.save(on: app.db)
+            let sectionID = try section.requireID()
+
+            let status = try await postMultipart(
+                "/instructor/content-items/lecture",
+                fields: lectureFields(token: session.token, language: "python", sectionID: sectionID),
+                cookie: session.cookie)
+            #expect(status == .seeOther)
+
+            let item = try #require(try await lectures(in: session.courseID).first)
+            #expect(item.kind == .notebook)
+            #expect(item.title == "Lecture 4: Joins")
+            #expect(item.sectionID == sectionID)
+            #expect(item.isPublished == false)
+            #expect(try await notebookText(of: item).contains("Lecture 4: Joins"))
+        }
+    }
+
+    @Test func theLectureFormStoresAnUploadedNotebook() async throws {
+        try await withApp(app) { _ in
+            let session = try await instructorSession(code: "CIU_LECTURE_UP", username: "ciu_lecture_up")
+            let cells = #"[{"cell_type":"markdown","metadata":{},"source":["Uploaded marker 4417"]}]"#
+            let notebook = Data(#"{"cells":\#(cells),"metadata":{},"nbformat":4,"nbformat_minor":5}"#.utf8)
+
+            let status = try await postMultipart(
+                "/instructor/content-items/lecture",
+                fields: lectureFields(token: session.token, language: "python", isPublished: "true"),
+                files: [Self.file("notebookFile", "lecture.ipynb", notebook)],
+                cookie: session.cookie)
+            #expect(status == .seeOther)
+
+            let item = try #require(try await lectures(in: session.courseID).first)
+            #expect(item.isPublished)
+            #expect(try await notebookText(of: item).contains("Uploaded marker 4417"))
+        }
+    }
+
+    /// The language has no default, and it must have an editor kernel.
+    @Test func theLectureFormRefusesAMissingUnknownOrKernelessLanguage() async throws {
+        try await withApp(app) { _ in
+            let session = try await instructorSession(code: "CIU_LECTURE_LANG", username: "ciu_lecture_lang")
+            let kerneless = try #require(AssignmentLanguage.allCases.first { !LectureNotebookService.hasEditor($0) })
+            for language in [nil, "cobol", kerneless.rawValue] {
+                let status = try await postMultipart(
+                    "/instructor/content-items/lecture",
+                    fields: lectureFields(token: session.token, language: language), cookie: session.cookie)
+                #expect(status == .badRequest, "language \(language ?? "absent")")
+            }
+            #expect(try await lectures(in: session.courseID).isEmpty)
+            #expect(try await APITestSetup.query(on: app.db).count() == 0)
+        }
+    }
+
+    @Test func theLectureFormRefusesAFileThatIsNotANotebook() async throws {
+        try await withApp(app) { _ in
+            let session = try await instructorSession(code: "CIU_LECTURE_BAD", username: "ciu_lecture_bad")
+            let status = try await postMultipart(
+                "/instructor/content-items/lecture",
+                fields: lectureFields(token: session.token, language: "python"),
+                files: [Self.file("notebookFile", "lecture.ipynb", Data("not json".utf8))],
+                cookie: session.cookie)
+            #expect(status == .badRequest)
+            #expect(try await lectures(in: session.courseID).isEmpty)
+            #expect(try await APITestSetup.query(on: app.db).count() == 0)
+        }
+    }
+
+    // MARK: - Reorder with no active course
+
+    /// An admin passes the staff gate with no active course. The reorder
+    /// then has no course to act on: it answers 200 and changes nothing,
+    /// not even the items of an archived course.
+    @Test func aReorderByAnAdminWithNoActiveCourseChangesNothing() async throws {
+        try await withApp(app) { _ in
+            let archived = try await makeTestCourse(on: app, code: "CIU_ARCHIVED", archived: true)
+            let first = try await makeItem(courseID: try archived.requireID(), title: "First")
+            let second = APICourseContentItem(
+                courseID: try archived.requireID(), sectionID: nil, sortOrder: 2, title: "Second",
+                kind: .link, links: [ContentLink(label: "Site", url: "https://example.com")], isPublished: true)
+            try await second.save(on: app.db)
+            let cookie = try await loginUser(username: "ciu_admin", password: "pw", role: "admin", on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/", cookie: cookie, on: app)
+            let ids = [try second.requireID(), try first.requireID()].map { "\"\($0.uuidString)\"" }
+
+            var status = HTTPStatus.internalServerError
+            try await app.asyncTest(
+                .POST, "/instructor/content-items/reorder",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    req.headers.add(name: "x-csrf-token", value: csrf)
+                    req.headers.contentType = .json
+                    req.body = ByteBuffer(string: #"{"itemIDs":["# + ids.joined(separator: ",") + "]}")
+                },
+                afterResponse: { res in status = res.status })
+            #expect(status == .ok)
+
+            #expect(try #require(try await APICourseContentItem.find(first.id, on: app.db)).sortOrder == 1)
+            #expect(try #require(try await APICourseContentItem.find(second.id, on: app.db)).sortOrder == 2)
         }
     }
 }

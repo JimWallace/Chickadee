@@ -9,10 +9,13 @@
 //   support files are still linked;
 // - a shared dataset that cannot be linked fails the pass, which is logged,
 //   and the next visit links it;
+// - a course seed that cannot be read leaves the student's dataset copy as
+//   it is (this path logs nothing), and the next visit writes the cohort rows;
 // - an expression that the evaluator cannot evaluate leaves its placeholder,
 //   keeps the literal values, and is logged.
 
 import ChickadeeTestSupport
+import Core
 import Fluent
 import Foundation
 import Logging
@@ -109,6 +112,54 @@ import VaporTesting
             await visit()
             #expect(linkTarget(studentDir + "/whole.csv") == sharedDir + "whole.csv")
             #expect(capture.messages(containing: "Dataset materialization failed").count == 1)
+        }
+    }
+
+    /// A course-scoped dataset needs the student's course seed. When the seed
+    /// cannot be read, the pass stops before it writes: the copy the student
+    /// holds stays as it is, rather than rows the student does not hold. The
+    /// failure is not recorded as a current copy, so the next visit writes
+    /// the rows.
+    @Test func aCourseSeedThatCannotBeReadLeavesTheDatasetCopyAsItIs() async throws {
+        try await withTestApp(prefix: "chickadee-wc-dsseedfail") { app in
+            let course = try await makeTestCourse(on: app, code: "WCQ101")
+            let courseID = try course.requireID()
+            let user = try await makeTestUser(on: app, username: "wc_dsseedfail_student")
+            let userID = try user.requireID()
+
+            let setupID = "setup_wc_dsseedfail"
+            let setup = APITestSetup(
+                id: setupID,
+                manifest: """
+                    {"schemaVersion":1,"requiredFiles":[],"testSuites":[],"timeLimitSeconds":10,\
+                    "datasets":[{"file":"cases.csv","sampleSize":2,"source":{"slug":"cases","version":1},\
+                    "scope":"course"}]}
+                    """,
+                zipPath: app.testSetupsDirectory + "\(setupID).zip", courseID: courseID)
+            try await setup.save(on: app.db)
+            #expect(setup.decodedManifest()?.hasCourseScopedDatasets == true, "The fixture reads a course seed")
+            try await makeTestAssignment(on: app, testSetupID: setupID, courseID: courseID)
+
+            let fm = FileManager.default
+            let sharedDir = app.testSetupsDirectory + "shared/\(setupID)/"
+            try fm.createDirectory(atPath: sharedDir, withIntermediateDirectories: true)
+            try "id\n1\n2\n3\n4\n".write(toFile: sharedDir + "cases.csv", atomically: true, encoding: .utf8)
+
+            let studentDir = app.testSetupsDirectory + "student-wc-dsseedfail"
+            try fm.createDirectory(atPath: studentDir, withIntermediateDirectories: true)
+            let held = "id\nheld\n"
+            try held.write(toFile: studentDir + "/cases.csv", atomically: true, encoding: .utf8)
+
+            let refusing = ForwardingTestDatabase(base: app.db) { $0.schema == APICoursePersonalizationSeed.schema }
+            await writeDatasetFiles(
+                setup: setup, userID: userID, studentDir: studentDir, on: refusing, application: app)
+            #expect(try String(contentsOfFile: studentDir + "/cases.csv", encoding: .utf8) == held)
+
+            await writeDatasetFiles(
+                setup: setup, userID: userID, studentDir: studentDir, on: app.db, application: app)
+            let rows = try String(contentsOfFile: studentDir + "/cases.csv", encoding: .utf8)
+            #expect(rows != held)
+            #expect(rows.split(separator: "\n").count == 3, "header plus two sampled rows")
         }
     }
 

@@ -74,16 +74,11 @@ import VaporTesting
     }
 
     private func seed(scope: String, key: String, count: Int, at date: Date) async throws {
-        for _ in 0..<count {
-            try await LoginAttempt(scope: scope, attemptKey: key, occurredAt: date).create(on: app.db)
-        }
+        try await seedLoginAttempts(scope: scope, key: key, count: count, at: date, on: app.db)
     }
 
     private func attemptCount(scope: String, key: String) async throws -> Int {
-        try await LoginAttempt.query(on: app.db)
-            .filter(\.$scope == scope)
-            .filter(\.$attemptKey == key)
-            .count()
+        try await loginAttemptCount(scope: scope, key: key, on: app.db)
     }
 
     private func makeAccount(_ username: String, password: String) async throws -> APIUser {
@@ -292,6 +287,24 @@ import VaporTesting
             await LoginAttemptService.purgeStale(db: app.db, lockoutWindowSeconds: 900, logger: app.logger)
             #expect(try await attemptCount(scope: LoginAttempt.Scope.ip, key: "old") == 0)
             #expect(try await attemptCount(scope: LoginAttempt.Scope.ip, key: "new") == 1)
+        }
+    }
+
+    /// The periodic monitor sweeps with the app's own lockout window (the
+    /// default 15 minutes, so the one-hour floor applies).
+    @Test func theReaperMonitorSweepDeletesRowsOutsideTheWindow() async throws {
+        try await withApp(app) { app in
+            let now = Date()
+            try await seed(
+                scope: LoginAttempt.Scope.ip, key: "monitor_old", count: 2, at: now.addingTimeInterval(-7200))
+            try await seed(scope: LoginAttempt.Scope.ip, key: "monitor_new", count: 1, at: now.addingTimeInterval(-60))
+
+            let monitor = app.loginAttemptReaperMonitor
+            #expect(monitor.name == "Login-attempt reaper")
+            await monitor.sweepOnce(application: app)
+
+            #expect(try await attemptCount(scope: LoginAttempt.Scope.ip, key: "monitor_old") == 0)
+            #expect(try await attemptCount(scope: LoginAttempt.Scope.ip, key: "monitor_new") == 1)
         }
     }
 

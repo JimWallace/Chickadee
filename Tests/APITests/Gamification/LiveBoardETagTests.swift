@@ -6,6 +6,7 @@
 // `LiveBoardETag.swift`: a change to any one part changes the tag, and a
 // refresh inside the same time bucket keeps it.
 
+import Core
 import Foundation
 import Testing
 
@@ -59,6 +60,24 @@ import Testing
             #expect(tag != base)
         }
         #expect(Set(changed).count == changed.count)
+    }
+
+    /// The parts are kept apart: text that moves from one part to the next
+    /// is a different board, so it gives a different tag.
+    @Test func textMovedBetweenTwoPartsChangesTheTag() {
+        #expect(
+            Self.tag(fingerprint: "rows-1", rosterDigest: "roster-1")
+                != Self.tag(fingerprint: "rows-1r", rosterDigest: "oster-1"))
+    }
+
+    /// The live board route gives no build, so the tag reads this server's
+    /// version, and a deploy that changes the markup changes the tag.
+    @Test func theDefaultBuildIsThisServersVersion() {
+        let reader = LiveBoardETag.Reader(viewerID: Self.viewer, isStaff: false, query: "fragment=body")
+        let byDefault = LiveBoardETag.tag(
+            fingerprint: "rows-1", rosterDigest: "roster-1", reader: reader, windowState: "open", now: Self.start)
+        #expect(byDefault == Self.tag(build: ChickadeeVersion.current))
+        #expect(byDefault != Self.tag(build: ChickadeeVersion.current + "-other"))
     }
 
     @Test func aRefreshInTheSameBucketKeepsTheTag() {

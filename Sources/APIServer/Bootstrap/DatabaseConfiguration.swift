@@ -550,6 +550,23 @@ private func registerLateSchemaMigrations(on app: Application) {
     // indexes after the duplicates go. Raw SQL over columns their `Create*`
     // migrations made far above.
     app.migrations.add(CreateUniquenessIndexes())
+    // The admin Overview's Database card: the last database configuration
+    // seen (DatabaseProfileService). New table, no foreign keys.
+    app.migrations.add(CreateDatabaseProfile())
+    // Lecture notebooks (docs/lecture-notebooks.md): the content item's
+    // backing test setup. Adds a nullable column with a foreign key to
+    // `test_setups`; both tables are created far above.
+    app.migrations.add(AddContentItemLectureSetup())
+    // The LEARN lab of each student who has not signed in yet
+    // (docs/lab-groups.md, "Pending students"). New table with foreign keys
+    // to `pre_enrollments`, `course_group_sets` and `course_groups`, all
+    // created far above.
+    app.migrations.add(CreatePendingGroupPlacements())
+    // Lab times from UW's Schedule of Classes (docs/lab-groups.md, "Lab
+    // times"). New table with a foreign key to `course_groups`, and nullable
+    // columns on `course_groups` and `course_group_sets`, all created far
+    // above.
+    app.migrations.add(AddLabSchedules())
 }
 
 /// The data migrations, registered after every schema migration (#1805).

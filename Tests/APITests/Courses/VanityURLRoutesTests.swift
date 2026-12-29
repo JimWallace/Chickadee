@@ -37,7 +37,7 @@ import VaporTesting
         )
         try await setup.save(on: app.db)
 
-        let assignment = APIAssignment(testSetupID: setupID, title: title, isOpen: true, courseID: courseID)
+        let assignment = APIAssignment(testSetupID: setupID, title: title, visibility: .open, courseID: courseID)
         try await assignment.save(on: app.db)
         return assignment
     }
@@ -284,6 +284,28 @@ import VaporTesting
         }
     }
 
+    /// A second assignment in a course that already holds one gets its own
+    /// public ID and its own slug.
+    @Test func createAssignmentWithUniquePublicID_givesASecondAssignmentItsOwnIDAndSlug() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "HLTH230")
+            let courseID = try course.requireID()
+            var created: [APIAssignment] = []
+            for setupID in ["setup_van_unique1", "setup_van_unique2"] {
+                _ = try await makeTestSetup(on: app, id: setupID, courseID: courseID)
+                created.append(
+                    try await createAssignmentWithUniquePublicID(
+                        NewAssignmentFields(
+                            testSetupID: setupID, title: "Lab 1", courseID: courseID, assignmentType: .lab),
+                        on: app.db))
+            }
+
+            #expect(created.map(\.slug) == ["lab-1", "lab-1-2"])
+            #expect(created[0].publicID != created[1].publicID)
+            #expect(created.allSatisfy { isValidAssignmentPublicID($0.publicID) })
+        }
+    }
+
     // MARK: - Enrollment gate (issue #561)
 
     @Test func vanityURL_unenrolledStudent_returns404() async throws {
@@ -376,6 +398,130 @@ import VaporTesting
 
         }
     }
+
+    /// The explicit `/notebook` suffix and the `/leaderboard` suffix each
+    /// redirect to the canonical page of the same name.
+    @Test func vanityURL_notebookAndLeaderboardRoutesRedirectToCanonicalStudentRoutes() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "HLTH230")
+            let courseID = try course.requireID()
+            try await seedSetupAndAssignment(courseID: courseID, title: "Lab 1", setupID: "setup_van12")
+
+            let cookie = try await loginUser(
+                username: "vanity_student10", password: "pw",
+                role: "student", on: app)
+            try await enroll(username: "vanity_student10", courseID: courseID)
+            for page in ["notebook", "leaderboard"] {
+                try await app.asyncTest(
+                    .GET, "/hlth230/lab-1/\(page)",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: cookie)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == .seeOther)
+                        #expect(res.headers.first(name: .location) == "/testsetups/setup_van12/\(page)")
+                    })
+            }
+        }
+    }
+
+    /// An admin is staff of every course, so the vanity URL resolves for an
+    /// admin with no enrollment row in the course.
+    @Test func vanityURL_unenrolledAdmin_resolvesAssignment() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "HLTH230")
+            let courseID = try course.requireID()
+            try await seedSetupAndAssignment(courseID: courseID, title: "Lab 1", setupID: "setup_van13")
+
+            let cookie = try await loginUser(
+                username: "vanity_admin", password: "pw",
+                role: "admin", on: app)
+            let admin = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "vanity_admin").first())
+            let enrollments = try await APICourseEnrollment.query(on: app.db)
+                .filter(\.$userID == admin.requireID()).count()
+            #expect(enrollments == 0)
+            try await app.asyncTest(
+                .GET, "/hlth230/lab-1",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: cookie)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    #expect(res.headers.first(name: .location) == "/testsetups/setup_van13/notebook")
+                })
+        }
+    }
+
+    /// The slug is looked up in the course that the URL names only. An
+    /// assignment with the same slug in another active course is not found.
+    @Test func vanityURL_slugOfAnotherCourse_returns404() async throws {
+        try await withApp(app) { _ in
+            let mine = try await makeTestCourse(on: app, code: "HLTH230")
+            let other = try await makeTestCourse(on: app, code: "CS246")
+            try await seedSetupAndAssignment(
+                courseID: try other.requireID(), title: "Lab 1", setupID: "setup_van14")
+
+            let cookie = try await loginUser(
+                username: "vanity_student11", password: "pw",
+                role: "student", on: app)
+            try await enroll(username: "vanity_student11", courseID: try mine.requireID())
+            try await app.asyncTest(
+                .GET, "/hlth230/lab-1",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: cookie)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .notFound)
+                })
+        }
+    }
+
+    /// An enrolled student is not given the setup ID of an assignment that is
+    /// not open (#2897). Course staff still resolve it.
+    @Test func vanityURL_closedAssignment_returns404ForAStudentButNotForStaff() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "HLTH230")
+            let courseID = try course.requireID()
+            let assignment = try await seedSetupAndAssignment(
+                courseID: courseID, title: "Lab 1", setupID: "setup_van15")
+            assignment.visibility = .closed
+            try await assignment.save(on: app.db)
+
+            let studentCookie = try await loginUser(
+                username: "vanity_student12", password: "pw",
+                role: "student", on: app)
+            try await enroll(username: "vanity_student12", courseID: courseID)
+            try await app.asyncTest(
+                .GET, "/hlth230/lab-1",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: studentCookie)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .notFound)
+                })
+
+            let staffCookie = try await loginUser(
+                username: "vanity_ta", password: "pw",
+                role: "student", on: app)
+            let assistant = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "vanity_ta").first())
+            try await APICourseEnrollment.query(on: app.db)
+                .filter(\.$userID == assistant.requireID()).delete()
+            try await APICourseEnrollment(
+                userID: try assistant.requireID(), courseID: courseID, role: .ta
+            ).save(on: app.db)
+            try await app.asyncTest(
+                .GET, "/hlth230/lab-1",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: staffCookie)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    #expect(res.headers.first(name: .location) == "/testsetups/setup_van15/notebook")
+                })
+        }
+    }
 }
 
 /// `assignmentSlug(fromTitle:)` is a pure function, so these tests need no app.
@@ -398,5 +544,28 @@ import VaporTesting
 
     @Test func slugify_emptyString() {
         #expect(assignmentSlug(fromTitle: "").isEmpty)
+    }
+
+    /// A public ID has exactly the ID length and only ASCII letters and
+    /// digits. Each condition alone is not enough.
+    @Test(arguments: [
+        ("abc123", true),
+        ("AbC9z0", true),
+        ("abc12", false),
+        ("abc1234", false),
+        ("abc-12", false),
+        ("abc 12", false),
+        ("abcdé1", false),
+    ])
+    func publicIDValidation_needsTheLengthAndTheAlphabet(value: String, valid: Bool) {
+        #expect(isValidAssignmentPublicID(value) == valid)
+    }
+
+    /// `vanityPath` percent-encodes each segment, the course key and the slug
+    /// alike, so a space or a "/" in either gives one valid path segment.
+    @Test func vanityPath_encodesEachSegment() {
+        #expect(VanityURLRoutes.vanityPath(courseCode: "CS135-F26", assignmentSlug: "lab-1") == "/CS135-F26/lab-1")
+        #expect(VanityURLRoutes.vanityPath(courseCode: "CS 135", assignmentSlug: "a/b") == "/CS%20135/a%2Fb")
+        #expect(VanityURLRoutes.vanityPath(courseCode: "x/y", assignmentSlug: "lab 1") == "/x%2Fy/lab%201")
     }
 }

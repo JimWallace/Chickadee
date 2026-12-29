@@ -1,5 +1,39 @@
+// Tests/APITests/Admin/ServerHealthAlertTests.swift
+//
+// The server health alerts, in three suites.
+//
+// `ServerHealthAlertTests` covers the pure deciders and the transition
+// function.
+//
+// `ServerHealthAlertDatabaseRuleTests` covers the health rules that read the
+// database, through `evaluateHealthRules`: the system-failure rate over the
+// most recent grading jobs, the BrightSpace rule's list of failing
+// assignments, the age of the pending queue, the database rule itself, which
+// stops the evaluation of every rule that needs the database, and a rule
+// whose query fails, which reads as quiet. These tests cover the queries and
+// the counting in front of the deciders.
+//
+// `ServerHealthAlertMonitorTests` drives the monitor actor around the pure
+// rules: which webhook URL wins, what a sweep records when a page is
+// delivered or refused, what a page sends, the cooldown and the resolve
+// message through a real sweep, the cap on the recent-firings buffer, the boot
+// stamp that the version-skew grace reads, and the sweep loop that a boot with
+// alerts on starts. It also covers the two notifiers on their own: what
+// `WebhookNotifier` accepts and sends, and what `NoopNotifier` logs. No test
+// there makes a network call: a refused page uses a webhook URL whose scheme
+// `WebhookNotifier` rejects before it sends, and a delivered page goes to
+// `WebhookStubClient`.
+
+import Core
+import Fluent
+import FluentPostgresDriver
 import Foundation
+import NIOConcurrencyHelpers
+import NIOFoundationCompat
+import SQLKit
 import Testing
+import Vapor
+import VaporTesting
 
 @testable import APIServer
 
@@ -339,7 +373,7 @@ import Testing
         // A keep-alive-only touch that never carried a version — omitted.
         await store.markActive(workerID: "r3", hostname: "h3", at: now)
 
-        let versions = await store.knownRunnerVersions(rememberSeconds: 3600, now: now)
+        let versions = await store.knownRunnerVersionsByID(rememberSeconds: 3600, now: now).map(\.version)
         #expect(versions == ["0.4.641"])
     }
 
@@ -354,6 +388,27 @@ import Testing
         #expect(HealthRule.queueBackedUp.severity == "warning")
         #expect(HealthRule.errorRateSpike.severity == "warning")
         #expect(HealthRule.editorKernelUnrecoverable.severity == "warning")
+    }
+
+    /// Only the two outages that the running process hides are critical.
+    /// Every other rule is a warning.
+    @Test func onlyTheTwoHiddenOutagesAreCritical() {
+        let critical: Set<HealthRule> = [.databaseUnreachable, .outboundEgressFailing]
+        for rule in HealthRule.allCases {
+            #expect(rule.severity == (critical.contains(rule) ? "critical" : "warning"), "\(rule.rawValue)")
+        }
+    }
+
+    /// The label is what a person reads on the alerts page and in a page's
+    /// `rule_human`, so each rule has its own, and it is words, not the code.
+    @Test func eachRuleHasItsOwnReadableLabel() {
+        let labels = HealthRule.allCases.map(\.humanReadable)
+        #expect(Set(labels).count == labels.count)
+        for rule in HealthRule.allCases {
+            #expect(rule.humanReadable != rule.rawValue)
+            #expect(rule.humanReadable.contains(" "), "\(rule.rawValue)")
+            #expect(rule.humanReadable.first?.isUppercase == true, "\(rule.rawValue)")
+        }
     }
 
     @Test func healthRulePaging() {
@@ -546,5 +601,705 @@ import Testing
             oldestPendingSeconds: 600
         )
         #expect(!evaluation.isFiring)
+    }
+}
+
+// MARK: - Rules that read the database
+
+@Suite(.timeLimit(.minutes(2))) struct ServerHealthAlertDatabaseRuleTests {
+
+    private func configuration(
+        errorRateThreshold: Double = 0.5,
+        errorRateWindowSize: Int = 10,
+        errorRateMinimumSamples: Int = 4,
+        brightspaceSyncFailureThreshold: Int = 3
+    ) -> ServerHealthAlertConfiguration {
+        let base = ServerHealthAlertConfiguration.default
+        return ServerHealthAlertConfiguration(
+            enabled: false,
+            checkIntervalSeconds: base.checkIntervalSeconds,
+            cooldownSeconds: base.cooldownSeconds,
+            runnerOfflineSeconds: base.runnerOfflineSeconds,
+            runnerVersionSkewGraceSeconds: base.runnerVersionSkewGraceSeconds,
+            queueDepthThreshold: base.queueDepthThreshold,
+            oldestPendingSeconds: base.oldestPendingSeconds,
+            errorRateThreshold: errorRateThreshold,
+            errorRateWindowSize: errorRateWindowSize,
+            errorRateMinimumSamples: errorRateMinimumSamples,
+            editorUnrecoverableThreshold: base.editorUnrecoverableThreshold,
+            editorUnrecoverableWindowMinutes: base.editorUnrecoverableWindowMinutes,
+            brightspaceSyncFailureThreshold: brightspaceSyncFailureThreshold,
+            brightspaceSyncFailureWindowMinutes: base.brightspaceSyncFailureWindowMinutes,
+            outboundFailureThreshold: base.outboundFailureThreshold,
+            outboundFailureWindowMinutes: base.outboundFailureWindowMinutes,
+            webhookURLFromEnvironment: nil
+        )
+    }
+
+    /// A finished grading job. `testsErrored` and `testsTimedOut` say whether
+    /// student code explains an `error` or `timeout` status.
+    private struct Job {
+        var status: JobFinalStatus
+        var testsErrored = 0
+        var testsTimedOut = 0
+        var completedSecondsAgo: TimeInterval = 60
+    }
+
+    private func seedJobs(_ jobs: [Job], on app: Application, now: Date) async throws {
+        let course = try await makeTestCourse(on: app, code: "ALERT101")
+        let courseID = try course.requireID()
+        try await makeTestSetup(on: app, id: "setup_alert", courseID: courseID)
+        let student = try await makeTestStudent(on: app, username: "alert_student")
+        let studentID = try student.requireID()
+        for (index, job) in jobs.enumerated() {
+            let submissionID = "sub_alert_\(index)"
+            try await makeTestSubmission(on: app, id: submissionID, setupID: "setup_alert", userID: studentID)
+            let metric = JobExecutionMetric(
+                submissionID: submissionID,
+                jobID: submissionID,
+                testSetupID: "setup_alert",
+                courseID: courseID,
+                assignmentID: nil,
+                userID: studentID,
+                runnerID: "runner-alert",
+                kind: APISubmission.Kind.student,
+                attemptNumber: 1,
+                enqueuedAt: nil
+            )
+            metric.completedAt = now.addingTimeInterval(-job.completedSecondsAgo)
+            metric.finalStatus = job.status.rawValue
+            metric.testsErrored = job.testsErrored
+            metric.testsTimedOut = job.testsTimedOut
+            try await metric.save(on: app.db)
+        }
+    }
+
+    // MARK: - System-failure rate
+
+    @Test func runnerFailuresAtTheThresholdFireAndStudentErrorsDoNotCount() async throws {
+        try await withTestApp { app in
+            let now = Date()
+            try await seedJobs(
+                [
+                    Job(status: .error),
+                    Job(status: .timeout),
+                    Job(status: .error, testsErrored: 1),
+                    Job(status: .passed),
+                ], on: app, now: now)
+
+            let results = await evaluateHealthRules(on: app, configuration: configuration(), now: now)
+
+            let evaluation = try #require(results[.errorRateSpike])
+            #expect(evaluation.isFiring)
+            #expect(evaluation.summary.hasPrefix("2 of the last 4 grading jobs (50%) failed in the runner"))
+            #expect(evaluation.details["system_failure_count"] == "2")
+            #expect(evaluation.details["sample_size"] == "4")
+            #expect(evaluation.details["system_failure_rate_percent"] == "50")
+            #expect(evaluation.details["threshold_percent"] == "50")
+        }
+    }
+
+    @Test func aRateBelowTheThresholdStaysQuiet() async throws {
+        try await withTestApp { app in
+            let now = Date()
+            try await seedJobs(
+                [
+                    Job(status: .error),
+                    Job(status: .timeout, testsTimedOut: 2),
+                    Job(status: .failed),
+                    Job(status: .passed),
+                ], on: app, now: now)
+
+            let results = await evaluateHealthRules(on: app, configuration: configuration(), now: now)
+
+            #expect(results[.errorRateSpike]?.isFiring == false)
+        }
+    }
+
+    @Test func onlyTheMostRecentJobsInTheWindowAreCounted() async throws {
+        try await withTestApp { app in
+            let now = Date()
+            // Four recent passes fill the window of four. The three older runner
+            // failures fall outside it; counted, they would be 3 of 7 (43%).
+            try await seedJobs(
+                [
+                    Job(status: .passed, completedSecondsAgo: 60),
+                    Job(status: .passed, completedSecondsAgo: 120),
+                    Job(status: .passed, completedSecondsAgo: 180),
+                    Job(status: .passed, completedSecondsAgo: 240),
+                    Job(status: .error, completedSecondsAgo: 3600),
+                    Job(status: .error, completedSecondsAgo: 3700),
+                    Job(status: .timeout, completedSecondsAgo: 3800),
+                ], on: app, now: now)
+
+            let results = await evaluateHealthRules(
+                on: app,
+                configuration: configuration(errorRateThreshold: 0.25, errorRateWindowSize: 4),
+                now: now)
+
+            #expect(results[.errorRateSpike]?.isFiring == false)
+        }
+    }
+
+    @Test func aJobOlderThanSevenDaysIsNotASample() async throws {
+        try await withTestApp { app in
+            let now = Date()
+            // Three recent passes are one short of the four samples the rule
+            // needs. The runner failure from eight days ago is past the
+            // seven-day retention; counted, it would make 1 of 4 (25%).
+            try await seedJobs(
+                [
+                    Job(status: .passed, completedSecondsAgo: 60),
+                    Job(status: .passed, completedSecondsAgo: 120),
+                    Job(status: .passed, completedSecondsAgo: 180),
+                    Job(status: .error, completedSecondsAgo: 8 * 86400),
+                ], on: app, now: now)
+
+            let results = await evaluateHealthRules(
+                on: app, configuration: configuration(errorRateThreshold: 0.25), now: now)
+
+            #expect(results[.errorRateSpike]?.isFiring == false)
+        }
+    }
+
+    // MARK: - BrightSpace sync
+
+    @Test func theBrightSpaceAlertNamesEachFailingAssignmentOnceNewestFirst() async throws {
+        try await withTestApp { app in
+            let rows: [(title: String, status: APIBrightSpaceSyncLog.Status, detail: String)] = [
+                ("Lab 1", .error, "HTTP 500 from D2L"),
+                ("", .error, "HTTP 502 from D2L"),
+                ("Lab 2", .error, "HTTP 503 from D2L"),
+                ("Lab 3", .success, ""),
+                ("Lab 1", .error, "HTTP 504 from D2L"),
+            ]
+            for row in rows {
+                let log = APIBrightSpaceSyncLog(
+                    courseID: nil, testSetupID: "setup_bs", assignmentTitle: row.title, userID: nil,
+                    username: "student", orgUnitID: nil, gradeObjectID: nil, points: nil,
+                    status: row.status, detail: row.detail)
+                try await log.save(on: app.db)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+
+            let results = await evaluateHealthRules(on: app, configuration: configuration())
+
+            let evaluation = try #require(results[.brightspaceSyncFailing])
+            #expect(evaluation.isFiring)
+            #expect(evaluation.details["error_count"] == "4")
+            #expect(evaluation.details["assignments"] == "Lab 1, Lab 2")
+            #expect(evaluation.details["last_error"] == "HTTP 504 from D2L")
+            #expect(!evaluation.summary.contains("Lab 3"))
+        }
+    }
+
+    // MARK: - The pending queue
+
+    /// The queue read dates each pending submission from its latest enqueue
+    /// (`retested_at`, else `submitted_at`). A submission that waits past the
+    /// threshold fires the rule with its age. A fresh retest of the same
+    /// submission does not.
+    @Test func theQueueDatesEachPendingSubmissionFromItsLatestEnqueue() async throws {
+        try await withTestApp { app in
+            // Whole seconds, so the age that Postgres gives back is exact.
+            let now = Date(timeIntervalSince1970: Date().timeIntervalSince1970.rounded())
+            let course = try await makeTestCourse(on: app, code: "QUEUE101")
+            try await makeTestSetup(on: app, id: "setup_queue", courseID: try course.requireID())
+            let student = try await makeTestStudent(on: app, username: "queue_student")
+            try await makeTestSubmission(
+                on: app, id: "sub_queue", setupID: "setup_queue", userID: try student.requireID(),
+                status: SubmissionStatus.pending.rawValue)
+            let waitedSeconds = configuration().oldestPendingSeconds + 300
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.update(APISubmission.schema)
+                .set("submitted_at", to: now.addingTimeInterval(-waitedSeconds))
+                .where("id", .equal, "sub_queue")
+                .run()
+
+            let waiting = try #require(
+                await evaluateHealthRules(on: app, configuration: configuration(), now: now)[.queueBackedUp])
+            #expect(waiting.isFiring)
+            #expect(waiting.details["pending_count"] == "1")
+            #expect(waiting.details["oldest_pending_age_seconds"] == String(Int(waitedSeconds)))
+
+            try await sql.update(APISubmission.schema)
+                .set("retested_at", to: now.addingTimeInterval(-60))
+                .where("id", .equal, "sub_queue")
+                .run()
+            let retested = await evaluateHealthRules(on: app, configuration: configuration(), now: now)
+            #expect(retested[.queueBackedUp]?.isFiring == false)
+        }
+    }
+
+    // MARK: - Database unreachable
+
+    /// A runner that went quiet ten minutes ago, past the 300-second offline
+    /// threshold. The control and the database test below both seed it.
+    private func seedQuietRunner(on app: Application, now: Date) async {
+        await app.workerActivityStore.markActive(
+            workerID: "runner-quiet", hostname: "runner-host", lastHeartbeatAt: now.addingTimeInterval(-600),
+            at: now.addingTimeInterval(-600))
+    }
+
+    /// The control for the next test: with the database up, the quiet runner
+    /// makes the runner-offline rule fire.
+    @Test func theQuietRunnerFiresWhileTheDatabaseIsUp() async throws {
+        try await withTestApp { app in
+            let now = Date()
+            await seedQuietRunner(on: app, now: now)
+
+            let results = await evaluateHealthRules(on: app, configuration: configuration(), now: now)
+
+            #expect(results[.databaseUnreachable]?.isFiring == false)
+            #expect(results[.runnerOffline]?.isFiring == true)
+        }
+    }
+
+    @Test func anUnreachableDatabaseFiresAndSkipsTheRulesThatNeedIt() async throws {
+        let app = try await makeTestingApplication { app in
+            // Port 1 on loopback refuses the connection at once.
+            let unreachable = SQLPostgresConfiguration(
+                hostname: "127.0.0.1", port: 1, username: "nobody", password: "none",
+                database: "none", tls: .disable)
+            app.databases.use(.postgres(configuration: unreachable), as: .psql)
+            app.diskSpaceProbe = { _ in DiskSpace(freeBytes: 50 << 30, totalBytes: 100 << 30) }
+        }
+        try await withApp(app) { app in
+            let now = Date()
+            // The runner-offline rule fires on this runner (the control above),
+            // but it is not evaluated while the database is down.
+            await seedQuietRunner(on: app, now: now)
+
+            let results = await evaluateHealthRules(on: app, configuration: configuration(), now: now)
+
+            let database = try #require(results[.databaseUnreachable])
+            #expect(database.isFiring)
+            #expect(database.summary.hasPrefix("The server cannot reach its database"))
+            #expect(database.details["error"]?.isEmpty == false)
+            #expect(results[.runnerOffline]?.isFiring == false)
+            #expect(results[.runnerOffline]?.summary == "ok")
+        }
+    }
+
+    // MARK: - A rule whose query fails
+
+    /// A database that answers but has none of the tables, as after a
+    /// migration that stopped half way. The database rule stays quiet, each
+    /// rule that reads a missing table reads as quiet instead of paging, and
+    /// the evaluation goes on past them: the quiet runner still fires.
+    @Test func aRuleWhoseQueryFailsReadsAsQuietAndTheOtherRulesStillRun() async throws {
+        let app = try await makeTestingApplication { app in
+            try await configureEmptyPostgresTestSchema(app)
+            app.diskSpaceProbe = { _ in DiskSpace(freeBytes: 50 << 30, totalBytes: 100 << 30) }
+        }
+        try await withApp(app) { app in
+            let now = Date()
+            await seedQuietRunner(on: app, now: now)
+
+            let results = await evaluateHealthRules(on: app, configuration: configuration(), now: now)
+
+            #expect(results[.databaseUnreachable]?.isFiring == false)
+            let rulesThatReadATable: [HealthRule] = [
+                .queueBackedUp, .unclaimableJobs, .courseKeyShadowed, .courseCodeNotURLSafe,
+                .errorRateSpike, .editorKernelUnrecoverable, .brightspaceSyncFailing,
+            ]
+            for rule in rulesThatReadATable {
+                #expect(results[rule]?.isFiring == false, "\(rule.rawValue)")
+                #expect(results[rule]?.summary == "ok", "\(rule.rawValue)")
+            }
+            #expect(results[.runnerOffline]?.isFiring == true)
+        }
+    }
+}
+
+// MARK: - The monitor actor
+
+@Suite(.timeLimit(.minutes(2))) struct ServerHealthAlertMonitorTests {
+
+    /// A scheme that `WebhookNotifier` refuses before any request, so a
+    /// delivery fails without the network.
+    private let refusedWebhookURL = "ftp://alerts.invalid/hook"
+
+    private func configuration(
+        enabled: Bool = false,
+        cooldownSeconds: TimeInterval = 1800,
+        webhookURL: String? = nil
+    ) -> ServerHealthAlertConfiguration {
+        let base = ServerHealthAlertConfiguration.default
+        return ServerHealthAlertConfiguration(
+            enabled: enabled,
+            checkIntervalSeconds: base.checkIntervalSeconds,
+            cooldownSeconds: cooldownSeconds,
+            runnerOfflineSeconds: base.runnerOfflineSeconds,
+            runnerVersionSkewGraceSeconds: base.runnerVersionSkewGraceSeconds,
+            queueDepthThreshold: base.queueDepthThreshold,
+            oldestPendingSeconds: base.oldestPendingSeconds,
+            errorRateThreshold: base.errorRateThreshold,
+            errorRateWindowSize: base.errorRateWindowSize,
+            errorRateMinimumSamples: base.errorRateMinimumSamples,
+            editorUnrecoverableThreshold: base.editorUnrecoverableThreshold,
+            editorUnrecoverableWindowMinutes: base.editorUnrecoverableWindowMinutes,
+            brightspaceSyncFailureThreshold: base.brightspaceSyncFailureThreshold,
+            brightspaceSyncFailureWindowMinutes: base.brightspaceSyncFailureWindowMinutes,
+            outboundFailureThreshold: base.outboundFailureThreshold,
+            outboundFailureWindowMinutes: base.outboundFailureWindowMinutes,
+            webhookURLFromEnvironment: webhookURL
+        )
+    }
+
+    /// A fresh path in the temporary directory, with nothing at it.
+    private func webhookFilePath() -> String {
+        FileManager.default.temporaryDirectory
+            .appendingPathComponent("chickadee-alert-webhook-\(UUID().uuidString)").path
+    }
+
+    private func lowDisk(_ app: Application) {
+        app.diskSpaceProbe = { _ in DiskSpace(freeBytes: 4 << 30, totalBytes: 93 << 30) }
+    }
+
+    private func healthyDisk(_ app: Application) {
+        app.diskSpaceProbe = { _ in DiskSpace(freeBytes: 50 << 30, totalBytes: 100 << 30) }
+    }
+
+    private func diskRecords(_ monitor: ServerHealthAlertMonitor) async -> [AlertFiringRecord] {
+        await monitor.recentFiringsSnapshot().filter { $0.rule == HealthRule.diskSpaceLow.rawValue }
+    }
+
+    // MARK: - Which webhook URL wins
+
+    @Test func theFileOnDiskBeatsTheEnvironmentValue() async throws {
+        let path = webhookFilePath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let monitor = ServerHealthAlertMonitor(
+            configuration: configuration(webhookURL: "https://env.example/hook"), webhookURLFilePath: path)
+
+        #expect(await monitor.effectiveWebhookURL() == "https://env.example/hook")
+
+        try "  https://disk.example/hook\n".write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(await monitor.effectiveWebhookURL() == "https://disk.example/hook")
+    }
+
+    @Test func anAdminOverrideWinsAndIsSavedForTheNextProcess() async throws {
+        let path = webhookFilePath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try "https://disk.example/hook".write(toFile: path, atomically: true, encoding: .utf8)
+        let monitor = ServerHealthAlertMonitor(
+            configuration: configuration(webhookURL: "https://env.example/hook"), webhookURLFilePath: path)
+
+        await monitor.setWebhookURL("  https://admin.example/hook  ")
+        #expect(await monitor.effectiveWebhookURL() == "https://admin.example/hook")
+
+        // A restarted server has no override in memory; it reads the saved file.
+        let restarted = ServerHealthAlertMonitor(
+            configuration: configuration(webhookURL: "https://env.example/hook"), webhookURLFilePath: path)
+        #expect(await restarted.effectiveWebhookURL() == "https://admin.example/hook")
+    }
+
+    @Test func clearingTheOverrideRemovesTheFileAndFallsBackToTheEnvironment() async {
+        let path = webhookFilePath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let monitor = ServerHealthAlertMonitor(
+            configuration: configuration(webhookURL: "https://env.example/hook"), webhookURLFilePath: path)
+
+        await monitor.setWebhookURL("https://admin.example/hook")
+        #expect(FileManager.default.fileExists(atPath: path))
+
+        await monitor.setWebhookURL("   ")
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(await monitor.effectiveWebhookURL() == "https://env.example/hook")
+    }
+
+    @Test func aNilURLClearsTheOverrideAsABlankOneDoes() async {
+        let path = webhookFilePath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let monitor = ServerHealthAlertMonitor(
+            configuration: configuration(webhookURL: "https://env.example/hook"), webhookURLFilePath: path)
+
+        await monitor.setWebhookURL("https://admin.example/hook")
+        await monitor.setWebhookURL(nil)
+
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(await monitor.effectiveWebhookURL() == "https://env.example/hook")
+    }
+
+    @Test func withoutASetPathTheURLFileIsInTheWorkingDirectory() async throws {
+        let app = try await makeTestingApplication { _ in }
+        try await withApp(app) { app in
+            #expect(
+                app.alertWebhookURLFilePath
+                    == DirectoryConfiguration.detect().workingDirectory + ".alert-webhook-url")
+        }
+    }
+
+    // MARK: - The test alert
+
+    @Test func aRefusedTestAlertIsRecordedWithItsErrorAndRethrown() async throws {
+        try await withTestApp { app in
+            let path = webhookFilePath()
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let monitor = ServerHealthAlertMonitor(
+                configuration: configuration(webhookURL: refusedWebhookURL), webhookURLFilePath: path)
+
+            await #expect(throws: WebhookNotifierError.self) {
+                try await monitor.dispatchTestAlert(application: app)
+            }
+
+            let records = await monitor.recentFiringsSnapshot()
+            let record = try #require(records.first)
+            #expect(records.count == 1)
+            #expect(record.rule == HealthRule.runnerOffline.rawValue)
+            #expect(record.paged)
+            #expect(!record.delivered)
+            #expect(record.deliveryError == "Invalid webhook URL: \(refusedWebhookURL)")
+            #expect(record.summary.contains("Test alert"))
+        }
+    }
+
+    @Test func theRecentFiringsBufferKeepsOnlyTheNewestFifty() async throws {
+        try await withTestApp { app in
+            let path = webhookFilePath()
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let monitor = ServerHealthAlertMonitor(configuration: configuration(), webhookURLFilePath: path)
+
+            for _ in 0..<(ServerHealthAlertMonitor.recentFiringsCap + 3) {
+                _ = try await monitor.dispatchTestAlert(application: app)
+            }
+
+            let records = await monitor.recentFiringsSnapshot()
+            #expect(records.count == ServerHealthAlertMonitor.recentFiringsCap)
+            let undelivered = records.count { !$0.delivered }
+            #expect(undelivered == 0)
+        }
+    }
+
+    // MARK: - A sweep
+
+    @Test func aSweepRecordsAFiringRuleAndTheReasonItsPageFailed() async throws {
+        try await withTestApp { app in
+            lowDisk(app)
+            let path = webhookFilePath()
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let monitor = ServerHealthAlertMonitor(
+                configuration: configuration(webhookURL: refusedWebhookURL), webhookURLFilePath: path)
+
+            await monitor.sweep(application: app)
+
+            let records = await diskRecords(monitor)
+            let record = try #require(records.first)
+            #expect(records.count == 1)
+            #expect(!record.resolved)
+            #expect(record.paged)
+            #expect(!record.delivered)
+            #expect(record.deliveryError == "Invalid webhook URL: \(refusedWebhookURL)")
+            let states = await monitor.currentRuleStates()
+            #expect(states[.diskSpaceLow]?.isFiring == true)
+        }
+    }
+
+    @Test func aSweepPagesOnceWithinTheCooldownAndSaysWhenTheRuleResolves() async throws {
+        try await withTestApp { app in
+            lowDisk(app)
+            let path = webhookFilePath()
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let monitor = ServerHealthAlertMonitor(
+                configuration: configuration(cooldownSeconds: 600), webhookURLFilePath: path)
+            let start = Date()
+
+            await monitor.sweep(application: app, now: start)
+            await monitor.sweep(application: app, now: start.addingTimeInterval(60))
+            var records = await diskRecords(monitor)
+            #expect(records.count == 1, "a second sweep inside the cooldown does not page again")
+            #expect(records.first?.delivered == true)
+            #expect(records.first?.deliveryError == nil)
+
+            healthyDisk(app)
+            await monitor.sweep(application: app, now: start.addingTimeInterval(120))
+            records = await diskRecords(monitor)
+            let resolved = try #require(records.first)
+            #expect(records.count == 2)
+            #expect(resolved.resolved)
+            #expect(resolved.summary == "RESOLVED: \(HealthRule.diskSpaceLow.humanReadable)")
+            let states = await monitor.currentRuleStates()
+            #expect(states[.diskSpaceLow]?.isFiring == false)
+        }
+    }
+
+    /// The version-skew rule's details hold `server_version`, as the sender's
+    /// details do. The page keeps one value for it, and it names the runner.
+    @Test func aVersionSkewPageNamesTheRunnerAndKeepsTheSenderFields() async throws {
+        try await withTestApp { app in
+            healthyDisk(app)
+            let requests = NIOLockedValueBox<[ClientRequest]>([])
+            app.clients.use { app in
+                WebhookStubClient(eventLoop: app.eventLoopGroup.next(), status: .noContent, requests: requests)
+            }
+            let path = webhookFilePath()
+            defer { try? FileManager.default.removeItem(atPath: path) }
+            let alerts = configuration(webhookURL: "https://hooks.example.test/alerts")
+            let monitor = ServerHealthAlertMonitor(configuration: alerts, webhookURLFilePath: path)
+            let now = Date()
+            app.serverStartedAt = now.addingTimeInterval(-(alerts.runnerVersionSkewGraceSeconds + 60))
+            await app.workerActivityStore.markActive(
+                workerID: "runner-old", hostname: "old-host", runnerVersion: "0.0.1",
+                lastPollAt: now, lastHeartbeatAt: now, at: now)
+
+            await monitor.sweep(application: app, now: now)
+
+            let pages = try requests.withLockedValue { $0 }.map { request in
+                try JSONDecoder().decode(AlertMessage.self, from: try #require(request.body))
+            }
+            let page = try #require(pages.first { $0.rule == HealthRule.runnerVersionSkew.rawValue })
+            #expect(page.details["behind_runners"] == "runner-old")
+            #expect(page.details["server_version"] == ChickadeeVersion.current)
+            #expect(page.details["server_host"]?.isEmpty == false)
+            #expect(page.details["rule_human"] == HealthRule.runnerVersionSkew.humanReadable)
+        }
+    }
+
+    // MARK: - The notifiers
+
+    private func sampleAlert() -> AlertMessage {
+        AlertMessage(
+            rule: HealthRule.diskSpaceLow.rawValue, severity: "warning", firedAt: "2026-12-26T00:00:00Z",
+            resolved: false, summary: "Disk nearly full", details: ["free_gb": "4"],
+            serverURL: "https://chickadee.example.test", text: "Disk nearly full")
+    }
+
+    /// Sends every client request of `app` to a stub that answers `status`.
+    private func stubWebhook(_ app: Application, status: HTTPStatus) -> NIOLockedValueBox<[ClientRequest]> {
+        let requests = NIOLockedValueBox<[ClientRequest]>([])
+        app.clients.use { app in
+            WebhookStubClient(eventLoop: app.eventLoopGroup.next(), status: status, requests: requests)
+        }
+        return requests
+    }
+
+    @Test func aWebhookPagePostsTheAlertAsJSONToTheTrimmedURL() async throws {
+        try await withTestApp { app in
+            let requests = stubWebhook(app, status: .noContent)
+            let alert = sampleAlert()
+
+            try await WebhookNotifier(webhookURL: "  https://hooks.example.test/page \n").send(alert, on: app)
+
+            let sent = requests.withLockedValue { $0 }
+            let request = try #require(sent.first)
+            #expect(sent.count == 1)
+            #expect(request.method == .POST)
+            #expect(request.url.string == "https://hooks.example.test/page")
+            #expect(request.headers.contentType == .json)
+            let body = try JSONDecoder().decode(AlertMessage.self, from: try #require(request.body))
+            #expect(body.rule == alert.rule)
+            #expect(body.text == alert.text)
+            #expect(body.details == alert.details)
+        }
+    }
+
+    /// A webhook may use http or https, and the scheme may be in any case.
+    @Test(arguments: [
+        "http://hooks.example.test/a", "https://hooks.example.test/b",
+        "HTTPS://hooks.example.test/c", "Http://hooks.example.test/d",
+    ])
+    func aWebhookTakesHTTPAndHTTPSInAnyCase(url: String) async throws {
+        try await withTestApp { app in
+            let requests = stubWebhook(app, status: .ok)
+
+            try await WebhookNotifier(webhookURL: url).send(sampleAlert(), on: app)
+
+            #expect(requests.withLockedValue { $0.count } == 1)
+        }
+    }
+
+    /// Any other scheme, or a URL without one, is refused before a request.
+    @Test(arguments: ["ftp://hooks.example.test/a", "file:///etc/passwd", "hooks.example.test/no-scheme"])
+    func aWebhookRefusesAnotherSchemeBeforeAnyRequest(url: String) async throws {
+        try await withTestApp { app in
+            let requests = stubWebhook(app, status: .ok)
+
+            let error = await #expect(throws: WebhookNotifierError.self) {
+                try await WebhookNotifier(webhookURL: url).send(sampleAlert(), on: app)
+            }
+
+            #expect(error?.description == "Invalid webhook URL: \(url)")
+            #expect(requests.withLockedValue { $0.isEmpty })
+        }
+    }
+
+    @Test(arguments: [200, 204, 299])
+    func aWebhookAnswerInThe2xxRangeIsADelivery(code: Int) async throws {
+        try await withTestApp { app in
+            let requests = stubWebhook(app, status: HTTPStatus(statusCode: code))
+
+            try await WebhookNotifier(webhookURL: "https://hooks.example.test/ok").send(sampleAlert(), on: app)
+
+            #expect(requests.withLockedValue { $0.count } == 1)
+        }
+    }
+
+    /// A redirect is not a delivery: the stub answers it, and the page did
+    /// not reach the receiver.
+    @Test(arguments: [199, 302, 404, 500])
+    func aWebhookAnswerOutsideThe2xxRangeIsAFailure(code: Int) async throws {
+        try await withTestApp { app in
+            _ = stubWebhook(app, status: HTTPStatus(statusCode: code))
+
+            let error = await #expect(throws: WebhookNotifierError.self) {
+                try await WebhookNotifier(webhookURL: "https://hooks.example.test/x").send(sampleAlert(), on: app)
+            }
+
+            #expect(error?.description == "Webhook responded with HTTP \(code)")
+        }
+    }
+
+    /// Without a webhook the page is only logged, at info, with the rule, the
+    /// resolved flag and the summary.
+    @Test func withoutAWebhookThePageIsOnlyLogged() async throws {
+        try await withTestApp { app in
+            let log = CapturedLog()
+            app.logger = log.logger
+            let requests = stubWebhook(app, status: .ok)
+
+            try await NoopNotifier().send(sampleAlert(), on: app)
+
+            #expect(requests.withLockedValue { $0.isEmpty })
+            let record = try #require(log.records.first { $0.message == "alert_emitted_noop" })
+            #expect(record.level == .info)
+            #expect(record.metadata["rule"] == HealthRule.diskSpaceLow.rawValue)
+            #expect(record.metadata["resolved"] == "false")
+            #expect(record.metadata["summary"] == "Disk nearly full")
+        }
+    }
+
+    // MARK: - Boot
+
+    @Test func bootStampsTheStartTimeEvenWhenAlertsAreOff() async throws {
+        try await withTestApp { app in
+            app.serverHealthAlertConfiguration = configuration(enabled: false)
+            let stale = Date(timeIntervalSince1970: 0)
+            app.serverStartedAt = stale
+
+            try await ServerHealthAlertLifecycleHandler().didBootAsync(app)
+
+            #expect(app.serverStartedAt > stale.addingTimeInterval(86400))
+            await ServerHealthAlertLifecycleHandler().shutdownAsync(app)
+        }
+    }
+
+    @Test func aBootWithAlertsOnStartsTheSweepLoop() async throws {
+        try await withTestApp { app in
+            healthyDisk(app)
+            app.serverHealthAlertConfiguration = configuration(enabled: true)
+
+            try await ServerHealthAlertLifecycleHandler().didBootAsync(app)
+
+            // The loop's first iteration sweeps at once, and a sweep records a
+            // state for every rule.
+            var swept = false
+            for _ in 0..<200 where !swept {
+                swept = await app.serverHealthAlertMonitor.currentRuleStates().isEmpty == false
+                if !swept { try await Task.sleep(for: .milliseconds(25)) }
+            }
+            await ServerHealthAlertLifecycleHandler().shutdownAsync(app)
+            #expect(swept, "the sweep loop did not run a sweep")
+        }
     }
 }

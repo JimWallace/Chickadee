@@ -44,8 +44,9 @@ import VaporTesting
 
     /// A course with one published assignment that bundles `cases.csv` and
     /// `notes.txt`, a library dataset `ward-cases` whose file is `lib.csv`,
-    /// and an instructor session.
-    private func fixture(_ tag: String) async throws -> Fixture {
+    /// and an instructor session. `graderOnly` names the bundled files that
+    /// the manifest marks grader-only.
+    private func fixture(_ tag: String, graderOnly: [String] = []) async throws -> Fixture {
         let course = APICourse(code: "DLP\(tag)", name: "Library panel", enrollmentMode: .auto)
         try await course.save(on: app.db)
         let courseID = try course.requireID()
@@ -54,9 +55,11 @@ import VaporTesting
         try await writeZipFixture(
             at: app.testSetupsDirectory + setupID + ".zip",
             entries: [("cases.csv", "id,ward\n1,3A\n2,3B\n3,3A\n"), ("notes.txt", "notes")])
+        let graderOnlyJSON = graderOnly.map { "\"\($0)\"" }.joined(separator: ",")
         try await makeTestSetup(
             on: app, id: setupID, courseID: courseID,
-            manifest: #"{"schemaVersion":1,"requiredFiles":[],"testSuites":[],"timeLimitSeconds":10,"makefile":null}"#,
+            manifest: #"{"schemaVersion":1,"requiredFiles":[],"testSuites":[],"timeLimitSeconds":10,"#
+                + #""makefile":null,"graderOnlyFiles":["# + graderOnlyJSON + "]}",
             withNotebook: false, withZip: false)
         let assignment = try await makeTestAssignment(
             on: app, testSetupID: setupID, courseID: courseID, title: "Library lab")
@@ -108,6 +111,22 @@ import VaporTesting
         return html
     }
 
+    /// The edit page's table row for `file`: the text from its `<tr` to its
+    /// `</tr>`.
+    private func row(_ file: String, in html: String) throws -> String {
+        let rows = html.components(separatedBy: "<tr").filter { $0.contains(#"data-support-file="\#(file)""#) }
+        try #require(rows.count == 1, "one row for \(file)")
+        let end = try #require(rows[0].range(of: "</tr>"))
+        return String(rows[0][..<end.lowerBound])
+    }
+
+    /// The scope box's `<input>` tag in `row`.
+    private func scopeBox(in row: String) throws -> Substring {
+        let start = try #require(row.range(of: "js-library-scope"))
+        let end = try #require(row[start.upperBound...].firstIndex(of: ">"))
+        return row[start.lowerBound..<end]
+    }
+
     private func specs(_ fx: Fixture) async throws -> [String: DatasetSpec] {
         let setup = try #require(try await APITestSetup.find(fx.setupID, on: app.db))
         return setup.decodedManifest()?.datasetSpecsByFile ?? [:]
@@ -143,6 +162,53 @@ import VaporTesting
             #expect(parts[1].contains(">v1<"))
             #expect(after.contains("js-library-scope"))
             #expect(after.contains("js-library-remove"))
+        }
+    }
+
+    /// The Datasets row names the library entry with a link to its page,
+    /// shows the version that the file pins (not the newest), checks the scope
+    /// box only for course scope, and offers an update only when a newer
+    /// version exists.
+    @Test func theDatasetRowShowsTheEntryThePinnedVersionAndTheScope() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture("k")
+            try await post(fx, "attach", #"{"slug":"ward-cases"}"#)
+            var attached = try row("lib.csv", in: try await editPage(fx))
+            #expect(attached.contains(">Ward cases<"))
+            #expect(attached.contains(#"href="/instructor/datasets/view?slug=ward-cases""#))
+            #expect(attached.contains(">v1<"))
+            #expect(try scopeBox(in: attached).contains("checked"))
+            #expect(!attached.contains("js-library-update"), "v1 is the newest version")
+
+            try await post(fx, "scope", #"{"file":"lib.csv","courseScoped":false}"#)
+            _ = try await CourseDatasetService.addVersion(
+                to: fx.dataset, upload: .init(filename: "lib.csv", bytes: Data(Self.newerCSV.utf8)), blobs: blobs,
+                on: app.db)
+            attached = try row("lib.csv", in: try await editPage(fx))
+            #expect(!(try scopeBox(in: attached).contains("checked")))
+            #expect(attached.contains(">v1<"), "the file still pins v1")
+            #expect(!attached.contains(">v2<"))
+            #expect(attached.contains("Update to v2"))
+        }
+    }
+
+    /// A file whose library entry is gone keeps its row, named by the slug
+    /// that the file pins, with no update to offer.
+    @Test func anAttachmentWhoseDatasetIsGoneIsNamedBySlug() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture("l")
+            try await post(fx, "attach", #"{"slug":"ward-cases"}"#)
+            try await APICourseDatasetVersion.query(on: app.db)
+                .filter(\.$datasetID == fx.dataset.requireID())
+                .delete()
+            try await fx.dataset.delete(on: app.db)
+
+            let html = try await editPage(fx)
+            let attached = try row("lib.csv", in: html)
+            #expect(attached.contains(">ward-cases<"))
+            #expect(attached.contains(">v1<"))
+            #expect(!attached.contains("js-library-update"))
+            #expect(!html.contains("js-library-attach-select"), "the library is empty")
         }
     }
 
@@ -274,6 +340,17 @@ import VaporTesting
             #expect(promoted.name == "cases")
             #expect(!promoted.isPublished)
             #expect(try await specs(fx)["cases.csv"]?.source == DatasetSource(slug: "cases", version: 1))
+        }
+    }
+
+    /// A grader-only CSV is not offered for promote, because a promote
+    /// refuses it.
+    @Test func aGraderOnlyCSVIsNotOfferedForPromote() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture("m", graderOnly: ["cases.csv"])
+            let html = try await editPage(fx)
+            #expect(html.contains(#"data-support-file="cases.csv""#))
+            #expect(!html.contains("js-library-promote"))
         }
     }
 }

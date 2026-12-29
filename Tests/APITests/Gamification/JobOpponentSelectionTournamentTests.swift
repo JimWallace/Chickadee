@@ -6,8 +6,12 @@
 // submission and opens its row under the round. It never stages the
 // submitter's own work, a superseded submission, or a student of another
 // course. A run that is not a match plays the bundled bot or nobody. A base
-// URL that cannot carry a download link fails the claim.
+// URL that cannot carry a download link fails the claim, for a tournament,
+// a round robin and a hill. A database error while the claim chooses or
+// opens a match fails the claim with a reason that names the step, for each
+// kind that opens a row.
 
+import ChickadeeTestSupport
 import Core
 import Fluent
 import Foundation
@@ -22,6 +26,10 @@ import VaporTesting
     /// `URL(string:)` returns nil for a link under this base: the bracket
     /// of an IPv6 host is never closed.
     private static let unbuildableBase = "http://[::1"
+    /// Postgres refuses a NUL byte in a text value, so every statement that
+    /// binds a submission ID with one fails. This stands in for a database
+    /// error on the claim path, without a schema change.
+    private static let refusedSubmissionID = "jos_nul\u{0}"
 
     private func manifest(kind: ActivityKind, opponentFile: String? = nil) throws -> String {
         let props = TestProperties(
@@ -84,7 +92,7 @@ import VaporTesting
     @Test func aMatchStagesTheAwayEntrantAndNeverTheSubmitterASupersededUploadOrAnotherCourse()
         async throws
     {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await setup(app, id: "jos_cup")
             let setupID = try setup.requireID()
             let ann = try await enrolledStudent(app, "jos_ann")
@@ -161,7 +169,7 @@ import VaporTesting
     /// A re-claim of the same match reopens its one row rather than opening
     /// a second.
     @Test func aReclaimOfAMatchKeepsOneRow() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await setup(app, id: "jos_reclaim")
             let setupID = try setup.requireID()
             for (index, name) in ["jos_r1", "jos_r2"].enumerated() {
@@ -191,7 +199,7 @@ import VaporTesting
     /// bot as practice, with no row. A validation run plays nobody, even
     /// with a bot chosen, and opens no row either.
     @Test func aRunThatIsNotAMatchPlaysTheBotOrNobodyAndOpensNoRow() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await setup(app, id: "jos_practice", opponentFile: "bot.py")
             let setupID = try setup.requireID()
             let student = try await enrolledStudent(app, "jos_prac")
@@ -223,7 +231,7 @@ import VaporTesting
     /// With no bot chosen, a student's own upload on a tournament assignment
     /// plays nobody.
     @Test func aStudentUploadWithNoBotPlaysNobody() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await setup(app, id: "jos_nobot")
             let student = try await enrolledStudent(app, "jos_nobot_u")
             let own = try await submit(
@@ -241,7 +249,7 @@ import VaporTesting
     /// The tournament claim fails when the opponent's download link cannot
     /// be built. The row is already open by then, under the round.
     @Test func aMatchWithAnUnbuildableBaseFailsTheClaim() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await setup(app, id: "jos_badurl")
             let setupID = try setup.requireID()
             for (index, name) in ["jos_b1", "jos_b2"].enumerated() {
@@ -277,7 +285,7 @@ import VaporTesting
     /// first link it cannot build: the rows up to that classmate open, then
     /// the claim fails.
     @Test func aRoundRobinWithAnUnbuildableBaseOpensTheFirstRowAndFails() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let setup = try await setup(app, id: "jos_robin", kind: .roundRobin)
             let setupID = try setup.requireID()
             var own: APISubmission?
@@ -302,5 +310,97 @@ import VaporTesting
             // Classmates are planned in submission-ID order.
             #expect(opened.map(\.opponentSubmissionID) == ["jos_rb_s"])
         }
+    }
+
+    /// A hill claim fails when the champion's download link cannot be
+    /// built. The row against the champion is already open by then.
+    @Test func aHillMatchWithAnUnbuildableBaseFailsTheClaim() async throws {
+        try await withTestApp { app in
+            let setup = try await setup(app, id: "jos_hill", kind: .kingOfTheHill)
+            let setupID = try setup.requireID()
+            let holder = try await enrolledStudent(app, "jos_holder")
+            _ = try await submit(app, id: "jos_champ", setupID: setupID, user: holder, minute: 1)
+            try await APIActivityChampion(
+                testSetupID: setupID, userID: try holder.requireID(), submissionID: "jos_champ", crownedAt: Date()
+            ).save(on: app.db)
+            let challenger = try await enrolledStudent(app, "jos_challenger")
+            let sub = try await submit(app, id: "jos_chal1", setupID: setupID, user: challenger, minute: 2)
+
+            let reason = try await claimFailure(app, setup: setup, submission: sub, base: Self.unbuildableBase)
+            #expect(reason.contains("champion download URL"))
+            #expect(reason.contains(Self.unbuildableBase))
+            let opened = try await rows(app, submissionID: "jos_chal1")
+            #expect(opened.map(\.opponentSubmissionID) == ["jos_champ"])
+        }
+    }
+
+    // MARK: - A database error while the claim opens a match
+
+    /// One claim whose database step fails, and the step its reason names.
+    struct RefusedClaim: Sendable, CustomTestStringConvertible {
+        let kind: ActivityKind
+        let submissionKind: String
+        let withClassmate: Bool
+        let reason: String
+        var testDescription: String { "\(kind) \(withClassmate ? "with" : "without") a classmate" }
+    }
+
+    static let refusedClaims: [RefusedClaim] = [
+        // A round robin voids its completed rows first.
+        RefusedClaim(
+            kind: .roundRobin, submissionKind: APISubmission.Kind.student, withClassmate: true,
+            reason: "Could not choose the classmates"),
+        // A union kind keeps its rows, so the batch open is the first write.
+        RefusedClaim(
+            kind: .testsVersusImplementations, submissionKind: APISubmission.Kind.student, withClassmate: true,
+            reason: "Could not open the matches"),
+        // With no classmate yet, the one row against the bot.
+        RefusedClaim(
+            kind: .testsVersusImplementations, submissionKind: APISubmission.Kind.student, withClassmate: false,
+            reason: "Could not open the match for"),
+        RefusedClaim(
+            kind: .kingOfTheHill, submissionKind: APISubmission.Kind.student, withClassmate: false,
+            reason: "Could not open the match for"),
+        RefusedClaim(
+            kind: .elimination, submissionKind: APISubmission.Kind.tournamentMatch, withClassmate: false,
+            reason: "Could not open the tournament match"),
+    ]
+
+    /// A database error while the claim chooses its classmates or opens a
+    /// match row fails the claim. The reason names the step and the
+    /// submission, so the error is not a bare database message.
+    @Test(arguments: refusedClaims)
+    func aDatabaseErrorWhileOpeningAMatchFailsTheClaim(_ claim: RefusedClaim) async throws {
+        try await withTestApp { app in
+            let setupID = "jos_db_\(claim.kind.rawValue)_\(claim.withClassmate)"
+            let setup = try await setup(app, id: setupID, kind: claim.kind)
+            if claim.withClassmate {
+                let classmate = try await enrolledStudent(app, "jos_db_mate")
+                _ = try await submit(app, id: "jos_db_mate1", setupID: setupID, user: classmate, minute: 1)
+            }
+            let student = try await enrolledStudent(app, "jos_db_self")
+            let refused = APISubmission(
+                id: Self.refusedSubmissionID, testSetupID: setupID,
+                zipPath: app.submissionsDirectory + "jos_nul.zip", attemptNumber: 1, status: "pending",
+                userID: try student.requireID(), kind: claim.submissionKind)
+
+            let reason = try await claimFailure(app, setup: setup, submission: refused)
+            #expect(reason.contains(claim.reason))
+            #expect(reason.contains(Self.refusedSubmissionID))
+        }
+    }
+
+    /// The reason of the `internalInconsistency` that a claim fails with.
+    private func claimFailure(
+        _ app: Application, setup: APITestSetup, submission: APISubmission, base: String = base
+    ) async throws -> String {
+        let error = try #require(
+            await #expect(throws: WorkerJobError.self) {
+                _ = try await opponentSet(app, setup: setup, submission: submission, base: base)
+            })
+        guard case .internalInconsistency(let reason) = error else {
+            throw IssueRecorded("unexpected error \(error)")
+        }
+        return reason
     }
 }

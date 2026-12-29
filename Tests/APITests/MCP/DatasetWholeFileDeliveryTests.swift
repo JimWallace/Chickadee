@@ -253,6 +253,22 @@ import Vapor
         }
     }
 
+    /// The fix for a library attachment clears the sample. The fix for a
+    /// plain file clears the dataset mark, and says to keep the mark on an
+    /// upload-only assignment.
+    @Test func theFixDependsOnWhetherTheFileIsALibraryAttachment() async throws {
+        try await withApp(app) { _ in
+            let library = WholeFilePerStudentSample(
+                file: "cases.csv", sampleSize: 3, dataRowCount: 3, isLibraryAttachment: true)
+            let plain = WholeFilePerStudentSample(
+                file: "notes.csv", sampleSize: 4, dataRowCount: 4, isLibraryAttachment: false)
+            #expect(library.fix.hasPrefix("Call set_dataset on 'cases.csv' with wholeFile: true"))
+            #expect(!library.fix.contains("upload-only"))
+            #expect(plain.fix.hasPrefix("If students read 'notes.csv' in the editor"))
+            #expect(plain.fix.contains("upload-only"))
+        }
+    }
+
     /// An update to a smaller version keeps the carried sample, even where it
     /// now covers the file: the author chose it for another version, and a
     /// later, larger version should be sampled again.

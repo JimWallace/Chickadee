@@ -847,8 +847,10 @@
                 // would wipe the instructor's other unsaved mutations).
                 console.error('Suite save failed:', err);
                 var msg = (err && err.message) ? err.message : String(err);
-                ChickadeeUI.showActionError('Suite save failed: ' + msg
-                    + ' — your edit is still in the page, so try again, or reload to recover.', suiteErrorHost());
+                // The generic "Try again." would repeat the advice below.
+                var reason = msg === ChickadeeUI.RETRY_TEXT ? '' : msg + ' — ';
+                ChickadeeUI.showActionError('Suite save failed: ' + reason
+                    + 'your edit is still in the page, so try again, or reload to recover.', suiteErrorHost());
             })
             .finally(function () {
                 pushInFlight = false;
@@ -1184,7 +1186,9 @@
             })
             .catch(function (err) {
                 console.error('Section reorder failed:', err);
-                ChickadeeUI.showActionError('Section reorder failed: ' + (err.message || err) + ' — reload the page to recover.', suiteErrorHost());
+                var msg = err.message || String(err);
+                var reason = msg === ChickadeeUI.RETRY_TEXT ? '' : msg + ' — ';
+                ChickadeeUI.showActionError('Section reorder failed: ' + reason + 'reload the page to recover.', suiteErrorHost());
             });
         }
 

@@ -17,7 +17,7 @@ import VaporTesting
     // MARK: - POST /instructor/:assignmentID/submissions/:submissionID/retest
 
     @Test func retestSubmissionRequeuesCompletedSubmission() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "setup_retest", on: app)
@@ -60,8 +60,46 @@ import VaporTesting
         }
     }
 
+    /// The roster's row forms post no `returnTo` (page weight), so the
+    /// route's fallback is what sends the instructor back to the roster.
+    @Test func retestSubmissionWithoutReturnToRedirectsToRoster() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await arInsertSetup(id: "setup_retest_noret", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_retest_noret", title: "Lab Retest No Return", isOpen: true, on: app)
+            let assignmentID = assignment.publicID
+            let student = try await arInsertStudent(username: "student_retest_noret", on: app)
+
+            let submission = APISubmission(
+                id: "sub_retest_noret",
+                testSetupID: "setup_retest_noret",
+                zipPath: app.submissionsDirectory + "sub_retest_noret.zip",
+                attemptNumber: 1,
+                status: "complete",
+                userID: student.id
+            )
+            try await submission.save(on: app.db)
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(assignmentID)/submissions/sub_retest_noret/retest",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(["_csrf": csrf], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    #expect(res.headers.first(name: .location) == "/instructor/\(assignmentID)/submissions")
+                })
+
+            let updated = try await APISubmission.find("sub_retest_noret", on: app.db)
+            #expect(updated?.status == "pending")
+        }
+    }
+
     @Test func retestSubmissionRequiresMatchingAssignmentSetup() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "setup_a", on: app)
@@ -93,6 +131,52 @@ import VaporTesting
         }
     }
 
+    /// Only a student submission is re-tested. A validation or tournament
+    /// submission on the same setup is refused, and an unknown submission is
+    /// not found. Neither goes back to the queue.
+    @Test func retestSubmissionRefusesANonStudentSubmission() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await arInsertSetup(id: "setup_retest_kind", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_retest_kind", title: "Lab Retest Kind", isOpen: true, on: app)
+            let assignmentID = assignment.publicID
+
+            let kinds = [
+                ("sub_retest_validation", APISubmission.Kind.validation),
+                ("sub_retest_match", APISubmission.Kind.tournamentMatch),
+            ]
+            for (id, kind) in kinds {
+                try await APISubmission(
+                    id: id, testSetupID: "setup_retest_kind", zipPath: app.submissionsDirectory + "\(id).zip",
+                    attemptNumber: 1, status: "complete", kind: kind
+                ).save(on: app.db)
+            }
+
+            for (id, expected) in [
+                ("sub_retest_validation", HTTPStatus.badRequest), ("sub_retest_match", .badRequest),
+                ("sub_retest_missing", .notFound),
+            ] {
+                try await app.asyncTest(
+                    .POST, "/instructor/\(assignmentID)/submissions/\(id)/retest",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: sessionCookie)
+                        try req.content.encode(["_csrf": csrf], as: .urlEncodedForm)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == expected, "\(id)")
+                        if expected == .badRequest {
+                            #expect(res.body.string.contains("Only student submissions can be re-tested."), "\(id)")
+                        }
+                    })
+            }
+            for (id, _) in kinds {
+                #expect(try await APISubmission.find(id, on: app.db)?.status == "complete", "\(id)")
+            }
+        }
+    }
+
     // MARK: - POST /instructor/:assignmentID/retest  (v0.4.93 "Retest all")
 
     /// The "Retest all" button flips every student submission on the
@@ -102,7 +186,7 @@ import VaporTesting
     /// setup are intentionally excluded — they follow their own
     /// `scheduleValidationAfterSuiteEdit` path.
     @Test func retestAllRequeuesStudentSubmissionsAndSkipsValidation() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "setup_retest_all", on: app)
@@ -191,7 +275,7 @@ import VaporTesting
     /// moved off the Save button onto this live endpoint (the v0.4.93 fan-out no
     /// longer fired); restored via `retestSubmissionsIfManifestChanged`.
     @Test func putSuiteAutoRegradesStudentSubmissions() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
 
@@ -205,7 +289,7 @@ import VaporTesting
                 id: setupID, manifest: manifest, zipPath: zipPath, notebookPath: nil, courseID: courseID)
             try await setup.save(on: app.db)
             let assignment = APIAssignment(
-                testSetupID: setupID, title: "PutSuite Regrade", dueAt: nil, isOpen: true, courseID: courseID)
+                testSetupID: setupID, title: "PutSuite Regrade", dueAt: nil, visibility: .open, courseID: courseID)
             try await assignment.save(on: app.db)
             let assignmentID = assignment.publicID
 
@@ -253,7 +337,7 @@ import VaporTesting
     /// The retest-all endpoint requires instructor role.  Students/guests
     /// hitting it should get a 403.
     @Test func retestAllRequiresInstructorRole() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             try await arInsertSetup(id: "setup_retest_forbidden", on: app)
             let assignment = try await arInsertAssignment(
                 testSetupID: "setup_retest_forbidden", title: "Lab RBAC", isOpen: true, on: app
@@ -296,7 +380,7 @@ import VaporTesting
     /// distinct `"no-runner"` status so the assignments view can show a
     /// specific reason.
     @Test func putSuiteSetsNoRunnerStatusWhenNoCompatibleRunner() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateRunnerProfiles())
             app.migrations.add(CreateAssignmentRequirements())
@@ -317,7 +401,7 @@ import VaporTesting
             try await setup.save(on: app.db)
             let assignment = APIAssignment(
                 publicID: "NRN001", testSetupID: setupID,
-                title: "No Runner", dueAt: nil, isOpen: false,
+                title: "No Runner", dueAt: nil, visibility: .closed,
                 courseID: courseID
             )
             try await assignment.save(on: app.db)
@@ -391,7 +475,7 @@ import VaporTesting
     /// into an `AssignmentRequirementSpec` and returns nil when no row
     /// exists.
     @Test func loadAssignmentRequirementSpecRoundTripsPersistedRow() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateAssignmentRequirements())
             try await app.autoMigrate()
@@ -399,7 +483,7 @@ import VaporTesting
             try await arInsertSetup(id: "setup_load_req", on: app)
             let assignment = APIAssignment(
                 testSetupID: "setup_load_req", title: "Load Req",
-                dueAt: nil, isOpen: false, courseID: courseID
+                dueAt: nil, visibility: .closed, courseID: courseID
             )
             try await assignment.save(on: app.db)
 
@@ -427,7 +511,7 @@ import VaporTesting
     }
 
     @Test func assignmentSubmissionsUsesDisplayNameAndWaterlooTime() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             try await arInsertSetup(id: "setup_submissions_display_name", on: app)
             let assignment = try await arInsertAssignment(

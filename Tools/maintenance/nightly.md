@@ -20,8 +20,11 @@ being cut off.
 The rules in `Tools/maintenance/README.md` apply to every job. These are
 added for the night:
 
-- **Read the root `CLAUDE.md` first.** Load the `steward` skill before you
-  drive a pull request.
+- **Read the root `CLAUDE.md` first.** Before you drive a pull request,
+  read `.claude/skills/steward/SKILL.md` with the Read tool. **Do not call
+  the Skill tool or `/steward`.** A built-in Claude Code skill has the same
+  name and wins. It starts only from a line that a person types, so this
+  run stops at once if it calls it (`Tools/maintenance/README.md`).
 - **The night has a clock.** Start no new work item after 07:00. From
   07:00, finish what is running, write the report (below), and stop by
   07:30. At about 04:30 the first usage window resets and a second one
@@ -72,6 +75,32 @@ in the report.
 
 Fix what a pull request can fix. If production is unhealthy, do not merge
 anything tonight; do only work that ends in a draft.
+
+Then look for stray test processes on this Mac. A test run that lost its
+parent keeps its connections to the local test Postgres, and the full local
+`swift test` then times out. In 2026-11, 42 of them from one local mutation
+run stayed for nine days.
+
+```sh
+ps -axo pid=,ppid=,lstart=,command= | grep -E "swift-test|swiftpm-testing-helper|swift-build|[.]xctest" | grep -v grep
+```
+
+Stop a process (`kill`, then `kill -9` if it stays) only when all of these
+are true:
+
+- Its parent PID is 1.
+- Its command line or its working directory (`lsof -a -d cwd -p PID`) is in
+  a mutation copy (a directory whose name ends in `_mutated`) or in a
+  subagent worktree (`.claude/worktrees/agent-*`).
+- It is more than 12 hours old. For a subagent worktree, it is more than 24
+  hours old, and no Claude session that `list_sessions` shows uses that
+  worktree.
+
+Do not stop any other process: it can be the maintainer's work. In the
+report, give the number that you stopped and the worktree that they came
+from, and list each other test process that is more than 24 hours old.
+`scripts/mutation-run.sh` stops its own test processes, so a new stray
+process from a mutation copy is a bug in that script: report it.
 
 ### 2. Last night's pull requests
 
@@ -136,9 +165,14 @@ Do not take a fill item that another open pull request already covers.
 
 ## The report
 
-Before you stop, file one issue titled `Steward night report (YYYY-MM-DD)`,
-with the date the night started, and the label `steward-report`. The
-maintainer closes it after reading. It holds:
+File one issue titled `Steward night report (YYYY-MM-DD)`, with the date
+the night started, and the label `steward-report`. File it when step 1
+ends, with the production state and the line "The run continues." Edit it
+(`gh issue edit N --body-file FILE`) after each merge and each finished
+work item, and complete it before you stop. A run that a usage limit cuts
+off then still leaves a report. The night of 2026-12-10 merged four pull
+requests and filed no report. The maintainer closes it after reading. It
+holds:
 
 1. Production: anything wrong, and whether merging stopped.
 2. For the maintainer: decisions, secrets, test edits the hook refused, and
@@ -149,5 +183,5 @@ maintainer closes it after reading. It holds:
 6. Time: when the run started and stopped, and why it stopped (07:00, out
    of work, or cut off).
 
-Write it in ASD-STE100 English, as the `steward` skill says, and end it
+Write it in ASD-STE100 English, as `.claude/skills/steward/SKILL.md` says, and end it
 with the Claude Code footer.

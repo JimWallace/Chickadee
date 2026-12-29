@@ -180,7 +180,9 @@ struct AdminRunnerStatusRegion: HTML {
             span(.id("runner-version")) { runner.runnerVersion.isEmpty ? "Unknown version" : runner.runnerVersion }
             if let firstSeenAt {
                 " · registered "
-                span(.class("js-relative-time"), .data("iso", value: firstSeenAt)) { firstSeenAt }
+                span(.class("js-relative-time"), .data("iso", value: firstSeenAt)) {
+                    waterlooDateTimeText(iso: firstSeenAt)
+                }
             }
         }
     }
@@ -223,7 +225,7 @@ private struct RunnerFacts: HTML {
                     span(
                         .id("runner-last-active"), .class("js-relative-time"),
                         .data("iso", value: runner.lastActive)
-                    ) { runner.lastActive }
+                    ) { waterlooDateTimeText(iso: runner.lastActive) }
                 }
             }
             Fact(label: "Capacity", value: "\(summary.activeJobs) / \(summary.maxJobs) jobs")
@@ -330,7 +332,7 @@ private struct RunnerJobRow: HTML {
                 td(
                     .class("col-hide-phone js-relative-time"), .data("iso", value: completedAt),
                     .data("sort-value", value: completedAt)
-                ) { completedAt }
+                ) { waterlooDateTimeText(iso: completedAt) }
             } else {
                 td(.class("col-hide-phone js-relative-time"), .data("sort-value", value: "")) { "—" }
             }

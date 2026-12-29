@@ -84,7 +84,7 @@ import VaporTesting
     // MARK: - The course gate
 
     @Test func onlyAnAdminSetsTheCourseGate() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let seed = try await seed(app: app, courseGate: false, assignmentGate: false)
             let courseID = try seed.course.requireID().uuidString
 
@@ -112,7 +112,7 @@ import VaporTesting
     // MARK: - The assignment gate
 
     @Test func theAssignmentGateIsRefusedWhileTheCourseGateIsOff() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let seed = try await seed(app: app, courseGate: false, assignmentGate: false)
             let id = seed.assignment.publicID
             _ = try await post(
@@ -123,7 +123,7 @@ import VaporTesting
     }
 
     @Test func anInstructorSetsTheAssignmentGateOnceTheCourseGateIsOn() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let seed = try await seed(app: app, courseGate: true, assignmentGate: false)
             let id = seed.assignment.publicID
             let html = try await getHTML("/instructor/\(id)/edit", cookie: seed.instructorCookie, on: app)
@@ -137,7 +137,7 @@ import VaporTesting
     }
 
     @Test func theEditPageHidesTheAssignmentGateWhileTheCourseGateIsOff() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let seed = try await seed(app: app, courseGate: false, assignmentGate: false)
             let id = seed.assignment.publicID
             let html = try await getHTML("/instructor/\(id)/edit", cookie: seed.instructorCookie, on: app)
@@ -148,7 +148,7 @@ import VaporTesting
     // MARK: - Review and release
 
     @Test func aDraftReachesTheStudentOnlyAfterRelease() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let seed = try await seed(app: app, courseGate: true, assignmentGate: true)
             let id = seed.assignment.publicID
             _ = try await draftRow(for: seed, text: "Agent draft text.", on: app)
@@ -179,7 +179,7 @@ import VaporTesting
     }
 
     @Test func aStudentCannotReachTheReviewPage() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let seed = try await seed(app: app, courseGate: true, assignmentGate: true)
             _ = try await draftRow(for: seed, text: "Agent draft text.", on: app)
             var body = ""
@@ -191,10 +191,105 @@ import VaporTesting
         }
     }
 
+    /// Posts one review action and returns the status and the redirect target.
+    private func review(
+        _ seed: Seed, form: [String: String], on app: Application
+    ) async throws -> (status: HTTPStatus, location: String) {
+        let page = "/instructor/\(seed.assignment.publicID)/feedback"
+        let (csrf, session) = try await csrfFields(for: page, cookie: seed.instructorCookie, on: app)
+        var result: (HTTPStatus, String) = (.imATeapot, "")
+        try await app.asyncTest(
+            .POST, page,
+            beforeRequest: { req in
+                req.headers.add(name: .cookie, value: session)
+                try req.content.encode(form.merging(["_csrf": csrf]) { $1 }, as: .urlEncodedForm)
+            },
+            afterResponse: { res in result = (res.status, res.headers.first(name: .location) ?? "") })
+        return result
+    }
+
+    private func reloadRow(_ row: APIReflectionFeedback, on app: Application) async throws -> APIReflectionFeedback {
+        try #require(try await APIReflectionFeedback.find(row.requireID(), on: app.db))
+    }
+
+    /// `save` keeps the edited text as a draft. A released draft that is
+    /// saved again is withdrawn from the student.
+    @Test func aSaveKeepsADraftAndWithdrawsARelease() async throws {
+        try await withTestApp { app in
+            let seed = try await seed(app: app, courseGate: true, assignmentGate: true)
+            let row = try await draftRow(for: seed, text: "Agent draft text.", on: app)
+            _ = try await review(
+                seed, form: ["handle": "R-7Q2M4K", "action": "release", "feedback": "Released text."], on: app)
+            #expect(try await reloadRow(row, on: app).state == .released)
+
+            let saved = try await review(
+                seed, form: ["handle": "R-7Q2M4K", "action": "save", "feedback": "  Edited again.  "], on: app)
+            #expect(saved.status == .seeOther)
+            let page = "/instructor/\(seed.assignment.publicID)/feedback"
+            #expect(saved.location == "\(page)?notice=Draft+for+R-7Q2M4K+saved")
+
+            let stored = try await reloadRow(row, on: app)
+            #expect(stored.state == .draft)
+            #expect(stored.releasedAt == nil)
+            #expect(stored.draftText == "Edited again.")
+            let studentPage = try await getHTML("/submissions/sub_aif", cookie: seed.studentCookie, on: app)
+            #expect(!studentPage.contains("Released text."))
+            #expect(!studentPage.contains("Edited again."))
+        }
+    }
+
+    /// Empty text, or text past the limit, is refused with its sentence, and
+    /// the stored draft does not change.
+    @Test func anEmptyOrTooLongReviewIsRefused() async throws {
+        try await withTestApp { app in
+            let seed = try await seed(app: app, courseGate: true, assignmentGate: true)
+            let row = try await draftRow(for: seed, text: "Agent draft text.", on: app)
+            let limit = ReflectionFeedbackService.maxDraftLength
+            let cases = [
+                ("   ", "The feedback text is empty."),
+                (
+                    String(repeating: "a", count: limit + 1),
+                    "The feedback text is \(limit + 1) characters; the limit is \(limit)."
+                ),
+            ]
+            for (text, sentence) in cases {
+                for action in ["save", "release"] {
+                    let refused = try await review(
+                        seed, form: ["handle": "R-7Q2M4K", "action": action, "feedback": text], on: app)
+                    #expect(refused.status == .seeOther)
+                    #expect(queryValue("error", in: refused.location) == sentence, "\(action)")
+                }
+            }
+            let stored = try await reloadRow(row, on: app)
+            #expect(stored.state == .draft)
+            #expect(stored.draftText == "Agent draft text.")
+        }
+    }
+
+    /// An action that the page does not send is a bad request, and a handle
+    /// with no feedback row is not found. Neither changes the row.
+    @Test func anUnknownActionOrHandleChangesNothing() async throws {
+        try await withTestApp { app in
+            let seed = try await seed(app: app, courseGate: true, assignmentGate: true)
+            let row = try await draftRow(for: seed, text: "Agent draft text.", on: app)
+
+            let action = try await review(
+                seed, form: ["handle": "R-7Q2M4K", "action": "publish", "feedback": "New text."], on: app)
+            #expect(action.status == .badRequest)
+            let handle = try await review(
+                seed, form: ["handle": "R-0000000", "action": "release", "feedback": "New text."], on: app)
+            #expect(handle.status == .notFound)
+
+            let stored = try await reloadRow(row, on: app)
+            #expect(stored.state == .draft)
+            #expect(stored.draftText == "Agent draft text.")
+        }
+    }
+
     // MARK: - The student notice
 
     @Test func theUploadPageSaysSoWhenBothGatesAreOn() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let seed = try await seed(app: app, courseGate: true, assignmentGate: true)
             let html = try await getHTML("/testsetups/setup_aif/submit", cookie: seed.studentCookie, on: app)
             #expect(html.contains("ai-assisted-feedback.md#information-for-students"))
@@ -202,7 +297,7 @@ import VaporTesting
     }
 
     @Test func theUploadPageSaysNothingWhileAGateIsOff() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let seed = try await seed(app: app, courseGate: true, assignmentGate: false)
             let html = try await getHTML("/testsetups/setup_aif/submit", cookie: seed.studentCookie, on: app)
             #expect(!html.contains("ai-assisted-feedback.md"))

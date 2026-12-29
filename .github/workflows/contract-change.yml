@@ -24,15 +24,24 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
-concurrency:
-  group: contract-change-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 permissions:
   contents: read
 
 jobs:
   contract-change:
+    # Only the `minor-release` label changes the answer. A pull request that
+    # is opened with labels sends `opened` and one `labeled` event for each
+    # label at the same time. Before this condition, each event ran the
+    # check, and the concurrency group cancelled all but the last run. The
+    # cancelled run showed on the pull request as a failed check. Now a
+    # `labeled` or `unlabeled` event for another label skips the job, and a
+    # skipped job does not join the concurrency group below.
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled')
+      || github.event.label.name == 'minor-release'
+    concurrency:
+      group: contract-change-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

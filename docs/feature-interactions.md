@@ -106,7 +106,9 @@ because line numbers go out of date.
   - `postDeadlineRevealDeadline`.
 - **Parallel paths:** the dashboard row (`WebRoutes+IndexRows.swift`) and
   `GitHubSubmitContext` calculate the same maximum by hand. They use extension
-  dates from a batch load.
+  dates from a batch load. The notebook toolbar's due line
+  (`NotebookPageRenderArgs.effectiveDueAt` in `WebRoutes+Notebook.swift`) calls
+  `laterDeadline` with the viewer's own extension.
 - **Rule:** an extension sets only the deadline. A separate test,
   `studentHasActiveExtension`, decides if an extension is active. The
   submission gate, the dashboard gate and the dashboard filter all use it, so
@@ -178,6 +180,44 @@ because line numbers go out of date.
   assignment's section at that time, as a detach does. The course clone and
   the bundle export and import carry it. `CourseContentService.update`
   refuses to move an attached item to a section or make it a heading.
+
+### A lecture notebook's setup: `course_content_items.lecture_test_setup_id`
+
+- **Rule:** a setup that a content item names here holds a lecture notebook
+  (docs/lecture-notebooks.md). It never gets an `APIAssignment` row and takes
+  no submission. So "a setup with no assignment row" no longer always means a
+  new-assignment draft: a reader that branches on that asks
+  `LectureNotebookService.item(forSetupID:)` first. A student reaches its notebook only while the item is
+  published; staff always do. A student's working copy is never rewritten by
+  a staff save.
+- **Readers:**
+  - The notebook page, `/notebook/source`, the student reset and the staff
+    save (`WebRoutes+Notebook`, `WebRoutes+NotebookSave`), which switch to
+    lecture mode: no Submit, grading mode `none`, no solution.
+  - `requireOpenStudentAssignment`, which refuses a `.submission` gate on it
+    (`AssignmentSubmissionGateError.lectureNotebook`), so the browser-runner,
+    browser-result, upload, GitHub and composite doors all stop there; and
+    `studentMayReadAssignmentContent`, which admits a published one (the
+    `/api/v1/testsetups/:id/assignment` reads and the vanity link).
+  - `gateStudentWrite` (the JupyterLite contents write), which refuses a
+    student's write to a lecture copy once the item is hidden.
+  - The `/api/v1/browser-runner/*` reads, which treat a setup with no
+    assignment as "enrollment only". The lecture's runner zip is empty, so
+    they hand out nothing.
+  - The admin storage page, whose per-assignment table starts from
+    `APIAssignment`, so a lecture's bytes count in the totals and in no row.
+  - The student and instructor dashboards, which leave the setup out of the
+    assignment rows (it would show as a draft) and give the item its
+    Open notebook and Edit notebook actions.
+  - `list_content_items`, `get_lecture_notebook` and the content-item outputs
+    (`lectureNotebook`).
+- **Writers:** `LectureNotebookService` only: `create` (the web
+  "Lecture notebook" panel and MCP `create_content_item`), `replaceNotebook`
+  and `setLanguage` (MCP `update_content_item`), and `deleteSetup`, which
+  `CourseContentService.delete` calls after the item goes. The course clone
+  copies the setup (`copySetup`); the bundle export and import carry it as
+  `lectureSetupBundleID`. A course purge deletes the setup by course, and the
+  foreign key clears the column.
 
 ### The reveal moment: `postDeadlineRevealDeadline`
 
@@ -384,7 +424,7 @@ because line numbers go out of date.
   `group_achievement_results` instead, one set per lab
   (`writeLabGoalSnapshots`; `docs/lab-groups.md`, slice 5a).
 - **Readers:** the result page (`applyClassGoalBonus`,
-  `loadClassGoalViews`), the LEARN push (`bestGradeForStudent`) and the
+  `LabGoalGroups.snapshots` and `classGoalViews`), the LEARN push (`bestGradeForStudent`) and the
   grades CSV (`ClassGoalBonusTable`).
 - **Rules:**
   - The bonus belongs to a student: pass the student. On a per-group
@@ -944,15 +984,17 @@ coordination, and each must see every edit.
 
 - **Writers:** each rule's `decide…` function in `ServerHealthAlertService`,
   `RunnerMissingRule`, `UnclaimableJobsRule`, `DeployerHealthRule`,
-  `DiskSpaceRule` and the two course-link rules. They read runner IDs from
-  `WorkerActivityStore`, assignment titles from `APIAssignment` and
-  `brightspace_sync_log`, and the deploy daemon's `status.json`.
+  `DiskSpaceRule`, the two course-link rules and `CollationVersionMismatchRule`.
+  They read runner IDs from `WorkerActivityStore`, assignment titles from
+  `APIAssignment` and `brightspace_sync_log`, the deploy daemon's
+  `status.json`, and the collation versions in `pg_database`.
 - **Readers:** the webhook (`AlertSender.text` wraps the summary), the
   `/admin/alerts` recent-firings list, and MCP `get_health_alerts`. All three
   pass the summary through as text. The cooldown keys on the rule and
   `isFiring`, never on the summary text.
 - **Rule:** a summary names what it is about, gives a time in minutes or
-  hours, and says where to look. A list of names goes through
+  hours (a state rule with no duration, such as a collation mismatch, gives
+  none), and says where to look. A list of names goes through
   `alertNamedList` (`Utilities/AlertText.swift`), which stops at five; the
   full list goes in `details`. Names are runner IDs and assignment titles,
   which staff chose; no student's name or data goes in an alert.
@@ -1187,6 +1229,9 @@ coordination, and each must see every edit.
   - Publishing a dataset controls only the Data page and the links to it. A
     download for an assignment follows the gate of that assignment
     (`isAssignmentEffectivelyOpen` or `studentMayViewClosedAssignment`).
+  - The only link to the Data page is on the upload page (`SubmitPage`, set
+    in `WebRoutes+Submission.swift`). The dashboard has none, so a change to
+    that link decides whether students can reach the page at all.
   - A web Datasets tab write records a `dataset.*` audit row with `courseID`,
     so it shows in the course activity view (`CourseTimelineService`). That
     view reads the target from the `assignment`, `title` or
@@ -1489,8 +1534,8 @@ coordination, and each must see every edit.
 
 ### The Overview notice: `Request.setOverviewNotice`, `takeOverviewNotice`
 
-- **Writers:** "Create & Validate" (`DraftAssignmentRoutes+NewAssignment.swift`)
-  and "Save & Validate" (`PublishedAssignmentRoutes+SaveEdit.swift`). Each
+- **Writers:** "Create & validate" (`DraftAssignmentRoutes+NewAssignment.swift`)
+  and "Save & validate" (`PublishedAssignmentRoutes+SaveEdit.swift`). Each
   leaves a one-shot notice in the session before it redirects to
   `/instructor` (`Helpers/Request+OverviewNotice.swift`).
 - **Readers:** the Overview (`InstructorDashboardRoutes`), once.
@@ -1596,8 +1641,9 @@ coordination, and each must see every edit.
   - The metric is never credit, and it is not gated on the grade.
   - Only `.student` rows in the setup's own course get a rank.
   - A leaderboard row and a ranked class record (`updateRecordBadge`) move
-    only through `writeBestSoFar`: one conditional UPDATE that raises them,
-    so results landing at once cannot undo each other. A new writer of these
+    only through `writeBestSoFar`: one `INSERT … ON CONFLICT … DO UPDATE …
+    WHERE` statement that inserts or raises them, so results landing at once
+    cannot undo each other. A new writer of these
     rows raises them the same way. The exceptions are the retest recompute
     (`storeRecordHolder`) and the held records (`setRecordHolder`), which
     still read then write.
@@ -1678,6 +1724,29 @@ coordination, and each must see every edit.
     version restore, the clone and the draft publish copy a whole manifest
     and run no coherence rule, so an existing pair passes through them.
 
+### Lab meeting times: `course_group_meetings`, `course_groups.class_number`, `course_group_sets.schedule_*`
+
+- **Writer:** `LabScheduleService.store`, after a read of UW's Schedule of
+  Classes (docs/lab-groups.md, "Lab times"). Two triggers: the Groups tab's
+  "Fetch lab times" button (`POST /instructor/groups/lab-times`, TA+) and the
+  hourly sweep, which re-reads a LEARN-synced set when `schedule_checked_at`
+  is older than 23 hours. It replaces every active group's meetings in one
+  transaction, under a row lock on the set.
+- **Also writes:** `LearnGroupSyncService` sets `schedule_checked_at` to nil
+  when a sync adds or renames a group, so the next sweep tick reads the times.
+- **Readers:** the Groups tab (each lab row and its roster) and the student's
+  group chip on the leaderboard. Staff and the board's poll fragment skip the
+  read.
+- **Rules:**
+  - The group's name is the match key ("Lab 101"). Renaming a group drops its
+    times at the next read; a group with no matching section shows none.
+  - A failed read writes only `schedule_error` and `schedule_checked_at`. It
+    never clears stored times.
+  - There is no room column and must never be one: UW removed rooms from
+    public data for campus safety.
+  - The meetings of a soft-removed group stay in the table and nothing reads
+    them.
+
 ### Lab groups and per-group sessions: `runsPerGroup`, `activity_sessions`
 
 - **Writers:**
@@ -1685,14 +1754,35 @@ coordination, and each must see every edit.
     tab's Group column write memberships. `removeGroup` also ends the
     group's open sessions.
   - `CourseGroupStore.setSource`, from the Groups tab (`POST
-    /instructor/groups/source`), changes where the course's set reads its
-    groups. Choosing the LEARN Sections syncs at once.
+    /instructor/groups/source`, after the picker at `GET
+    /instructor/groups/learn-source`), changes where the course's set reads
+    its groups: the Sections, or one LEARN group category (`learnGroups`,
+    `external_id` = the D2L category ID). Choosing either syncs at once.
+    It always writes `external_id`, to nil for manual and the Sections.
   - `CourseGroupStore.applySync`, from the LEARN group sync
-    (`LearnGroupSyncService`, every ten minutes), replaces a synced set's
+    (`LearnGroupSyncService`, every ten minutes), the Groups tab's "Sync now"
+    and source switch, and a first sign-in that claims a pre-enrolment
+    (`runLearnGroupSyncAfterClaim`, at most one run per course per 45 s,
+    per process), replaces a synced set's
     groups and all its memberships. A group that LEARN no longer lists
     loses its members, and is removed as `removeGroup` removes it only when
     it never held a session. An empty group list or classlist changes
-    nothing.
+    nothing. It re-reads the set in its transaction and refuses
+    (`setNotSynced`) a set whose source or category changed during the LEARN
+    reads. Nothing serialises two syncs of one set: the second can fail on a
+    unique key, roll back and be logged. In the same transaction it replaces
+    the set's `pending_group_placements`: the LEARN lab of each pending
+    pre-enrolment, never a membership (`docs/lab-groups.md`, "Pending
+    students"). A removed group, a change of source, a sign-in and a removed
+    pre-enrolment drop those rows.
+  - `CourseGroupStore.placeClaimedStudent`, from `resolvePendingPreEnrollments`
+    (sign-in) and the Students tab's Register, writes one membership per
+    pending placement of the claimed pre-enrolment, in a synced set where the
+    student is in no group yet.
+  - Readers of `pending_group_placements`: the Groups tab (counts and lab
+    rosters) and the Students tab's Group column, for pending rows only. No
+    count of members, no ranking, lab goal or session reads them: a pending
+    student is never a member.
   - `ActivitySessionStore.open` and `close`, from the present page's Start
     and End (`WebRoutes+Sessions.swift`).
   - `ActivitySessionStore.join` (`/join`) writes attendance, and places a
@@ -1744,12 +1834,22 @@ coordination, and each must see every edit.
     loses its rows at the next sync. A removed group counts for nobody (its
     joins, its board and its class-goal bonus go), so an automatic writer
     must not remove a group that held a session.
-  - A source change (`CourseGroupStore.setSource`) changes only the source:
+  - A source change (`CourseGroupStore.setSource`) changes only the source
+    and its `external_id`, never the set's name:
     the groups and memberships change at the next sync, and a group made in
-    Chickadee keeps its row by matching a LEARN group of its name. When the
+    Chickadee keeps its row by matching a LEARN group of its name (LEARN's,
+    or the shortened Quest name). The sync names a Quest class-section group
+    "Lab 101" unless that would clash with another lab of the set, so
+    readers that print a group's name (data export, attendance title) can
+    see it change at a sync; everything else keys on the group id. When the
     change succeeds, `endJoinPlacements` clears `placed_in_group` on the
     set's attendance rows, because the join places a student only while the
-    set is manual. A failed first read keeps them.
+    set is manual. A failed first read keeps them. A switch from one LEARN
+    source to another leaves the old source's labs that held a session as
+    empty active groups (the rule above), since their external IDs name the
+    old source.
+  - `LearnGroupSyncService` reads `external_id` to pick the category of a
+    `learnGroups` set, and the picker reads it to check the current one.
   - `APICourseEnrollment.brightspaceSection` and
     `APICourse.brightspaceSectionCategoryID` are retired: nothing reads
     them since `MoveLearnSectionCategoryToGroupSet` was deleted. A student's lab goes
@@ -2173,17 +2273,35 @@ coordination, and each must see every edit.
   a 60 s read timeout and the optional outbound proxy.
 - **Readers:** every `app.client` and `req.client` call, and
   `app.http.client.shared`. These include the SSO token exchange, OIDC
-  discovery and JWKS, the LTI key set and AGS calls, BrightSpace,
-  `GitHubTransport`, the GitHub tarball download, the alert webhook and the UW
-  dates feed.
+  discovery and JWKS, BrightSpace, `GitHubTransport`, the GitHub tarball
+  download, the alert webhook and the UW dates feed. Every LTI platform call
+  (key set, token, AGS, NRPS) goes through `LTIHTTPTransport` on
+  `app.http.client.shared`, which adds a 20 s deadline per call and a 4 MiB
+  body cap (`docs/compliance/lti-audit-2026-10.md` L-4).
 - **Rules:**
   - A new outbound call uses the shared client and gets the timeout. A call
     that needs a shorter limit sets `ClientRequest.timeout` itself.
   - A source that builds its own `HTTPClient` sets its own read timeout and
-    is named in `OutboundHTTPClientSetupTests`.
+    is named in `OutboundHTTPClientSetupTests`. Two do:
+    `SupportFileURLFetcher` and `UWScheduleFetcher`. The second needs its own
+    trust root for the Schedule of Classes host, and it applies the outbound
+    proxy itself.
   - A longer read timeout cannot be set per call. The read timeout equals the
     GitHub tarball download's 60 s budget, so that download cannot hit it
     first.
+  - A new LTI call goes through `LTIHTTPTransport`, not `app.client`, so it
+    keeps the deadline and the cap.
+
+### The LTI tool key: `.lti-tool-key`
+
+- **Owner:** `LTIToolKeyCache`, which creates the key on first use.
+- **Readers:** `GET /lti/jwks`, the deep-link bind token, the deep-linking
+  response, and the AGS and NRPS client assertion.
+- **Rule:** a public route checks `LTIRoutes.hasEnabledPlatform` before it
+  loads the key, so a deployment with no enabled platform never writes one
+  (`docs/lti-1-3.md` compatibility rule 1; lti-audit L-7). The JWKS route and
+  `POST /lti/deep-link/bind` both do. `POST /lti/deep-link` needs a stored
+  ticket first, and a ticket exists only after a verified launch.
 
 ### Course archival: `isArchived`
 
@@ -2298,6 +2416,18 @@ coordination, and each must see every edit.
 - **Rule:** a new kind says which readers filter it out. Non-failure kinds
   (`asset_load`, `kernel_phase`, `editor_ready`) must stay out of every
   failure count.
+
+### The database configuration: `database_profile`, `app.databaseProfileCache`
+
+- **Writer:** `DatabaseProfileService.record`, from the boot step in
+  `bootstrapAppServices` and from an Overview render whose cached reading is
+  over a minute old. First insert wins; a change is a compare-and-set update
+  plus one `database.configuration_changed` audit entry in one transaction.
+- **Readers:** the Overview's Database card (`AdminPage`) and the admin MCP
+  tool `get_deployment_info`, which reads only the cache, never the database.
+- **Rule:** a partial reading (any tracked read failed) records nothing, so a
+  failed read is never logged as a change. The reading holds no password,
+  host, connection URL or role name; a new field keeps that.
 
 ### A kernel's boot files: `KernelAssetList`
 
@@ -2458,7 +2588,7 @@ not repeat them. But a change that makes one of them weaker is a finding.
 | A grade push outside `requestGradePush` | `GradePushCoverageTests` |
 | The native and browser graders interpret output differently | `OutputContractTests`, `output-contract.test.mjs` |
 | A new user column with no foreign key | `UserReferenceScanTests` |
-| Rows that course deletion does not remove | `DeleteCourseCoverageTests` |
+| Rows that course deletion does not remove | `StudentWorkDeletionCoverageTests` |
 | A reorder with its own role floor or rules | `SortOrderRenumberingTests`, `ReorderSurfaceRulesTests`, `SectionItemFullListTests` |
 | A notebook worker that is not in the isolation list | `IsolatedWorkerScriptDriftTests` |
 | An outbound HTTP call that bypasses the shared client timeout | `OutboundHTTPClientSetupTests` |

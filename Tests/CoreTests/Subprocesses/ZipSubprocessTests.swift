@@ -80,6 +80,17 @@ final class ZipSubprocessTests {
         #expect(result.terminationStatus != 0)
     }
 
+    /// A missing executable is refused before any spawn, with an error that
+    /// names the path. No zip tools are needed for this check.
+    @Test func refusesAnExecutableThatDoesNotExist() async throws {
+        let missing = tmpDir.appendingPathComponent("no-such-zip").path
+        await #expect {
+            _ = try await runZipProcess(executablePath: missing, arguments: ["-v"])
+        } throws: { error in
+            String(describing: error) == "Executable not found: \(missing)"
+        }
+    }
+
     /// Many zip subprocesses at once, each with a distinct expected output.
     /// Every task must read exactly its own child's stdout. A wrong pairing
     /// (crossed pipes, a drain seeing another child's EOF) or a spawn race

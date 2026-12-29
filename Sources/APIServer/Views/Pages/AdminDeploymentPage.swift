@@ -17,11 +17,13 @@ struct AdminDeploymentPage: HTML {
             DeploymentRunningSection(view: view, csrfToken: page.csrfToken)
             if let held = view.held {
                 DeploymentHeldSection(
-                    held: held, kind: .held, canSend: view.canSendRequests, csrfToken: page.csrfToken)
+                    held: held, kind: .held, canSend: view.canSendRequests, csrfToken: page.csrfToken,
+                    upgradeFailure: view.databaseUpgradeFailure)
             }
             if let prerelease = view.prerelease {
                 DeploymentHeldSection(
-                    held: prerelease, kind: .prerelease, canSend: view.canSendRequests, csrfToken: page.csrfToken)
+                    held: prerelease, kind: .prerelease, canSend: view.canSendRequests, csrfToken: page.csrfToken,
+                    upgradeFailure: nil)
             }
             DeploymentModeSection(view: view, csrfToken: page.csrfToken)
             DeploymentHistorySection(history: view.history)
@@ -68,6 +70,10 @@ private struct DeploymentRunningSection: HTML {
                     "The requests folder is not mounted, so this page can show the deploy state but not change it."
                 }
             }
+            // With a held release the alert goes on its card instead.
+            if view.held == nil, let failure = view.databaseUpgradeFailure {
+                DeploymentUpgradeFailureBanner(failure: failure)
+            }
             if view.available {
                 div(.class("card section-gap")) {
                     dl(.class("detail-grid")) {
@@ -77,6 +83,17 @@ private struct DeploymentRunningSection: HTML {
                         dd { view.mode.label }
                         dt { "Channel (host)" }
                         dd { code { view.channel } }
+                        if let major = view.dbRunningMajor {
+                            dt { "Database" }
+                            dd {
+                                "PostgreSQL \(major)"
+                                if let state = view.dbUpgradeState {
+                                    " · upgrade "
+                                    code { state }
+                                    if let detail = view.dbUpgradeDetail { " · \(detail)" }
+                                }
+                            }
+                        }
                         dt { "Daemon" }
                         dd {
                             code { view.state ?? "unknown" }
@@ -85,7 +102,9 @@ private struct DeploymentRunningSection: HTML {
                         dt { "Last update" }
                         dd {
                             if let updatedAt = view.updatedAt {
-                                span(.class("js-relative-time"), .data("iso", value: updatedAt)) { updatedAt }
+                                span(.class("js-relative-time"), .data("iso", value: updatedAt)) {
+                                    waterlooDateTimeText(iso: updatedAt)
+                                }
                             } else {
                                 "Unknown"
                             }
@@ -117,6 +136,8 @@ private struct DeploymentHeldSection: HTML {
     let kind: Kind
     let canSend: Bool
     let csrfToken: String
+    /// The last database upgrade failed: the alert shows on this card.
+    let upgradeFailure: AdminDeploymentView.DatabaseUpgradeFailure?
 
     private var inputID: String { kind == .held ? "deploy-approve-version" : "deploy-approve-prerelease" }
 
@@ -138,13 +159,26 @@ private struct DeploymentHeldSection: HTML {
                     }
                 }
             }
+            if let upgradeFailure {
+                DeploymentUpgradeFailureBanner(failure: upgradeFailure)
+            }
+            if let upgrade = held.databaseUpgrade {
+                FlashBanner(.warning) {
+                    "This release upgrades PostgreSQL from \(upgrade.fromMajor) to \(upgrade.toMajor), "
+                        + "and the app is down for a few minutes."
+                }
+            }
             if kind == .prerelease && !held.isApproved {
                 p(.class("section-intro")) {
                     "Runs on the dev server; deploys here only when approved."
                 }
             }
             if held.isApproved {
-                p(.class("section-intro")) { "Deploys on the daemon’s next poll." }
+                p(.class("section-intro")) {
+                    held.databaseUpgrade == nil
+                        ? "Deploys on the daemon’s next poll."
+                        : "Upgrades the database, then deploys on the daemon’s next poll."
+                }
             } else if canSend {
                 form(
                     .method(.post), .action("/admin/deployment/approve"),
@@ -157,7 +191,9 @@ private struct DeploymentHeldSection: HTML {
                             .id(inputID), .class("form-input"), .type(.text), .name("version"),
                             .required, .autocomplete(.off), .placeholder(held.version))
                         span(.class("field-note field-note--muted")) {
-                            "It deploys on the daemon’s next poll, unless paused."
+                            held.databaseUpgrade == nil
+                                ? "It deploys on the daemon’s next poll, unless paused."
+                                : "It upgrades the database, then deploys on the daemon’s next poll, unless paused."
                         }
                     }
                     div(.class("toolbar")) {
@@ -188,6 +224,21 @@ private struct DeploymentHeldSection: HTML {
             for release in held.releases {
                 DeploymentReleaseNotes(release: release)
             }
+        }
+    }
+}
+
+/// The alert for a database upgrade that failed or rolled back. The Database
+/// row on the running card carries the detail and the log path.
+private struct DeploymentUpgradeFailureBanner: HTML {
+    let failure: AdminDeploymentView.DatabaseUpgradeFailure
+
+    var body: some HTML {
+        let target = failure.toMajor.map { " to PostgreSQL \($0)" } ?? ""
+        FlashBanner(.error, role: "alert") {
+            failure.rolledBack
+                ? "The database upgrade\(target) failed and was rolled back; the release was not deployed."
+                : "The database upgrade\(target) failed; the release was not deployed."
         }
     }
 }
@@ -331,7 +382,7 @@ private struct DeploymentHistorySection: HTML {
                     colgroup {
                         col(.class("section-items-tile"))
                         col()
-                        col(.class("section-items-count"))
+                        col(.class("section-items-count section-items-count--wide"))
                         col(.class("section-items-seen col-hide-phone"))
                     }
                     thead(.class("visually-hidden")) {
@@ -376,10 +427,12 @@ private struct DeploymentHistoryRow: HTML {
                     div(.class("item-details")) { row.detail }
                 }
             }
-            td {
+            td(.class("item-status item-grade")) {
                 span(.class(row.isFailure ? "tier tier-danger" : "tier")) { row.result }
             }
-            td(.class("col-hide-phone js-relative-time"), .data("iso", value: row.ts)) { row.ts }
+            td(.class("col-hide-phone js-relative-time"), .data("iso", value: row.ts)) {
+                waterlooDateTimeText(iso: row.ts)
+            }
         }
     }
 }

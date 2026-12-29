@@ -116,7 +116,7 @@ struct StudentWorkDeletionCoverageTests {
             let stale = Set(path.keptOnPurpose.keys).subtracting(keyed)
             #expect(stale.isEmpty, "keptOnPurpose names tables with no key column: \(stale.sorted())")
 
-            try await seedOneRowPerTable(catalog: catalog, fixture: fixture, on: app.db)
+            try await seedOneRowPerTable(catalog: catalog, fixtures: [fixture], on: app.db)
 
             switch path {
             case .assignment:
@@ -145,17 +145,122 @@ struct StudentWorkDeletionCoverageTests {
         }
     }
 
+    /// The test above shows that each delete reaches every table. This one
+    /// shows that each delete stays inside its own course: every table with
+    /// a key column also holds one row keyed to an assignment of another
+    /// course, and that row stays. (A sibling assignment in the same course is
+    /// not covered here.) A mutation run (batch 132) found that a delete in
+    /// `SetupRowDeletion` with no filter, which removes the rows of every
+    /// setup, passed every test of the deletes.
+    @Test(arguments: Path.allCases)
+    func theDeleteKeepsEveryRowOfAnotherCourse(path: Path) async throws {
+        try await withTestApp(prefix: "chickadee-deletion-scope") { app in
+            let fixture = try await makeFixture(on: app)
+            let other = try await makeFixture(on: app, tag: "other", archived: false)
+            let catalog = try await SchemaCatalog.load(on: app.db)
+            let keyed = keyedTables(in: catalog, path: path)
+            // The other course goes first: a foreign key to a seeded table
+            // with no key column takes that table's first row, which is then
+            // its own. Fixture tables such as `users` are not seeded here.
+            try await seedOneRowPerTable(catalog: catalog, fixtures: [other, fixture], on: app.db)
+
+            var before: [String: Int] = [:]
+            for table in keyed.sorted() {
+                before[table] = try await countRows(
+                    in: table, keyedBy: path, catalog: catalog, fixture: other, on: app.db)
+            }
+            #expect(before.values.allSatisfy { $0 > 0 }, "sanity: each table holds a row of the other course")
+
+            switch path {
+            case .assignment:
+                _ = try await app.db.transaction { db in
+                    try await AssignmentDeletion.deleteRows(of: fixture.assignment, on: db)
+                }
+            case .course:
+                _ = try await app.db.transaction { db in
+                    try await CoursePurge.deleteRows(
+                        of: fixture.course, setupsDirectory: app.testSetupsDirectory, on: db)
+                }
+            }
+
+            var removed: [String] = []
+            for table in keyed.sorted() {
+                let count = try await countRows(
+                    in: table, keyedBy: path, catalog: catalog, fixture: other, on: app.db)
+                if count != before[table] { removed.append("\(table) (\(before[table] ?? 0) -> \(count))") }
+            }
+            #expect(
+                removed.isEmpty,
+                "the \(path) delete removed rows of another course: \(removed). Filter each delete by its keys.")
+        }
+    }
+
+    /// The test above calls `CoursePurge` directly and seeds one course. This
+    /// one deletes through the real admin route, with rows in the two tables
+    /// that are keyed with no foreign key to the course (class item coverage
+    /// by setup, dataset deals by assignment) for two courses: the deleted
+    /// course's rows go, and the other course's rows stay.
+    @Test func theCourseDeleteRouteKeepsAnotherCoursesRows() async throws {
+        try await withTestApp(prefix: "chickadee-delete-course-route") { app in
+            let cookie = try await loginAsAdmin("delete_route_admin", on: app)
+            let student = try await makeTestUser(on: app, username: "delete_route_student", role: "student")
+            let studentID = try student.requireID()
+            let doomed = try await makeTestCourse(on: app, code: "DEL201", name: "Doomed", archived: true)
+            // Past the 365-day retention window, so deletion is permitted.
+            doomed.archivedAt = Date().addingTimeInterval(-400 * 86_400)
+            try await doomed.save(on: app.db)
+            let doomedID = try doomed.requireID()
+            let kept = try await makeTestCourse(on: app, code: "DEL202", name: "Kept")
+            let keptID = try kept.requireID()
+
+            var assignmentIDs: [UUID] = []
+            for (courseID, setupID) in [(doomedID, "setup_route_doomed"), (keptID, "setup_route_kept")] {
+                try await makeTestSetup(on: app, id: setupID, courseID: courseID)
+                let assignment = try await makeTestAssignment(on: app, testSetupID: setupID, courseID: courseID)
+                let assignmentID = try assignment.requireID()
+                assignmentIDs.append(assignmentID)
+                try await APIClassItemCoverage(
+                    testSetupID: setupID, item: "variant_1", userID: studentID, submissionID: "sub_\(setupID)"
+                ).create(on: app.db)
+                try await APIDatasetDeal(assignmentID: assignmentID, userID: studentID, dealNumber: 0)
+                    .create(on: app.db)
+            }
+
+            let path = "/admin/courses/\(doomedID.uuidString)"
+            let (token, boundCookie) = try await csrfFields(for: path, cookie: cookie, on: app)
+            try await app.asyncTest(
+                .POST, "\(path)/delete",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: boundCookie)
+                    try req.content.encode(["_csrf": token], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                })
+
+            #expect(try await APICourse.find(doomedID, on: app.db) == nil)
+            #expect(try await APICourse.find(keptID, on: app.db) != nil)
+            let coverage = try await APIClassItemCoverage.query(on: app.db).all().map(\.testSetupID)
+            #expect(coverage == ["setup_route_kept"])
+            let deals = try await APIDatasetDeal.query(on: app.db).all().map(\.assignmentID)
+            #expect(deals == [assignmentIDs[1]])
+        }
+    }
+
     // MARK: - Helpers
 
-    private func makeFixture(on app: Application) async throws -> Fixture {
-        let course = try await makeTestCourse(on: app, code: "DEL101", archived: true)
+    /// A course with one assignment and one submission. `tag` names a second
+    /// fixture in the same app.
+    private func makeFixture(on app: Application, tag: String = "", archived: Bool = true) async throws -> Fixture {
+        let suffix = tag.isEmpty ? "" : "_\(tag)"
+        let course = try await makeTestCourse(on: app, code: tag.isEmpty ? "DEL101" : "DEL102", archived: archived)
         let courseID = try course.requireID()
-        let setupID = "setup_deletion_coverage"
+        let setupID = "setup_deletion_coverage\(suffix)"
         try await makeTestSetup(on: app, id: setupID, courseID: courseID)
         let assignment = try await makeTestAssignment(on: app, testSetupID: setupID, courseID: courseID)
-        let student = try await makeTestStudent(on: app, username: "deletion_coverage_student")
+        let student = try await makeTestStudent(on: app, username: "deletion_coverage_student\(suffix)")
         let submission = try await makeTestSubmission(
-            on: app, id: "sub_deletion_coverage", setupID: setupID, userID: try student.requireID())
+            on: app, id: "sub_deletion_coverage\(suffix)", setupID: setupID, userID: try student.requireID())
         return Fixture(
             course: course, assignment: assignment, setupID: setupID, submissionID: try submission.requireID())
     }
@@ -165,12 +270,14 @@ struct StudentWorkDeletionCoverageTests {
         Set(catalog.columns.filter { path.keyColumns.contains($0.name) }.map(\.table))
     }
 
-    /// Inserts one row into every table with any key column, outside the
-    /// fixture's own tables. Each key column gets the fixture's value; each
-    /// other required column a foreign-key target from the fixture or a
-    /// filler of its type. A table whose target table is still empty waits
-    /// for a later pass.
-    private func seedOneRowPerTable(catalog: SchemaCatalog, fixture: Fixture, on db: any Database) async throws {
+    /// Inserts one row per fixture into every table with any key column,
+    /// outside the fixtures' own tables. Each key column gets the fixture's
+    /// value; each other required column a foreign-key target from the
+    /// fixture or a filler of its type. A table whose target table is still
+    /// empty waits for a later pass.
+    private func seedOneRowPerTable(
+        catalog: SchemaCatalog, fixtures: [Fixture], on db: any Database
+    ) async throws {
         let sql = try #require(db as? any SQLDatabase)
         let allKeys = Path.course.keyColumns
         var pending = Set(catalog.columns.filter { allKeys.contains($0.name) }.map(\.table))
@@ -190,7 +297,9 @@ struct StudentWorkDeletionCoverageTests {
             for table in pending.sorted() {
                 let targets = requiredTargets(of: table, in: catalog)
                 guard targets.allSatisfy({ seeded.contains($0) || $0 == table }) else { continue }
-                try await insertRow(into: table, catalog: catalog, fixture: fixture, on: sql)
+                for fixture in fixtures {
+                    try await insertRow(into: table, catalog: catalog, fixture: fixture, on: sql)
+                }
                 seeded.insert(table)
                 pending.remove(table)
             }
@@ -221,7 +330,7 @@ struct StudentWorkDeletionCoverageTests {
             } else if column.isNullable || column.hasDefault {
                 continue
             } else if let target = catalog.foreignKey(on: table, column: column.name)?.referencedTable {
-                value = "(SELECT id FROM \"\(target)\" LIMIT 1)"
+                value = try targetRow(in: target, catalog: catalog, fixture: fixture)
             } else {
                 value = try filler(for: column)
             }
@@ -235,6 +344,21 @@ struct StudentWorkDeletionCoverageTests {
         } catch {
             throw IssueRecorded("seeding \(table) failed: \(String(reflecting: error))\n\(statement)")
         }
+    }
+
+    /// A row of `target` for a required foreign key: the fixture's own row
+    /// when `target` has a key column, so that a second fixture's row never
+    /// points at the first fixture's rows; the first row inserted otherwise
+    /// (`ctid` order, which is insertion order in a table that has had no
+    /// update or delete).
+    private func targetRow(in target: String, catalog: SchemaCatalog, fixture: Fixture) throws -> String {
+        let anyRow = "(SELECT id FROM \"\(target)\" ORDER BY ctid LIMIT 1)"
+        let conditions = try catalog.columns(of: target).compactMap { column in
+            try fixture.keyLiteral(for: column.name).map { "\"\(column.name)\" = \($0)" }
+        }
+        guard !conditions.isEmpty else { return anyRow }
+        let ownRow = "(SELECT id FROM \"\(target)\" WHERE \(conditions.joined(separator: " OR ")) LIMIT 1)"
+        return "COALESCE(\(ownRow), \(anyRow))"
     }
 
     /// A value of the column's type, unique enough not to meet a unique

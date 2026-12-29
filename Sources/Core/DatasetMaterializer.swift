@@ -29,11 +29,8 @@ public enum DatasetMaterializer {
     /// Selection first, then each transform in array order — so a transform's
     /// rate applies to the rows the student actually receives rather than to the
     /// pool, and appending a step never re-decides an earlier one.
-    public static func materialize(source: String, spec: DatasetSpec, seedHex: String) -> String {
-        materialize(source: source, spec: spec, seedHex: seedHex, dealNumber: nil)
-    }
-
-    /// The same, for a student dealt `dealNumber` (docs/datasets-course-library.md
+    ///
+    /// `dealNumber` is the student's deal (docs/datasets-course-library.md
     /// §4.11). Only a `.partition` spec reads it. A nil number gives a
     /// partition the whole file, which is what a job with no student grades.
     public static func materialize(source: String, spec: DatasetSpec, seedHex: String, dealNumber: Int?) -> String {
@@ -196,7 +193,7 @@ public enum DatasetMaterializer {
         }
 
         let sizes = strataOrder.map { rowsByStratum[$0]?.count ?? 0 }
-        let allocation = apportion(sampleSize: sampleSize, sizes: sizes, total: rowCount)
+        let allocation = apportion(sampleSize: sampleSize, sizes: sizes)
 
         // One PRNG stream walked in stratum order, so the whole slice is one
         // deterministic sequence rather than N independent ones.
@@ -233,7 +230,7 @@ public enum DatasetMaterializer {
     /// apportionment can be tested on its own — the row selection around it is
     /// seeded, and a table of expected splits is far easier to read than a
     /// slice of a CSV.
-    static func apportion(sampleSize: Int, sizes: [Int], total: Int) -> [Int] {
+    static func apportion(sampleSize: Int, sizes: [Int]) -> [Int] {
         guard !sizes.isEmpty else { return [] }
         // More strata than rows to give away: one row each to as many strata as
         // the budget covers, in file order.
@@ -242,11 +239,14 @@ public enum DatasetMaterializer {
         }
 
         var allocation = sizes.map { min(1, $0) }
+        // A budget larger than the file takes every row. Without this cap the
+        // proportional pass below scales each stratum past its size.
+        let budget = min(sampleSize, sizes.reduce(0, +))
         // Hamilton over the rows left after the floor, against each stratum's
         // remaining capacity.
         let spare = sizes.map { max(0, $0 - 1) }
         let spareTotal = spare.reduce(0, +)
-        let remaining = sampleSize - allocation.reduce(0, +)
+        let remaining = budget - allocation.reduce(0, +)
         if remaining > 0, spareTotal > 0 {
             var remainders: [(index: Int, remainder: Int)] = []
             for i in sizes.indices {
@@ -254,7 +254,7 @@ public enum DatasetMaterializer {
                 allocation[i] += exact / spareTotal
                 remainders.append((i, exact % spareTotal))
             }
-            var leftover = sampleSize - allocation.reduce(0, +)
+            var leftover = budget - allocation.reduce(0, +)
             // Largest remainder first; ties by position, so the split is a
             // function of the inputs alone. An `if`, not a ternary: Muter's
             // SwapTernary mangles a ternary whose else-branch is a bare
@@ -272,18 +272,13 @@ public enum DatasetMaterializer {
                 }
                 pass += 1
             }
-            // A stratum can be capped out while another still has room (the
-            // proportional pass does not know about caps), so sweep in file
-            // order until the budget is spent or nothing can absorb it.
-            var progressed = true
-            while leftover > 0, progressed {
-                progressed = false
-                for i in sizes.indices where leftover > 0 && allocation[i] < sizes[i] {
-                    allocation[i] += 1
-                    leftover -= 1
-                    progressed = true
-                }
-            }
+            // The loop above always spends the whole budget, so no catch-up
+            // sweep follows it.  `remaining <= spareTotal` (the budget is
+            // capped at the row count), so each floored share is at most its
+            // stratum's spare.  A stratum with a nonzero remainder sits
+            // strictly below its size, the sort puts all of them first, and
+            // `leftover` is a sum of remainders over `spareTotal`, so it is
+            // less than their count.
         }
         return allocation
     }

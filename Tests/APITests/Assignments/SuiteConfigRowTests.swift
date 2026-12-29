@@ -60,4 +60,40 @@ import Vapor
         #expect(rows.first?.source == nil)
         #expect(rows.first?.tier == "release")
     }
+
+    /// Configured rows sort by their order, and rows with the same order sort
+    /// by script name.
+    @Test func configuredRowsWithTheSameOrderSortByScriptName() throws {
+        let files = [
+            ahMakeFile(named: "b_check.py", contents: "print('b')"),
+            ahMakeFile(named: "a_check.py", contents: "print('a')"),
+            ahMakeFile(named: "first.py", contents: "print('f')"),
+        ]
+        let config = """
+            [
+              {"index":0,"isTest":true,"order":2},
+              {"index":1,"isTest":true,"order":2},
+              {"index":2,"isTest":true,"order":1}
+            ]
+            """
+        let entries = try buildSuiteEntries(
+            suiteFiles: files, storedNameByIndex: [0: "b_check.py", 1: "a_check.py", 2: "first.py"],
+            suiteConfigJSON: config)
+        #expect(entries.map(\.script) == ["first.py", "a_check.py", "b_check.py"])
+    }
+
+    /// With no config, the order comes from the number that starts a file
+    /// name, compared as a number, and files with the same number sort by
+    /// name.
+    @Test func defaultEntriesSortByTheirNumberThenByName() throws {
+        let files = [
+            ahMakeFile(named: "10_last.py", contents: "print('l')"),
+            ahMakeFile(named: "2_b.py", contents: "print('b')"),
+            ahMakeFile(named: "2_a.py", contents: "print('a')"),
+        ]
+        let entries = try buildSuiteEntries(
+            suiteFiles: files, storedNameByIndex: [0: "10_last.py", 1: "2_b.py", 2: "2_a.py"],
+            suiteConfigJSON: nil)
+        #expect(entries.map(\.script) == ["2_a.py", "2_b.py", "10_last.py"])
+    }
 }

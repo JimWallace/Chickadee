@@ -20,8 +20,8 @@ added in the `mcp-course-scoping-and-hardening` work, PR #704).
 The original vertical slice (two tools, proving the auth/transport/dispatch
 pipeline) has grown into the full feature. The live tool catalog
 (`MCPToolCatalog.live` in
-`Sources/APIServer/MCP/Transport/MCPServerRegistration.swift`) ships
-73 tools after `begin_upload`, all `content:read` / `content:write` scoped and
+`Sources/APIServer/MCP/Transport/MCPServerRegistration.swift`) holds
+the tools, all `content:read` / `content:write` scoped and
 course-scoped. `MCPToolCatalog.live` is the source of truth for the count —
 prefer it over any prose figure, which can drift.
 
@@ -97,6 +97,7 @@ The catalog:
 | `create_content_item` | `content:write` | Create an ungraded content item (link/notebook/slides/document/outline/heading) in a course, optionally in a section; no test setup, no regrade/close |
 | `update_content_item` | `content:write` | Edit or move a content item (title/kind/links/description/updatedLabel/isPublished/section); no regrade/close |
 | `delete_content_item` | `content:write` | Delete an ungraded content item (idempotent); never touches an assignment or section |
+| `get_lecture_notebook` | `content:read` | A lecture notebook's stored notebook and declared language (docs/lecture-notebooks.md) |
 | `attach_content_item` | `content:write` | Show a content item on an assignment's row in the same course, or detach it (`""`); reports student visibility before and after; refuses a heading; no regrade/close |
 | `reorder_content_items` | `content:write` | Set the display order of a section's content items (content-only); no regrade/close |
 | `reorder_section_items` | `content:write` | Set a section's interleaved order — assignments + content items renumbered together (primary ordering tool); no regrade/close |

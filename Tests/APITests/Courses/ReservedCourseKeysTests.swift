@@ -79,7 +79,7 @@ import VaporTesting
                 zipPath: app.testSetupsDirectory + "setup_reserved01.zip", courseID: courseID
             ).save(on: app.db)
             let assignment = APIAssignment(
-                testSetupID: "setup_reserved01", title: "Lab 1", isOpen: true, courseID: courseID)
+                testSetupID: "setup_reserved01", title: "Lab 1", visibility: .open, courseID: courseID)
             try await assignment.save(on: app.db)
             let cookie = try await loginAsAdmin("reserved_admin", on: app)
 
@@ -218,5 +218,15 @@ import VaporTesting
         #expect(result.isFiring)
         #expect(result.details["courses"] == "data-F26, lab")
         #expect(!decideCourseKeyShadowed(courses: [courses[1]], reserved: reserved).isFiring)
+    }
+
+    @Test func theSummaryUsesTheSingularForOneCourseAndThePluralForMore() {
+        let reserved = ReservedCourseKeys(segments: ["data", "lab"])
+        let lab = APICourse(code: "lab", name: "A")
+        let data = APICourse(code: "data", name: "C")
+        let one = decideCourseKeyShadowed(courses: [lab], reserved: reserved)
+        #expect(one.summary.hasPrefix("Vanity links do not reach course lab: "))
+        let two = decideCourseKeyShadowed(courses: [lab, data], reserved: reserved)
+        #expect(two.summary.hasPrefix("Vanity links do not reach courses data, lab: "))
     }
 }

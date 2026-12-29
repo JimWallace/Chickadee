@@ -8,12 +8,24 @@
 //
 // Endpoint integration / route-level tests stay in the route test files;
 // these focus on the building blocks.
+//
+// `GlobalInputsServiceValidationTests` covers the refusals in
+// `GlobalInputsService` that the MCP tool suite (`UpdateGlobalInputsToolTests`)
+// does not reach: the expression-row name checks, a clash with a section
+// variable, an undeclared starter-notebook placeholder, the save-time
+// evaluation failures (a raising expression, a timeout, an evaluator failure)
+// and a manifest that is not JSON. Its `apply` tests check that the full save
+// runs each step with the declared language and every section. Each test
+// asserts the error case and the words the author reads, not only that the
+// line ran.
 
-import Core
+import ChickadeeTestSupport
+import Fluent
 import Foundation
 import Testing
 
 @testable import APIServer
+@testable import Core
 
 @Suite struct GlobalInputsTests {
 
@@ -371,7 +383,7 @@ import Testing
             language: nil,
             globalVariables: [FamilyVariable(name: "x", value: .int(1))]
         )
-        let sanitized = props.runnerSanitized()
+        let sanitized = props.runnerManifest().testProperties
         #expect(sanitized.globalVariables.count == 1)
         #expect(sanitized.globalVariables[0].name == "x")
     }
@@ -401,6 +413,325 @@ import Testing
         #expect(throws: Never.self) {
             try validatePatternFamilies(
                 [family], testSuites: [], language: .python, globalVariableNames: ["roster_name"])
+        }
+    }
+}
+
+// MARK: - Service validation
+
+@Suite(.serialized, .timeLimit(.minutes(3))) struct GlobalInputsServiceValidationTests {
+
+    // MARK: - Helpers
+
+    /// The `unprocessable` reason that `body` throws, or nil when it throws
+    /// nothing. Any other error fails the test.
+    private func unprocessableReason(_ body: () async throws -> Void) async throws -> String? {
+        do {
+            try await body()
+            return nil
+        } catch AppError.unprocessable(let reason) {
+            return reason
+        }
+    }
+
+    private func expression(_ name: String, _ body: String) -> PersonalizationExpression {
+        PersonalizationExpression(name: name, expression: body)
+    }
+
+    // MARK: - validateNames (pure)
+
+    @Test func aRepeatedLiteralNameIsRefused() async throws {
+        let reason = try await unprocessableReason {
+            _ = try GlobalInputsService.validateNames(
+                variables: [FamilyVariable(name: "k", value: .int(1)), FamilyVariable(name: "k", value: .int(2))],
+                expressions: [], language: .python)
+        }
+        #expect(reason == "Duplicate global input name 'k'.")
+    }
+
+    @Test func anExpressionNameThatIsNotAnIdentifierIsRefused() async throws {
+        let reason = try await unprocessableReason {
+            _ = try GlobalInputsService.validateNames(
+                variables: [], expressions: [expression("2fast", "seed")], language: .python)
+        }
+        #expect(reason?.hasPrefix("Global expression name '2fast' is not valid here") == true)
+    }
+
+    @Test func anExpressionCannotTakeTheReservedSeedName() async throws {
+        let reason = try await unprocessableReason {
+            _ = try GlobalInputsService.validateNames(
+                variables: [], expressions: [expression("seed", "1")], language: .python)
+        }
+        #expect(reason?.contains("reserved for Chickadee's personalization seed") == true)
+    }
+
+    @Test(arguments: ["", "   ", "\n\t"])
+    func anExpressionWithAnEmptyBodyIsRefused(_ body: String) async throws {
+        let reason = try await unprocessableReason {
+            _ = try GlobalInputsService.validateNames(
+                variables: [], expressions: [expression("shift", body)], language: .python)
+        }
+        #expect(reason?.hasPrefix("Global expression 'shift' has an empty body.") == true)
+    }
+
+    @Test func twoExpressionsWithOneNameAreRefused() async throws {
+        let reason = try await unprocessableReason {
+            _ = try GlobalInputsService.validateNames(
+                variables: [], expressions: [expression("x", "seed"), expression("x", "seed + 1")],
+                language: .python)
+        }
+        #expect(reason?.hasPrefix("Duplicate global input name 'x'.") == true)
+        #expect(reason?.contains("unique across literal values and expressions") == true)
+    }
+
+    @Test func distinctValidNamesAreAllReturned() throws {
+        let names = try GlobalInputsService.validateNames(
+            variables: [FamilyVariable(name: "lo", value: .int(1))],
+            expressions: [expression("hi", "lo + seed % 5")], language: .python)
+        #expect(names == ["lo", "hi"])
+    }
+
+    // MARK: - validateAgainstSections (pure)
+
+    @Test func aGlobalNameThatASectionUsesIsRefused() async throws {
+        let manifest = TestProperties(
+            language: .python,
+            sections: [
+                TestSuiteSection(id: "s1", name: "Question 1", variables: [FamilyVariable(name: "n", value: .int(3))])
+            ])
+        let reason = try await unprocessableReason {
+            try GlobalInputsService.validateAgainstSections(seenNames: ["n"], manifest: manifest)
+        }
+        #expect(reason?.hasPrefix("Global input name 'n' is already used by section 'Question 1'.") == true)
+    }
+
+    @Test func namesThatNoSectionUsesPass() throws {
+        let manifest = TestProperties(
+            language: .python,
+            sections: [TestSuiteSection(id: "s1", name: "Q1", variables: [FamilyVariable(name: "n", value: .int(3))])])
+        try GlobalInputsService.validateAgainstSections(seenNames: ["m"], manifest: manifest)
+    }
+
+    // MARK: - Starter-notebook placeholders (needs the zip tools)
+
+    @Test(.requiresZipTools) func anUndeclaredStarterPlaceholderIsRefused() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gis-placeholder-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let zipPath = directory.appendingPathComponent("setup.zip").path
+        let notebook = """
+            {"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[\
+            {"cell_type":"code","source":["x = {{declared}} + {{missing}}"],"metadata":{},"outputs":[],"execution_count":null}]}
+            """
+        try await writeZipFixture(at: zipPath, entries: [("starter.ipynb", notebook)])
+        let setup = APITestSetup(id: "gis_starter", manifest: "{}", zipPath: zipPath, courseID: UUID())
+        let manifest = TestProperties(starterNotebook: "starter.ipynb", language: .python)
+
+        let reason = try await unprocessableReason {
+            try await GlobalInputsService.validateStarterNotebookPlaceholders(
+                seenNames: ["declared"], manifest: manifest, setup: setup)
+        }
+        #expect(reason?.hasPrefix("Starter notebook references unknown placeholder(s): {{missing}}.") == true)
+
+        // Declaring the second name clears the refusal.
+        try await GlobalInputsService.validateStarterNotebookPlaceholders(
+            seenNames: ["declared", "missing"], manifest: manifest, setup: setup)
+    }
+
+    // MARK: - apply (database, setup zip)
+
+    /// Runs `apply` on a fresh assignment whose manifest is `properties`, as an
+    /// enrolled instructor. When `zipEntries` is not empty, the setup zip holds
+    /// those entries. Returns the stored global inputs after the save.
+    private func apply(
+        _ inputs: GlobalInputsService.Inputs,
+        properties: TestProperties,
+        zipEntries: [(String, String)] = []
+    ) async throws -> GlobalInputsService.Result {
+        var saved: GlobalInputsService.Result?
+        try await withTestApp { app in
+            let scenario = try await TestScenario.make(
+                on: app, setupID: "gis_apply", properties: properties, withNotebook: false)
+            let userID = try await scenario.enroll("gis_apply_author", role: "instructor", on: app)
+            if !zipEntries.isEmpty {
+                try await writeZipFixture(at: scenario.setup.zipPath, entries: zipEntries)
+            }
+            _ = try await GlobalInputsService.apply(
+                setup: scenario.setup,
+                assignment: scenario.assignment,
+                actingUserID: userID,
+                inputs: inputs,
+                testSetupsDirectory: app.testSetupsDirectory,
+                pools: .init(content: app.db, seed: app.db))
+            let stored = try #require(try await APITestSetup.find("gis_apply", on: app.db))
+            saved = try GlobalInputsService.current(setup: stored)
+        }
+        return try #require(saved)
+    }
+
+    /// `apply` checks the names with the identifier rules of the declared
+    /// language. `_x` is not a valid R name, and the cross-language rule that
+    /// an undeclared assignment uses accepts it.
+    @Test func applyChecksNamesWithTheDeclaredLanguage() async throws {
+        let reason = try await unprocessableReason {
+            _ = try await apply(
+                .init(variables: [FamilyVariable(name: "_x", value: .int(3))], expressions: []),
+                properties: TestProperties(language: .r))
+        }
+        #expect(reason == "Global variable name '_x' is not valid here — expected a valid R name.")
+    }
+
+    /// `apply` refuses a global name that a section uses, in any section, not
+    /// only the first.
+    @Test func applyRefusesANameThatALaterSectionUses() async throws {
+        let properties = TestProperties(
+            language: .python,
+            sections: [
+                TestSuiteSection(id: "s1", name: "Q1", variables: [FamilyVariable(name: "a", value: .int(1))]),
+                TestSuiteSection(id: "s2", name: "Q2", variables: [FamilyVariable(name: "n", value: .int(3))]),
+            ])
+        let reason = try await unprocessableReason {
+            _ = try await apply(
+                .init(variables: [FamilyVariable(name: "n", value: .int(4))], expressions: []),
+                properties: properties)
+        }
+        #expect(reason?.hasPrefix("Global input name 'n' is already used by section 'Q2'.") == true)
+    }
+
+    /// `apply` scans the starter notebook. A placeholder that names a section
+    /// variable is declared; a placeholder that names nothing is refused.
+    @Test(.requiresZipTools) func applyScansTheStarterNotebookWithTheSectionNames() async throws {
+        let notebook = """
+            {"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[\
+            {"cell_type":"code","source":["x = {{lo}} + {{hi}}"],"metadata":{},"outputs":[],"execution_count":null}]}
+            """
+        let properties = TestProperties(
+            starterNotebook: "starter.ipynb",
+            language: .python,
+            sections: [TestSuiteSection(id: "s1", name: "Q1", variables: [FamilyVariable(name: "lo", value: .int(1))])])
+        let entries = [("starter.ipynb", notebook)]
+
+        let accepted = GlobalInputsService.Inputs(
+            variables: [FamilyVariable(name: "hi", value: .int(2))], expressions: [])
+        let saved = try await apply(accepted, properties: properties, zipEntries: entries)
+        #expect(saved.variables == accepted.variables)
+
+        let reason = try await unprocessableReason {
+            _ = try await apply(
+                .init(variables: [FamilyVariable(name: "other", value: .int(2))], expressions: []),
+                properties: properties, zipEntries: entries)
+        }
+        #expect(reason?.hasPrefix("Starter notebook references unknown placeholder(s): {{hi}}.") == true)
+    }
+
+    /// Literal values are not source code, so an assignment that declares no
+    /// language may save them, also when an acting user is known.
+    @Test func literalValuesNeedNoLanguage() async throws {
+        let inputs = GlobalInputsService.Inputs(
+            variables: [FamilyVariable(name: "cap", value: .int(5))], expressions: [])
+        let saved = try await apply(inputs, properties: TestProperties(language: nil))
+        #expect(saved.variables == inputs.variables)
+    }
+
+    // MARK: - Manifest decode
+
+    @Test func currentRefusesAManifestThatIsNotJSON() throws {
+        let setup = APITestSetup(id: "gis_bad", manifest: "{not json", zipPath: "/nonexistent.zip", courseID: UUID())
+        #expect {
+            _ = try GlobalInputsService.current(setup: setup)
+        } throws: { error in
+            guard case AppError.internalFailure(let reason) = error else { return false }
+            return reason == "Manifest is not valid JSON."
+        }
+    }
+
+    // MARK: - Save-time evaluation (Python driver, database for the seed)
+
+    /// Runs the save-time evaluation as an enrolled instructor. The manifest
+    /// declares Python unless `declaresPython` is false. `supportFiles` are
+    /// written to the setup's `shared/<setup id>/` directory first.
+    private func evaluate(
+        _ expressions: [PersonalizationExpression],
+        variables: [FamilyVariable] = [],
+        sections: [TestSuiteSection] = [],
+        declaresPython: Bool = true,
+        supportFiles: [(String, String)] = []
+    ) async throws {
+        try await withTestApp { app in
+            let scenario = try await TestScenario.make(
+                on: app, setupID: "gis_eval", manifest: TestManifests.pythonDeclaredEmpty, withNotebook: false)
+            let userID = try await scenario.enroll("gis_author", role: "instructor", on: app)
+            let sharedDirectory = app.testSetupsDirectory + "shared/gis_eval/"
+            for (name, contents) in supportFiles {
+                try FileManager.default.createDirectory(atPath: sharedDirectory, withIntermediateDirectories: true)
+                try contents.write(toFile: sharedDirectory + name, atomically: true, encoding: .utf8)
+            }
+            try await GlobalInputsService.evaluateForActingSeed(
+                actingUserID: userID,
+                assignment: scenario.assignment,
+                manifest: TestProperties(language: declaresPython ? .python : nil, sections: sections),
+                inputs: .init(variables: variables, expressions: expressions),
+                testSetupsDirectory: app.testSetupsDirectory,
+                seedDB: app.db)
+        }
+    }
+
+    /// A global literal is in scope for a global expression at save time.
+    @Test(.requiresPython3) func anExpressionMayReadAGlobalLiteral() async throws {
+        try await evaluate([expression("hi", "lo + 1")], variables: [FamilyVariable(name: "lo", value: .int(7))])
+    }
+
+    /// The evaluation runs with the setup's `shared/<setup id>/` support
+    /// files, so an expression may import a support module.
+    @Test(.requiresPython3) func anExpressionMayImportASupportModule() async throws {
+        try await evaluate(
+            [expression("k", "__import__('gis_helper').K + 1")], supportFiles: [("gis_helper.py", "K = 41\n")])
+    }
+
+    /// An expression is source code, so an assignment that declares no
+    /// language refuses it. It is not evaluated as Python.
+    @Test func anExpressionNeedsADeclaredLanguage() async throws {
+        let reason = try await unprocessableReason {
+            try await evaluate([expression("k", "seed % 2")], declaresPython: false)
+        }
+        #expect(reason == undeclaredLanguageExpressionMessage)
+    }
+
+    /// A section variable is in scope for a global expression at save time,
+    /// as it is when a student first opens the notebook.
+    @Test(.requiresPython3) func anExpressionMayReadASectionVariable() async throws {
+        try await evaluate(
+            [expression("hi", "lo + 1")],
+            sections: [TestSuiteSection(id: "s1", name: "Q1", variables: [FamilyVariable(name: "lo", value: .int(7))])])
+    }
+
+    @Test(.requiresPython3) func aRaisingExpressionNamesTheFailure() async throws {
+        let reason = try await unprocessableReason {
+            try await evaluate([expression("boom", "1 / 0")])
+        }
+        let text = try #require(reason)
+        #expect(text.hasPrefix("One of your expressions failed to evaluate:"))
+        #expect(text.contains("ZeroDivisionError"))
+        #expect(text.hasSuffix("Fix the expression(s) and save again."))
+    }
+
+    @Test(.requiresPython3) func aSlowExpressionTimesOut() async throws {
+        let limit = PersonalizationEvaluator.defaultTimeoutSeconds(for: .python)
+        let reason = try await unprocessableReason {
+            try await evaluate([expression("slow", "__import__('time').sleep(\(limit * 4))")])
+        }
+        #expect(reason?.hasPrefix("Expression evaluation timed out (>\(limit)s).") == true)
+    }
+
+    /// A driver that exits 0 without its JSON line is not the author's syntax
+    /// error, so it is an internal failure, not a validation refusal.
+    @Test(.requiresPython3) func aDriverWithNoOutputIsAnInternalFailure() async throws {
+        await #expect {
+            try await evaluate([expression("quiet", "__import__('os')._exit(0)")])
+        } throws: { error in
+            guard case AppError.internalFailure(let reason) = error else { return false }
+            return reason.hasPrefix("Expression evaluator failed:")
         }
     }
 }
