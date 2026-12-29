@@ -30,7 +30,7 @@ struct CourseStudentSubmissionsPage: HTML {
                         " in \(courseName)"
                     }
                 }
-                a(.class("btn action-btn"), .href(backURL)) { "Back to Instructor Dashboard" }
+                a(.class("btn action-btn"), .href(backURL)) { "Back to Overview" }
             }
             if !hasSections && ungroupedRows.isEmpty {
                 p(.class("empty")) { "No published assignments in this course yet." }

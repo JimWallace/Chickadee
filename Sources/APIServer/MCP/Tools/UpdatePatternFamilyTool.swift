@@ -219,7 +219,10 @@ struct UpdatePatternFamilyTool: ContentTool {
                         ]),
                         "args": .object([
                             "type": .string("array"),
-                            "description": .string("Args in parameter order (raw JSON values)."),
+                            "description": .string(
+                                "Args in parameter order (raw JSON values). For variable_equality, one "
+                                    + "string: the variable name (in Java a qualified Class.field, e.g. "
+                                    + "Solution.threshold)."),
                         ]),
                         "expected": .object([
                             "description": .string("Expected return value (raw JSON), shape per family kind.")

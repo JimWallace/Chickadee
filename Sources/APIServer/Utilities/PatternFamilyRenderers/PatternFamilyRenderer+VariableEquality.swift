@@ -17,12 +17,41 @@
 
 import Core
 
+// MARK: - The variable name
+
+/// The variable a `.variableEquality` case checks: `args[0]`, for every
+/// language. Validation requires it there and does not check `functionName`,
+/// and MCP `create_pattern_family` tells agents to omit `function` for this
+/// kind, so `functionName` is empty on a family authored that way. C++, Racket
+/// and Java once read `functionName` and rendered an empty name (found in #3612).
+///
+/// A case that reaches the renderer without a string `args[0]` was never
+/// validated; it falls back to a non-empty `functionName` and then to a fixed
+/// placeholder, so the generated test still names something.
+func variableEqualityName(family: PatternFamily, case c: PatternCase) -> String {
+    if let first = c.args.first, case .string(let name) = first { return name }
+    return family.functionName.isEmpty ? "<unset>" : family.functionName
+}
+
+/// The Java variable: a qualified `Class.field`. A family saved before the
+/// name moved to `args[0]` for Java carries the qualified name in
+/// `functionName` and a bare name in `args[0]` (a dot was refused there then).
+/// That shape still renders what it rendered before, so a stored family keeps
+/// working and keeps saving (`isValidVariableEqualityName`).
+func javaVariableEqualityName(family: PatternFamily, case c: PatternCase) -> String {
+    let name = variableEqualityName(family: family, case: c)
+    if javaQualifiedFunction(name) == nil, javaQualifiedFunction(family.functionName) != nil {
+        return family.functionName
+    }
+    return name
+}
+
 // MARK: - variableEquality
 
-/// Renders a single-variable equality check.  `family.functionName` and
-/// `family.paramNames` are ignored for this kind — the variable name lives
-/// in `case.args[0]` (validated by `ManifestValidation` to be a non-empty
-/// string) and the expected value in `case.expected`.  A sentinel default
+/// Renders a single-variable equality check.  `family.paramNames` is
+/// ignored for this kind — the variable name lives in `case.args[0]`,
+/// read through `variableEqualityName`, and the expected value in
+/// `case.expected`.  A sentinel default
 /// on `getattr` distinguishes "not defined at all" from "defined as None"
 /// so students get a useful error message in both cases.
 func renderVariableEquality(
@@ -39,15 +68,7 @@ func renderVariableEquality(
     // them so the Variables row (e.g. a shared `patients` list) is
     // available if a future kind / hint references it.
     _ = sectionVariables  // currently unused by this kind; keep the signature consistent
-    // Validation guarantees args.count == 1 and args[0] is a non-empty
-    // string, but fall back to a sentinel name if somehow absent so the
-    // generated Python is still syntactically valid.
-    let variableName: String = {
-        guard let first = c.args.first, case .string(let name) = first else {
-            return "<unset>"
-        }
-        return name
-    }()
+    let variableName = variableEqualityName(family: family, case: c)
     let nameLiteral = "\"" + escapeForPythonStringLiteral(variableName) + "\""
 
     // A per-student `expectedVarRef` is bound at grading time from
@@ -90,10 +111,7 @@ func renderVariableEquality(
 func rVariableEqualityCase(
     family: PatternFamily, case c: PatternCase, prelude: String
 ) -> String {
-    let variableName: String = {
-        guard let first = c.args.first, case .string(let name) = first else { return "<unset>" }
-        return name
-    }()
+    let variableName = variableEqualityName(family: family, case: c)
     return """
         \(prelude)
 
@@ -129,10 +147,7 @@ func rVariableEqualityCase(
 func luaVariableEqualityCase(
     family: PatternFamily, case c: PatternCase, prelude: String
 ) -> String {
-    let variableName: String = {
-        guard let first = c.args.first, case .string(let name) = first else { return "<unset>" }
-        return name
-    }()
+    let variableName = variableEqualityName(family: family, case: c)
     return """
         \(prelude)
 
@@ -168,10 +183,7 @@ func luaVariableEqualityCase(
 func octaveVariableEqualityCase(
     family: PatternFamily, case c: PatternCase, prelude: String
 ) -> String {
-    let variableName: String = {
-        guard let first = c.args.first, case .string(let name) = first else { return "<unset>" }
-        return name
-    }()
+    let variableName = variableEqualityName(family: family, case: c)
     return """
         \(prelude)
 
@@ -201,11 +213,10 @@ func octaveVariableEqualityCase(
 func cppVariableEqualityBody(
     family: PatternFamily, context: CppCallContext, c: PatternCase
 ) -> String {
-    // The "function name" IS the variable name for this kind — a global in
-    // the student's file, in scope through the single-TU include. Referencing
-    // it is the existence check: missing → the wrapper's exit-2 diagnostic
-    // names it.
-    let variable = family.functionName
+    // The variable is a global in the student's file, in scope through the
+    // single-TU include. Referencing it is the existence check: missing → the
+    // wrapper's exit-2 diagnostic names it.
+    let variable = variableEqualityName(family: family, case: c)
     return """
         auto expected = \(context.expectedExpression);
         if (!ck::equal(\(variable), expected)) {
@@ -225,14 +236,15 @@ func cppVariableEqualityBody(
 func racketVariableEqualityCase(
     family: PatternFamily, case c: PatternCase, prelude: String
 ) -> String {
-    let target = racketArgumentName(family.functionName)
+    let variable = variableEqualityName(family: family, case: c)
+    let target = racketArgumentName(variable)
     return """
         \(prelude)
 
         (define expected \(racketExpected(c)))
         (define ns (chickadee-load-student))
         (unless (chickadee-defined? ns '\(target))
-          (chickadee-failed \(JSONValue.string("`\(family.functionName)` is not defined").racketLiteral)))
+          (chickadee-failed \(JSONValue.string("`\(variable)` is not defined").racketLiteral)))
 
         (define actual
           (with-handlers ([exn:fail? (lambda (e)
@@ -241,7 +253,7 @@ func racketVariableEqualityCase(
             (chickadee-value ns '\(target))))
 
         (if (chickadee-equal? actual expected)
-            (chickadee-passed (string-append "\(racketComment(family.functionName)) = " (chickadee-format actual)))
+            (chickadee-passed (string-append "\(racketComment(variable)) = " (chickadee-format actual)))
             (chickadee-failed (string-append \(JSONValue.string(GeneratedMessage.wrongValue).racketLiteral) "\\n"
                                                               \(JSONValue.string(GeneratedMessage.expected).racketLiteral) (chickadee-format expected) "\\n"
                                \(JSONValue.string(GeneratedMessage.got).racketLiteral) (chickadee-format actual))))
@@ -253,12 +265,11 @@ func racketVariableEqualityCase(
 func javaVariableEqualityBody(
     family: PatternFamily, context: JavaCallContext, c: PatternCase
 ) -> String {
-    // The "function name" IS the variable for this kind, and for Java it is a
-    // qualified `Class.field` — the same rule the callable kinds follow, for
-    // the same reason: Java has no free variables either. Referencing it is the
-    // existence check, since a missing field is a compile error the wrapper
-    // reports as exit 2.
-    let variable = family.functionName
+    // For Java the variable is a qualified `Class.field` — the same rule the
+    // callable kinds follow, for the same reason: Java has no free variables
+    // either. Referencing it is the existence check, since a missing field is
+    // a compile error the wrapper reports as exit 2.
+    let variable = javaVariableEqualityName(family: family, case: c)
     return """
         var expected = \(context.expectedExpression);
         if (!ck.equal(\(variable), expected)) {

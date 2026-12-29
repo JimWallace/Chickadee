@@ -175,6 +175,7 @@ private struct StudentAssignmentTableRow: HTML {
                         .class("ext-field-input"))
                     " "
                 }
+                TimeZoneNote()
                 " "
                 label(.class("ext-field-label")) {
                     "Note (optional)"

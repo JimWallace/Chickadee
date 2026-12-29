@@ -330,9 +330,9 @@ each slice to its section.
   box matches it. A pending row shows its LEARN lab, muted ("Pending
   students").
 - Each group's count on the Groups tab opens its roster: enrolled members by
-  name and username (and student number, for an instructor; a TA does not see
-  it), then pending students, marked. A manual set lists members only. Staff
-  read it; it is part of the tab, so it takes no route of its own.
+  name and username, then pending students, marked. It shows no student
+  number: no staff page does. A manual set lists members only.
+  Staff read it; it is part of the tab, so it takes no route of its own.
 - Each change is audited as `enrollment.groups_changed` and shows on the
   course's Activity tab.
 - A student's personal data export lists their group in each set.

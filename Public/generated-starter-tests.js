@@ -68,6 +68,19 @@
             return;
         }
 
+        // A failed scan: the status goes to the console, and the page says
+        // what to do (UI audit #3424).
+        function scanFailure(r) {
+            console.warn('[generated-starter-tests] Scan request failed with HTTP ' + r.status);
+            return new Error(global.ChickadeeUI.RETRY_TEXT);
+        }
+        function scanErrorText(err) {
+            console.error('[generated-starter-tests] Scan error:', err);
+            return err instanceof TypeError
+                ? global.ChickadeeUI.NETWORK_TEXT
+                : global.ChickadeeUI.RETRY_TEXT;
+        }
+
         function runScan(notebookText) {
             setStatus('Scanning…');
             if (scanResults) scanResults.style.display = 'none';
@@ -76,7 +89,7 @@
                 headers: { 'Content-Type': 'application/json', 'x-csrf-token': csrfToken },
                 body: notebookText
             })
-            .then(function (r) { return r.ok ? r.json() : Promise.reject(r.statusText); })
+            .then(function (r) { return r.ok ? r.json() : Promise.reject(scanFailure(r)); })
             .then(function (payload) {
                 // Shared with the family editor, so the "we cannot read this
                 // language" message is written once. It clears the checklist on
@@ -86,7 +99,7 @@
                     { status: scanStatus, checklist: fnChecklist, results: scanResults });
                 return scannedFunctions;
             })
-            .catch(function (err) { setStatus('Scan failed: ' + err); return []; });
+            .catch(function (err) { setStatus('Scan failed: ' + scanErrorText(err)); return []; });
         }
 
         if (scanBtn) {
@@ -96,9 +109,9 @@
                 var source = Core.scanSource({ hasUpload: hasUpload, solutionNotebookURL: cfg.solutionNotebookURL });
                 if (source === 'saved') {
                     fetch(cfg.solutionNotebookURL, { headers: { 'x-csrf-token': csrfToken } })
-                        .then(function (r) { return r.ok ? r.text() : Promise.reject(r.statusText); })
+                        .then(function (r) { return r.ok ? r.text() : Promise.reject(scanFailure(r)); })
                         .then(function (text) { runScan(text); })
-                        .catch(function (err) { setStatus('Scan failed: ' + err); });
+                        .catch(function (err) { setStatus('Scan failed: ' + scanErrorText(err)); });
                     return;
                 }
                 if (source === 'none') {
@@ -142,8 +155,7 @@
                     return global.ChickadeeUI.fetchJSON(Core.draftScriptsURL(cfg.draftID), {
                         method: 'POST',
                         body: Core.scriptPayload(
-                            fnName, Core.generatedTemplate(scannedFunctions, tplType, fnName)),
-                        errorMessage: function (text, status) { return text || ('HTTP ' + status); }
+                            fnName, Core.generatedTemplate(scannedFunctions, tplType, fnName))
                     }).then(function (data) {
                         if (global.chickadeeAddExistingSuiteScript) {
                             global.chickadeeAddExistingSuiteScript(data);

@@ -217,6 +217,33 @@ import Testing
                 == DatasetDiagnostics.overlap(spec: plainSpec(40), sourceCSV: pool))
     }
 
+    /// A partition with no part count, or with one part, delivers the whole
+    /// file (`DatasetMaterializer.partitionRows` returns the input), so the
+    /// estimate is total overlap, not the partition formula.
+    @Test(arguments: [nil, 1] as [Int?])
+    func aPartitionThatDoesNotSplitMeansTotalOverlap(partCount: Int?) throws {
+        let spec = DatasetSpec(file: "cases.csv", kind: .partition, partCount: partCount)
+        let delivered = DatasetMaterializer.materialize(
+            source: pool, spec: spec, seedHex: DatasetDiagnostics.preflightSeed(0), dealNumber: 3)
+        #expect(delivered == pool)
+
+        let overlap = try #require(DatasetDiagnostics.overlap(spec: spec, sourceCSV: pool))
+        #expect(overlap.rowsPerStudent == 200)
+        #expect(abs(overlap.sharedFraction - 1) < 1e-9)
+        #expect(abs(overlap.expectedSharedRows - 200) < 1e-9)
+    }
+
+    /// With one seed, there is one sample per column, so the median is that
+    /// sample and equals the worst. No seeds give no measurement at all.
+    @Test func oneSeedMakesTheMedianTheWorstAndNoSeedsMeasureNothing() {
+        let one = DatasetDiagnostics.divergence(spec: plainSpec(40), sourceCSV: pool, seedCount: 1)
+        #expect(one.map(\.column) == ["id", "ward", "score"])
+        for divergence in one {
+            #expect(divergence.median == divergence.worst)
+        }
+        #expect(DatasetDiagnostics.divergence(spec: plainSpec(40), sourceCSV: pool, seedCount: 0).isEmpty)
+    }
+
     @Test func aHeaderOnlyPoolHasNothingToEstimate() {
         #expect(DatasetDiagnostics.overlap(spec: plainSpec(40), sourceCSV: "id,ward\n") == nil)
         #expect(DatasetDiagnostics.divergence(spec: plainSpec(40), sourceCSV: "id,ward\n").isEmpty)

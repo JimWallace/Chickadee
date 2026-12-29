@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 94).** New tests check the LTI client assertion and the GitHub submission access layer. The assertion is issued at the given time, expires five minutes after it, has its own `jti` and does not verify when it is expired. The access layer resolves the caller's own account link and course repository, makes the token for the installation that a lookup by account ID found, lists repositories by name without regard to case and branches in order, reports a missing commit as `commitNotFound` and a transport error as `githubFailed`, asks for the tarball with the tar cap, and escapes the App slug in the install link. No behaviour changes.

@@ -11,9 +11,6 @@ struct GroupSetPanel: Sendable {
         /// for a pending student.
         let name: String
         let username: String
-        /// The student number, when the account has one. Nil for a pending
-        /// student, whose pre-enrolment holds only a username.
-        var studentNumber: String?
         /// True for a pre-enrolment that has not signed in yet.
         var isPending = false
     }

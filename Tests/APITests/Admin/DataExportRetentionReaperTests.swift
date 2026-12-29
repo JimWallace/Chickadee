@@ -97,7 +97,8 @@ import Vapor
             let freshComplete = try await makeExport(
                 username: "dexp_new_complete", requestedAt: fresh, status: .complete, zipPath: freshZip)
 
-            try await reapExpiredDataExports(on: app.db, logger: app.logger, now: now)
+            let log = CapturedLog()
+            try await reapExpiredDataExports(on: app.db, logger: log.logger, now: now)
 
             #expect(try await !exportExists(expiredComplete))
             #expect(try await !exportExists(expiredFailed))
@@ -107,6 +108,7 @@ import Vapor
             #expect(try await exportExists(freshComplete))
             #expect(FileManager.default.fileExists(atPath: freshZip))
             #expect(try await APIDataExport.query(on: app.db).count() == 1)
+            #expect(log.contains(.info, "Data-export reaper removed 3 expired export(s)"))
         }
     }
 
@@ -121,7 +123,8 @@ import Vapor
             let other = try await makeExport(
                 username: "dexp_other", requestedAt: expired, status: .complete, zipPath: otherZip)
 
-            try await reapExpiredDataExports(on: app.db, logger: app.logger, now: now)
+            let log = CapturedLog()
+            try await reapExpiredDataExports(on: app.db, logger: log.logger, now: now)
 
             // The row stays, so its path is not forgotten.
             let kept = try #require(try await APIDataExport.find(held.requireID(), on: app.db))
@@ -130,6 +133,10 @@ import Vapor
             // One file the reaper cannot delete does not stop the others.
             #expect(try await !exportExists(other))
             #expect(!FileManager.default.fileExists(atPath: otherZip))
+            // The failed delete is a warning that names the file, and the
+            // count leaves out the row that stays.
+            #expect(log.messages(at: .warning, containing: "could not delete \(heldPath)").count == 1)
+            #expect(log.contains(.info, "Data-export reaper removed 1 expired export(s)"))
         }
     }
 
@@ -143,11 +150,84 @@ import Vapor
 
             let monitor = app.dataExportReaperMonitor
             #expect(monitor.name == "Data-export reaper")
+            let before = Date()
             await monitor.sweepOnce(application: app)
             let gone = try await !exportExists(old)
 
             #expect(gone)
             #expect(try await exportExists(current))
+            // The sweep is hourly, so the leader lease lasts two hours.
+            let lease = try #require(try await SweepLease.find(monitor.name, on: app.db))
+            let ttl = lease.expiresAt.timeIntervalSince(before)
+            #expect(ttl > 7_200 - 60 && ttl < 7_200 + 60, "lease TTL was \(ttl) s")
+        }
+    }
+
+    /// A `maxAge` of zero or less disables the reaper: an expired row and its
+    /// zip stay.
+    @Test(arguments: [0, -3_600] as [TimeInterval])
+    func aMaxAgeOfZeroOrLessIsANoOp(maxAge: TimeInterval) async throws {
+        try await withApp(app) { app in
+            let now = Date()
+            let zip = try makeZip(named: "kept.zip")
+            let export = try await makeExport(
+                username: "dexp_noop", requestedAt: now.addingTimeInterval(-10 * 86_400), status: .complete,
+                zipPath: zip)
+
+            try await reapExpiredDataExports(on: app.db, logger: app.logger, maxAge: maxAge, now: now)
+
+            #expect(try await exportExists(export))
+            #expect(FileManager.default.fileExists(atPath: zip))
+        }
+    }
+
+    /// The cutoff is exclusive: a row requested exactly `maxAge` before `now`
+    /// stays, and a row one second older goes.
+    @Test func aRowRequestedExactlyAtTheCutoffStays() async throws {
+        try await withApp(app) { app in
+            let now = Date(timeIntervalSince1970: 1_800_000_000)
+            let maxAge: TimeInterval = 3_600
+            let atCutoff = try await makeExport(
+                username: "dexp_cutoff", requestedAt: now.addingTimeInterval(-maxAge), status: .failed)
+            let older = try await makeExport(
+                username: "dexp_older", requestedAt: now.addingTimeInterval(-maxAge - 1), status: .failed)
+
+            try await reapExpiredDataExports(on: app.db, logger: app.logger, maxAge: maxAge, now: now)
+
+            #expect(try await exportExists(atCutoff))
+            #expect(try await !exportExists(older))
+        }
+    }
+
+    /// The retention is 72 hours: longer than the one-per-day request limit,
+    /// and long enough for a Friday request to be downloaded on Monday.
+    @Test func theRetentionIsSeventyTwoHours() async throws {
+        try await withApp(app) { app in
+            let now = Date()
+            let hour: TimeInterval = 3_600
+            let kept = try await makeExport(
+                username: "dexp_71h", requestedAt: now.addingTimeInterval(-71 * hour), status: .complete)
+            let reaped = try await makeExport(
+                username: "dexp_73h", requestedAt: now.addingTimeInterval(-73 * hour), status: .complete)
+
+            try await reapExpiredDataExports(on: app.db, logger: app.logger, now: now)
+
+            #expect(try await exportExists(kept))
+            #expect(try await !exportExists(reaped))
+        }
+    }
+
+    /// A sweep that finds no expired row logs nothing.
+    @Test func aSweepWithNoExpiredRowLogsNothing() async throws {
+        try await withApp(app) { app in
+            let now = Date()
+            let fresh = try await makeExport(username: "dexp_quiet", requestedAt: now, status: .pending)
+            let log = CapturedLog()
+
+            try await reapExpiredDataExports(on: app.db, logger: log.logger, now: now)
+
+            #expect(try await exportExists(fresh))
+            #expect(log.messages(containing: "Data-export reaper").isEmpty)
         }
     }
 }

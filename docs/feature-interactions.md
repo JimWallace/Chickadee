@@ -106,7 +106,9 @@ because line numbers go out of date.
   - `postDeadlineRevealDeadline`.
 - **Parallel paths:** the dashboard row (`WebRoutes+IndexRows.swift`) and
   `GitHubSubmitContext` calculate the same maximum by hand. They use extension
-  dates from a batch load.
+  dates from a batch load. The notebook toolbar's due line
+  (`NotebookPageRenderArgs.effectiveDueAt` in `WebRoutes+Notebook.swift`) calls
+  `laterDeadline` with the viewer's own extension.
 - **Rule:** an extension sets only the deadline. A separate test,
   `studentHasActiveExtension`, decides if an extension is active. The
   submission gate, the dashboard gate and the dashboard filter all use it, so
@@ -1227,6 +1229,9 @@ coordination, and each must see every edit.
   - Publishing a dataset controls only the Data page and the links to it. A
     download for an assignment follows the gate of that assignment
     (`isAssignmentEffectivelyOpen` or `studentMayViewClosedAssignment`).
+  - The only link to the Data page is on the upload page (`SubmitPage`, set
+    in `WebRoutes+Submission.swift`). The dashboard has none, so a change to
+    that link decides whether students can reach the page at all.
   - A web Datasets tab write records a `dataset.*` audit row with `courseID`,
     so it shows in the course activity view (`CourseTimelineService`). That
     view reads the target from the `assignment`, `title` or
@@ -1529,8 +1534,8 @@ coordination, and each must see every edit.
 
 ### The Overview notice: `Request.setOverviewNotice`, `takeOverviewNotice`
 
-- **Writers:** "Create & Validate" (`DraftAssignmentRoutes+NewAssignment.swift`)
-  and "Save & Validate" (`PublishedAssignmentRoutes+SaveEdit.swift`). Each
+- **Writers:** "Create & validate" (`DraftAssignmentRoutes+NewAssignment.swift`)
+  and "Save & validate" (`PublishedAssignmentRoutes+SaveEdit.swift`). Each
   leaves a one-shot notice in the session before it redirects to
   `/instructor` (`Helpers/Request+OverviewNotice.swift`).
 - **Readers:** the Overview (`InstructorDashboardRoutes`), once.
@@ -2161,6 +2166,27 @@ coordination, and each must see every edit.
     path. Vapor's route logger (into the admin `query_logs` buffer) and
     `RequestTimingMiddleware` (into `request_metrics`) record paths, so a
     secret in a path reaches the admin diagnostics surface.
+
+### The MCP transport gate: `MCPTransport.admit`, `mcpModernTransportRejection`
+
+- **Writers:** none. It decides per request, before any dispatcher runs.
+- **Readers:** both MCP endpoints, through `MCPTransport.serve`: the content
+  `/mcp` (`MCPRoutes`) and the admin `/admin-mcp` (`AdminMCPRoutes`). A rule
+  added here changes both.
+- **Parallel paths.** `mcpResponseStatus` maps an error code to the HTTP
+  status for both the transport's own rejections and every dispatcher answer.
+  A new protocol-defined code needs a status there too.
+- **Rules** (`Sources/APIServer/MCP/CLAUDE.md`, #1218):
+  - The era is resolved per request: modern `_meta`, or a modern
+    `MCP-Protocol-Version` header, makes a request modern. Nothing else does.
+  - At the modern revision, a version header that differs from the `_meta`
+    version is a HeaderMismatch (-32020). That check runs before the
+    supported-version check (-32022).
+  - A method the modern revision removed (`MCPMethod.removedInModernRevision`:
+    `initialize`, `ping`) is a 404 with -32601 for a modern request. A legacy
+    request still reaches it. Refuse it here, not in each dispatcher, so the
+    two endpoints cannot drift.
+  - The official MCP conformance suite checks these rules at both revisions.
 
 ### The avatar handle: `users.avatar_handle`
 

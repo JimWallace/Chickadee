@@ -156,6 +156,33 @@ import VaporTesting
         }
     }
 
+    /// When the proxy header is not trusted, the request's own scheme
+    /// decides: an `https` URI passes, an `http` URI redirects, and a
+    /// forged `X-Forwarded-Proto: https` does not help a plain request.
+    @Test func untrustedForwardedProtoFallsBackToTheRequestScheme() async throws {
+        try await withApp(try await makeApp(trustForwardedProto: false)) { app in
+            try await app.asyncTest(
+                .GET, "/test",
+                beforeRequest: { req async in
+                    req.headers.add(name: "X-Forwarded-Proto", value: "https")
+                    req.headers.add(name: .host, value: "example.com")
+                },
+                afterResponse: { res async in
+                    #expect(res.status == .temporaryRedirect)
+                })
+            // The test client drops an absolute URI's scheme, so these two
+            // requests go to the app's responder directly.
+            for (url, status) in [
+                ("https://example.com/test", HTTPStatus.ok), ("http://example.com/test", .temporaryRedirect),
+            ] {
+                let request = Request(
+                    application: app, method: .GET, url: URI(string: url), on: app.eventLoopGroup.next())
+                let response = try await app.responder.respond(to: request).get()
+                #expect(response.status == status, "\(url)")
+            }
+        }
+    }
+
     // MARK: - X-Forwarded-Host in redirect
 
     @Test func redirectUsesForwardedHost() async throws {

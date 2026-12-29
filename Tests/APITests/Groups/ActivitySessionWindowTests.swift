@@ -246,6 +246,33 @@ import VaporTesting
         }
     }
 
+    /// A caller that already holds the setup row passes it in, and the gate
+    /// reads the window from that row. A row for any other ID is ignored, so
+    /// the gate reads the right setup from the database. The held rows name
+    /// no real course: the gate reads only their ID and manifest.
+    @Test func theGateReadsAHeldSetupOnlyForItsOwnID() async throws {
+        try await withTestApp { app in
+            let fx = try await gatedFixture(
+                app, prefix: "held",
+                window: LiveSessionWindow(opensAt: nil, closesAt: Date().addingTimeInterval(-60)))
+            let otherRow = APITestSetup(
+                id: "held_other_setup", manifest: try manifest(window: nil),
+                zipPath: app.testSetupsDirectory + "held_other_setup.zip", courseID: UUID())
+            await #expect(throws: AssignmentSubmissionGateError.self, "a row for another ID is ignored") {
+                _ = try await requireOpenStudentAssignment(
+                    for: fx.setupID, user: fx.student, gate: .submission, on: request(app), setup: otherRow)
+            }
+
+            // The same ID with no window: the gate trusts the row it was given.
+            let heldRow = APITestSetup(
+                id: fx.setupID, manifest: try manifest(window: nil),
+                zipPath: app.testSetupsDirectory + "\(fx.setupID).zip", courseID: UUID())
+            let gated = try await requireOpenStudentAssignment(
+                for: fx.setupID, user: fx.student, gate: .submission, on: request(app), setup: heldRow)
+            #expect(gated?.testSetupID == fx.setupID, "the held row for this ID is the one read")
+        }
+    }
+
     /// Staff run the session, so the window never locks them out of their own
     /// contest — starting it, testing the bot, submitting a demonstration.
     @Test func courseStaffAreNotGated() async throws {

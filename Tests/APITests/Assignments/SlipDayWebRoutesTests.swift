@@ -94,6 +94,40 @@ import VaporTesting
         }
     }
 
+    /// The budget adds the adjustment of the student's own enrollment in the
+    /// active course. Another student's enrollment in the course, and the
+    /// student's enrollment in another course, each carry a different
+    /// adjustment, so a read of either row gives a different budget.
+    @Test func dashboardBudgetReadsTheStudentsOwnEnrollmentInTheCourse() async throws {
+        try await withTestApp { app in
+            let (cookie, student, assignment) = try await seedSlipDayFixture(app: app, setupID: "setup_sd_adj")
+            let studentID = try student.requireID()
+            let courseID = assignment.courseID
+            let own = try #require(
+                try await APICourseEnrollment.query(on: app.db)
+                    .filter(\.$userID == studentID).filter(\.$course.$id == courseID).first())
+            own.slipDaysAdjustment = 1
+            try await own.save(on: app.db)
+
+            let classmate = APIUser(username: "classmate_adj", passwordHash: "x", role: "student")
+            try await classmate.save(on: app.db)
+            let classmateRow = APICourseEnrollment(userID: try classmate.requireID(), courseID: courseID)
+            classmateRow.slipDaysAdjustment = 3
+            try await classmateRow.save(on: app.db)
+
+            // Archived, so it never becomes the active course.
+            let other = APICourse(code: "CS102", name: "Other", isArchived: true)
+            try await other.save(on: app.db)
+            let otherRow = APICourseEnrollment(userID: studentID, courseID: try other.requireID())
+            otherRow.slipDaysAdjustment = 5
+            try await otherRow.save(on: app.db)
+
+            let (status, html) = try await pageHTML(app: app, path: "/", cookie: cookie)
+            #expect(status == .ok)
+            #expect(html.contains("3 of 3 slip days"))
+        }
+    }
+
     @Test func dashboardHidesSlipDaySurfaceWhenPolicyOff() async throws {
         try await withTestApp { app in
             let (cookie, _, _) = try await seedSlipDayFixture(

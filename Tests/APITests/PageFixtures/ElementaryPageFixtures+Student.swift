@@ -47,7 +47,7 @@ extension ElementaryPageFixtures {
     }
 
     static var submitPage: ElementaryPageFixture {
-        func render(deadline: Bool, extras: Bool) -> String {
+        func render(deadline: Bool, extras: Bool, closed: Bool = false) -> String {
             SubmitPage(
                 page: page(currentUser: signedInAdmin), testSetupID: "setup1", assignmentTitle: "Lab 1",
                 acceptAttribute: ".ipynb,.py,.zip", acceptHintText: "Python assignment — accepts .ipynb, .py or .zip.",
@@ -57,13 +57,17 @@ extension ElementaryPageFixtures {
                     attemptNumber: 2, deadlineText: deadline ? "Oct 12, 2026, 11:59 PM" : nil,
                     deadlineISO: deadline ? "2026-10-13T03:59:00Z" : nil),
                 githubSubmitURL: extras ? "/testsetups/setup1/github" : nil,
-                aiFeedbackNotice: extras
+                aiFeedbackNotice: extras,
+                isClosed: closed
             ).render()
         }
         return ElementaryPageFixture(
             typeName: "SubmitPage",
             archetype: .plainStudentPage,
-            renders: [render(deadline: false, extras: false), render(deadline: true, extras: true)]
+            renders: [
+                render(deadline: false, extras: false), render(deadline: true, extras: true),
+                render(deadline: true, extras: true, closed: true),
+            ]
         )
     }
 

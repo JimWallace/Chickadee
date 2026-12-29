@@ -70,6 +70,16 @@ import Testing
         #expect(classifyScriptInterpreter(name: "weird", source: "") == .unknown)
     }
 
+    /// A shebang that names no interpreter the classifier knows gives no
+    /// answer of its own: the decision passes to the content sniff, and then
+    /// to `.unknown`. The shebang line is a comment, so the sniff does not
+    /// read it as Python.
+    @Test func anUnrecognisedShebangFallsThroughToTheContentSniff() {
+        #expect(classifyScriptInterpreter(name: "run", source: "#!/usr/bin/awk -f\n{ print $1 }") == .unknown)
+        #expect(classifyScriptInterpreter(name: "run", source: "#!/usr/bin/awk -f\nimport os") == .python)
+        #expect(classifyScriptInterpreter(name: "run", source: "#!\n") == .unknown)
+    }
+
     /// A Python file behind a license header, which the five-line content
     /// window only sees because comment and blank lines are filtered out first.
     ///

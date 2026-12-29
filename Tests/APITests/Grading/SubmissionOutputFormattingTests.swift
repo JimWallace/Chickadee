@@ -58,6 +58,15 @@ import Testing
         #expect(formattedShortResult(from: "42", status: .fail) == "42")
     }
 
+    /// A JSON object with no summary key, or whose summary key holds no
+    /// text, yields no summary, so the trimmed output is shown as it is. The
+    /// scalar case above parses only where JSON fragments are allowed; an
+    /// object parses on every platform.
+    @Test(arguments: [#"{"count": 3}"#, #"{"message": 3, "status": [false]}"#])
+    func aJSONObjectWithNoSummaryTextIsShownVerbatim(_ raw: String) {
+        #expect(formattedShortResult(from: " \(raw)\n", status: .fail) == raw)
+    }
+
     @Test func aSummaryInsideALabelledSectionIsExtracted() {
         let raw = "stdout:\n{\"message\": \"bad input\"}"
         #expect(formattedShortResult(from: raw, status: .fail) == "bad input")
@@ -109,6 +118,13 @@ import Testing
 
     @Test func aJSONScalarWithNoMessageIsShownVerbatim() {
         #expect(formattedDetailedOutput(primary: "7", fallback: nil, status: .fail) == "7")
+    }
+
+    /// A JSON object that holds neither a traceback nor a message key is
+    /// shown as it is, not dropped.
+    @Test(arguments: [#"{"count": 3}"#, #"{"error": 5, "detail": [true]}"#])
+    func aJSONObjectWithNoMessageIsShownVerbatim(_ raw: String) {
+        #expect(formattedDetailedOutput(primary: raw, fallback: nil, status: .error) == raw)
     }
 
     @Test func theSectionWithATracebackWins() {

@@ -1,9 +1,10 @@
 # Manifest format v2: design note
 
-Status: **proposed**. Nothing in this note is implemented yet. The phases at
-the end give the order of work. Some problems below were first stated too
-strongly. The section "Corrections after a read of the code" says which, and
-the design and the phases take the corrections into account.
+Status: **implemented**. All five phases at the end shipped; phase 5 shipped in
+0.6.0. The sections after the phase table say what each phase built. Some
+problems below were first stated too strongly. The section "Corrections after
+a read of the code" says which, and the design and the phases take the
+corrections into account.
 
 The manifest is `TestProperties` (`Sources/Core/TestProperties.swift`). It is
 stored as `test.properties.json` in the test setup zip, in the

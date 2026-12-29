@@ -92,6 +92,11 @@ import Testing
     /// repeat. "Taken away", not "ignored": on Linux, libdispatch replaces
     /// `SIG_IGN` with its own handler when the source registers, so a check
     /// for `SIG_IGN` stops sending at the moment a signal would drain.
+    ///
+    /// The sender stops when it is cancelled after `run()` returns. A sleep
+    /// in a cancelled task throws at once, so a sender that ignored the throw
+    /// ran out its 1200 turns in microseconds and called `exit(30)` while the
+    /// body still checked the logs of a runner that had drained.
     @Test func aStartedRunnerLogsItsConfigurationAndDrainsOnSigterm() async {
         await #expect(processExitsWith: .success) {
             let workRoot = FileManager.default.temporaryDirectory
@@ -106,7 +111,7 @@ import Testing
             let terminator = Task.detached {
                 for _ in 0..<1200 {
                     if WorkerCommandRunTests.sigtermHasLostItsDefaultAction() { kill(getpid(), SIGTERM) }
-                    try? await Task.sleep(for: .milliseconds(25))
+                    do { try await Task.sleep(for: .milliseconds(25)) } catch { return }
                 }
                 FileHandle.standardError.write(Data("the runner did not drain\n".utf8))
                 exit(30)

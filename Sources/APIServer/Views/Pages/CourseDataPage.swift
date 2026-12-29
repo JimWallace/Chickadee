@@ -80,6 +80,10 @@ private struct CourseDataDownloads: HTML {
 
     var body: some HTML {
         table(.class("results-table section-items")) {
+            colgroup {
+                col()
+                col(.class("section-items-actions"))
+            }
             thead(.class("visually-hidden")) {
                 tr {
                     th(.custom(name: "scope", value: "col")) { "Assignment" }

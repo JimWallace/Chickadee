@@ -77,6 +77,51 @@ import VaporTesting
         }
     }
 
+    /// Each redirect target that the save and attestation routes use shows
+    /// its own sentence on the panel.
+    @Test(arguments: [
+        ("saved=1", "Saved. Connected agents pick it up the next time they connect."),
+        ("saved=reset", "Reset to the Chickadee default."),
+        ("saved=attested", "Recorded."),
+        ("saved=withdrawn", "Withdrawn."),
+        ("error=length", "The guide is limited to \(InstructorDashboardRoutes.mcpGuidanceMaxLength) characters."),
+        ("error=course", "No active course."),
+        ("error=enrollment", "Only course staff enrolled in this course can record this."),
+    ])
+    func eachRedirectShowsItsSentence(query: String, sentence: String) async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await app.asyncTest(
+                .GET, "/instructor/mcp?\(query)",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    #expect(res.body.string.contains(sentence), "?\(query)")
+                })
+        }
+    }
+
+    /// A value that names no notice shows none of the sentences.
+    @Test func anUnknownRedirectValueShowsNoSentence() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await app.asyncTest(
+                .GET, "/instructor/mcp?saved=other&error=other",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    let html = res.body.string
+                    #expect(!html.contains("Connected agents pick it up"))
+                    #expect(!html.contains("Reset to the Chickadee default."))
+                    #expect(!html.contains("Recorded."))
+                    #expect(!html.contains("Withdrawn."))
+                    #expect(!html.contains("No active course."))
+                    #expect(!html.contains("The guide is limited to"))
+                    #expect(!html.contains("Only course staff enrolled in this course can record this."))
+                })
+        }
+    }
+
     // MARK: - Save round-trip
 
     @Test func instructorCustomizesThenResetsTheVoice() async throws {

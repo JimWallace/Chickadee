@@ -34,6 +34,7 @@
 
 import { chromium, webkit, firefox } from "playwright";
 import { request as pwRequest } from "playwright";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 import JSZip from "jszip";
 
 const BROWSERS = { chromium, webkit, firefox };
@@ -259,6 +260,7 @@ async function main() {
       });
     } catch (_) { /* ignore */ }
   });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
   const finish = async (code) => { await browser.close(); process.exit(code); };
 
@@ -271,7 +273,10 @@ async function main() {
     if (!(await waitForEditorWithSource(jlFrame, STARTER_MARKER))) {
       return fail("editor never rendered the seeded starter cell", (await bodyText(jlFrame)).slice(0, 300));
     }
-    if (!(await waitForKernelIdle(page))) return fail("kernel never reported idle");
+    if (!(await waitForKernelIdle(page))) {
+      await kernelBoot.report(page);
+      return fail("kernel never reported idle");
+    }
     console.log("step 1 ok: editor booted, starter rendered, kernel idle");
 
     // ---- Step 2: edit + save, then reload and assert it persisted --------

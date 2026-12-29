@@ -150,6 +150,17 @@ import Testing
         #expect(masked.longResult == "  input:    f(2)\n  got:      \"GUESS\"")
     }
 
+    /// A failure with no text at all, or only blank lines and the section
+    /// labels, still gives the verdict, and no body.
+    @Test(arguments: [TestStatus.fail, .error, .timeout])
+    func actualOnlyGivesTheVerdictForABlankMessage(status: TestStatus) {
+        let masked = maskFailureOutput(
+            shortResult: "  ", longResult: "stdout:\n\n  \nstderr:\n", status: status, detail: .actualOnly)
+        let verdict = maskFailureOutput(shortResult: "x", longResult: nil, status: status, detail: .verdictOnly)
+        #expect(masked.shortResult == verdict.shortResult)
+        #expect(masked.longResult == nil)
+    }
+
     @Test func everyStudentSideLabelIsARealLabel() {
         // The allowlist must name labels that exist in the vocabulary group,
         // or a rename there silently starts withholding the student's side.

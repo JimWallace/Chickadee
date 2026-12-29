@@ -108,4 +108,26 @@ import VaporTesting
                 expect: .badRequest, "a file the setup zip does not bundle must be rejected")
         }
     }
+
+    /// A partition is checked against its file even when it names nothing
+    /// else, so a partition with no part count is refused.
+    @Test func rejectsAPartitionWithNoPartCount() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture()
+            try await putDatasets(
+                fx, body: #"{"datasets":[{"file":"cases.csv","kind":"partition"}]}"#,
+                expect: .badRequest, "a partition needs a part count")
+        }
+    }
+
+    /// A part count on a row sample would be stored and then ignored, so the
+    /// spec is checked and refused.
+    @Test func rejectsAPartCountOnARowSample() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture()
+            try await putDatasets(
+                fx, body: #"{"datasets":[{"file":"cases.csv","sampleSize":2,"partCount":2}]}"#,
+                expect: .badRequest, "a part count only applies to a partition")
+        }
+    }
 }

@@ -295,6 +295,17 @@ final class AdminDeploymentRoutesTests {
         #expect(entries.map(\.isContractChange) == [false, true, false])
     }
 
+    /// A line that is not a heading or a bullet, and that does not follow a
+    /// bullet, is an entry of its own. Its continuation lines join it, and a
+    /// blank line ends it.
+    @Test func aParagraphOutsideAListIsAnEntryOfItsOwn() {
+        let body = "Maintenance release.\nNo schema change (#3200).\n\n- A fix (#3201).\n"
+        let entries = DeployReleaseNotes.entries(in: body, contractPullRequests: [3200])
+        #expect(entries.map(\.text) == ["Maintenance release. No schema change (#3200).", "A fix (#3201)."])
+        #expect(entries.map(\.isHeading) == [false, false])
+        #expect(entries.map(\.isContractChange) == [true, false])
+    }
+
     @Test func onlyTagsOfTheFormTheDaemonAcceptsAreReleaseTags() {
         #expect(DeployStateFolder.isReleaseTag("v0.6.0"))
         #expect(!DeployStateFolder.isReleaseTag("0.6.0"))
@@ -358,6 +369,30 @@ final class AdminDeploymentRoutesTests {
         #expect(records.first?.action == "rollback")
         #expect(records.first?.result == "ok")
         #expect(records.last?.user == "admin")
+    }
+
+    /// The page reads the history even when the daemon has written no status.
+    /// A field that a line leaves out shows as empty text, an empty user shows
+    /// as no user, and only a refused or failed step reads as a failure.
+    @Test func thePageMapsEachHistoryLineToARow() throws {
+        let folder = try Self.makeStateFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Self.writeHistory(
+            [
+                #"{"ts":"2026-12-01T10:00:00Z","version":"v0.6.1","action":"deploy","result":"ok","detail":"healthy","user":"admin"}"#,
+                #"{"version":"v0.6.2","action":"approve","result":"refused","user":""}"#,
+                #"{"action":"rollback","result":"failed"}"#,
+            ], to: folder)
+
+        let view = AdminDeploymentView.make(folder: DeployStateFolder(directory: folder.path))
+
+        #expect(!view.available)
+        #expect(view.history.map(\.action) == ["rollback", "approve", "deploy"])
+        #expect(view.history.map(\.version) == ["", "v0.6.2", "v0.6.1"])
+        #expect(view.history.map(\.ts) == ["", "", "2026-12-01T10:00:00Z"])
+        #expect(view.history.map(\.detail) == ["", "", "healthy"])
+        #expect(view.history.map(\.user) == [nil, nil, "admin"])
+        #expect(view.history.map(\.isFailure) == [true, true, false])
     }
 
     /// A negative limit is treated as zero, not as "from the end".

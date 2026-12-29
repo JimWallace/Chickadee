@@ -1,8 +1,8 @@
 // Tests/WorkerTests/Daemon/RunnerDaemonJobOutcomeTests.swift
 //
 // What the runner reports back for the job paths that no other suite drove
-// end to end: a seeded job, a per-test time limit, a matrix (round robin)
-// job, a missing suite script, a failed `make` step, the two poll errors
+// end to end: a seeded job, a per-test time limit, a match job and a matrix
+// (round robin) job, a timed-out test, a missing suite script, a failed `make` step, the two poll errors
 // that only retry (`unexpectedResponse`, `decodingFailed`), a terminal poll
 // error, and a download that arrives but cannot be moved into place.
 //
@@ -155,6 +155,7 @@ import Testing
         files: [String: String],
         manifest: TestProperties,
         assignmentSeed: String? = nil,
+        opponent: JobOpponent? = nil,
         opponents: [JobOpponent]? = nil,
         port: Int
     ) async throws -> Job {
@@ -176,21 +177,25 @@ import Testing
             submissionFilename: "solution.py",
             assignmentSeed: assignmentSeed,
             language: nil,
+            opponent: opponent,
             opponents: opponents)
     }
 
     /// Runs the daemon until `count` reports arrive, then drains it and
-    /// waits for `run()` to return.
+    /// waits for `run()` to return. With a `capture`, the runner's log lines
+    /// go there; `run()` has returned, so a job's last line is in it.
     private func runUntilReported(
-        _ count: Int, poller: ScriptedPoller, runner: any ScriptRunner
+        _ count: Int, poller: ScriptedPoller, runner: any ScriptRunner, capture: RunnerLogCapture? = nil
     ) async throws -> [WorkerExecutionReport] {
         let reporter = RecordingReporter()
         let daemon = daemon(poller: poller, reporter: reporter, runner: runner)
-        let task = Task { try await daemon.run() }
-        let reports = await reporter.waitForReports(count)
-        await daemon.drain()
-        try await task.value
-        return reports
+        return try await RunnerLogCapture.$current.withValue(capture) {
+            let task = Task { try await daemon.run() }
+            let reports = await reporter.waitForReports(count)
+            await daemon.drain()
+            try await task.value
+            return reports
+        }
     }
 
     // MARK: - Suite execution
@@ -285,6 +290,79 @@ import Testing
         let directories = calls.compactMap { $0.env["CHICKADEE_OPPONENT_DIR"] }
         #expect(directories.count == 2)
         #expect(Set(directories).count == 2)
+    }
+
+    /// A match job (one opponent, not a matrix) passes the opponent's
+    /// directory and match seed to its script. The run also pins what an
+    /// operator reads for a graded job: the stage timings in the report's
+    /// diagnostics and in `job_stage_timings`, and the `job_accepted`,
+    /// `test_execution_end` and `result_submission_succeeded` events.
+    @Test func aMatchJobPassesItsOpponentAndReportsEachStage() async throws {
+        let server = try await LocalHTTPTestServer.staticFiles(directory: served)
+        defer { server.stop() }
+        let manifest = TestProperties(testSuites: [TestSuiteEntry(tier: .pub, script: "match.sh")], language: nil)
+        let job = try await servedJob(
+            name: "match", files: ["match.sh": "exit 0\n", "bot.py": "b = 1\n"], manifest: manifest,
+            opponent: JobOpponent(supportFile: "bot.py", matchSeed: "seed-m"), port: server.port)
+        let runner = RecordingRunner(rule: Self.passEveryScript)
+        let capture = RunnerLogCapture()
+
+        let reports = try await runUntilReported(
+            1, poller: ScriptedPoller([.job(job)]), runner: runner, capture: capture)
+
+        let report = try #require(reports.first)
+        #expect(report.collection.outcomes.map(\.status) == [.pass])
+        let call = try #require(await runner.calls.first)
+        #expect(call.env["CHICKADEE_MATCH_SEED"] == "seed-m")
+        #expect(call.env["CHICKADEE_OPPONENT_DIR"] != nil)
+
+        let diagnostics = try #require(report.diagnostics)
+        #expect(diagnostics.timedOut == false)
+        #expect(diagnostics.stageTimings?.submissionDownloadMs != nil)
+        #expect(diagnostics.stageTimings?.runtimeHelperSetupMs != nil)
+        #expect(diagnostics.stageTimings?.testExecutionMs != nil)
+        // Two stages are timed but not in the diagnostics: the opponent
+        // setup, and the report itself, which ends after the diagnostics
+        // are sent. The last log line of the job carries both.
+        let timings = try #require(loggedPayloads("job_stage_timings", in: capture).first)
+        for stage in [
+            "submission_download", "runtime_helper_setup", "opponent_setup", "test_execution", "result_report",
+        ] {
+            #expect(timings["\(stage)_ms"] is Int, "no \(stage)_ms")
+        }
+
+        let accepted = try #require(loggedPayloads("job_accepted", in: capture).first)
+        #expect(accepted["submission_id"] as? String == "sub_match")
+        let ended = try #require(loggedPayloads("test_execution_end", in: capture).first)
+        #expect(ended["test_id"] as? String == runnerOutcomeTestName(displayName: nil, script: "match.sh"))
+        #expect(loggedPayloads("timeout", in: capture).isEmpty)
+        let succeeded = try #require(loggedPayloads("result_submission_succeeded", in: capture).first)
+        #expect(succeeded["submission_id"] as? String == "sub_match")
+    }
+
+    /// A test that runs out of time marks the job's diagnostics as timed out
+    /// and logs a `timeout` event for it, not `test_execution_end`.
+    @Test func aTimedOutTestMarksTheDiagnosticsAndLogsATimeout() async throws {
+        let server = try await LocalHTTPTestServer.staticFiles(directory: served)
+        defer { server.stop() }
+        let manifest = TestProperties(testSuites: [TestSuiteEntry(tier: .pub, script: "slow.sh")], language: nil)
+        let job = try await servedJob(
+            name: "timedout", files: ["slow.sh": "sleep 60\n"], manifest: manifest, port: server.port)
+        let runner = RecordingRunner { _, _ in
+            ScriptOutput(exitCode: -9, stdout: "", stderr: "", executionTimeMs: 1, timedOut: true)
+        }
+        let capture = RunnerLogCapture()
+
+        let reports = try await runUntilReported(
+            1, poller: ScriptedPoller([.job(job)]), runner: runner, capture: capture)
+
+        let report = try #require(reports.first)
+        #expect(report.collection.outcomes.map(\.status) == [.timeout])
+        #expect(report.collection.timeoutCount == 1)
+        #expect(try #require(report.diagnostics).timedOut)
+        let logged = try #require(loggedPayloads("timeout", in: capture).first)
+        #expect(logged["test_id"] as? String == runnerOutcomeTestName(displayName: nil, script: "slow.sh"))
+        #expect(loggedPayloads("test_execution_end", in: capture).isEmpty)
     }
 
     /// A suite script that the test setup does not contain gets no outcome;

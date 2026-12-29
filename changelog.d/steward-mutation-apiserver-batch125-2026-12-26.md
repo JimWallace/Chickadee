@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 125).** New tests check the health-alert notifiers and the content attachment store. A webhook page is posted as JSON to the trimmed URL, http and https are taken in any case, another scheme is refused before any request, only a 2xx answer is a delivery, and a page without a webhook is logged. Only the database and outbound-network rules are critical, and each rule has its own readable label. Each hosted file type is accepted in any case, a name is trimmed, a file of exactly 25 MB is accepted, the stored label is trimmed and a blank one is dropped, and removing one attachment keeps the others. No behaviour changes.

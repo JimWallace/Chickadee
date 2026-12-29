@@ -97,4 +97,40 @@ import Testing
         }
         #expect(Self.servedText.contains(clause), "the units clause never reaches an agent")
     }
+
+    /// The phrases of the units clause are joined with "; ", in the order of
+    /// `allCases`, so each signal after the first follows a "; ".
+    @Test func theUnitsClauseJoinsThePhrasesWithSemicolons() {
+        let clause = MCPAchievementSignalProse.unitsClause
+        for signal in AchievementSignal.allCases.dropFirst() {
+            #expect(
+                clause.contains("; \(signal.rawValue) "),
+                "The units clause does not start a phrase for `\(signal.rawValue)` after \"; \": \(clause)")
+        }
+    }
+
+    /// A unit is a fact that an agent cannot derive from a signal name, and
+    /// `everySignalIsDescribedInTheUnitsClause` checks only the names. These
+    /// phrases pin the unit, or how to read the value, of four signals.
+    @Test(arguments: [
+        "grade is a percent (0–100)",
+        "executionTimeMs is milliseconds",
+        "testPass checks a named test (set testRef, not value)",
+        "standings, 1 = first (individual only)",
+    ])
+    func theUnitsClauseStatesTheUnit(_ phrase: String) {
+        #expect(MCPAchievementSignalProse.unitsClause.contains(phrase))
+    }
+
+    /// The course units clause describes the course signals and no other.
+    /// The split on "; " expects that no course phrase contains "; " itself
+    /// (the `classCoverage` phrase does, but it is not a course signal).
+    @Test func theCourseUnitsClauseDescribesExactlyTheCourseSignals() {
+        let phrases = MCPAchievementSignalProse.courseUnitsClause.components(separatedBy: "; ")
+        let course = AchievementSignal.allCases.filter(\.readsTheCourse)
+        #expect(phrases.count == course.count)
+        for (phrase, signal) in zip(phrases, course) {
+            #expect(phrase.hasPrefix(signal.rawValue + " "), "\(phrase) does not describe \(signal.rawValue)")
+        }
+    }
 }

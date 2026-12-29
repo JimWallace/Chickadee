@@ -205,6 +205,37 @@ import VaporTesting
         }
     }
 
+    /// A student with no submission has no result to flag, so the override
+    /// row carries the pending flag. A second change keeps the first
+    /// pending-since time, so the row keeps its place in the sweep queue.
+    @Test func anOverrideWithoutASubmissionCarriesThePendingFlagAndKeepsItsTime() async throws {
+        try await withTestApp { app in
+            let student = try await arInsertStudent(username: "ovr_nosub_student", on: app)
+            try await arInsertSetup(id: "ovr_nosub_setup", on: app)
+            let studentID = try student.requireID()
+            let row: () async throws -> APIGradeOverride = {
+                try #require(
+                    try await APIGradeOverride.query(on: app.db)
+                        .filter(\.$testSetupID == "ovr_nosub_setup").first())
+            }
+
+            try await applyGradeOverride(
+                testSetupID: "ovr_nosub_setup", studentUserID: studentID,
+                percent: 70, note: nil, grantedByUserID: nil, on: app.db)
+            let first = try await row()
+            #expect(first.brightspaceSyncPending == true)
+            let since = try #require(first.brightspacePendingSince)
+
+            try await applyGradeOverride(
+                testSetupID: "ovr_nosub_setup", studentUserID: studentID,
+                percent: 80, note: nil, grantedByUserID: nil, on: app.db)
+            let second = try await row()
+            #expect(second.overridePercent == 80)
+            #expect(second.brightspaceSyncPending == true)
+            #expect(second.brightspacePendingSince.map { abs($0.timeIntervalSince(since)) < 0.001 } == true)
+        }
+    }
+
     // MARK: - Page rendering
 
     @Test func groupedPageShowsOverrideValueAndTag() async throws {
@@ -651,6 +682,39 @@ import VaporTesting
                 .filter(\.$testSetupID == "roster_ovr_stranger_setup")
                 .count()
             #expect(count == 0, "Override for an unenrolled student must not be written")
+        }
+    }
+
+    /// The roster's per-student actions resolve the path id first. An id that
+    /// names no user, and an id that is not a UUID, are 404 on each action,
+    /// and no override row is written.
+    @Test(arguments: ["grade-override", "grade-override/delete", "regrant-reveal-token"])
+    func rosterActionsRejectAnIDThatNamesNoUser(action: String) async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await arInsertSetup(id: "roster_ovr_ghost_setup", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "roster_ovr_ghost_setup", title: "Roster Ghost", isOpen: true, on: app
+            )
+
+            for studentID in [UUID().uuidString, "not-a-uuid"] {
+                try await app.asyncTest(
+                    .POST,
+                    "/instructor/\(assignment.publicID)/students/\(studentID)/\(action)",
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: sessionCookie)
+                        try req.content.encode(["_csrf": csrf, "overridePercent": "80"], as: .urlEncodedForm)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == .notFound, "\(action) for \(studentID)")
+                    }
+                )
+            }
+            let count = try await APIGradeOverride.query(on: app.db)
+                .filter(\.$testSetupID == "roster_ovr_ghost_setup")
+                .count()
+            #expect(count == 0)
         }
     }
 

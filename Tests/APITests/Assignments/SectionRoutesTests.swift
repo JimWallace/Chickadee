@@ -479,6 +479,62 @@ import VaporTesting
         }
     }
 
+    /// A section ID that is not a UUID is refused with a 400, and the
+    /// assignment stays in its section. A section of another course is
+    /// read as no section: the assignment does not move into it, and it
+    /// becomes ungrouped.
+    @Test func moveToSection_refusesAMalformedIDAndIgnoresAnotherCoursesSection() async throws {
+        try await withApp(app) { _ in
+            let course = try await makeTestCourse(on: app, code: "SECT_MOVE4", mode: .auto)
+            let courseID = try course.requireID()
+            let home = try await makeSection(name: "Home", order: 1, courseID: courseID)
+            let homeID = try home.requireID()
+            let other = try await makeTestCourse(on: app, code: "SECT_OTHER4", mode: .closed)
+            let foreign = try await makeSection(name: "Foreign", order: 1, courseID: try other.requireID())
+            let foreignID = try foreign.requireID()
+            let assignment = try await makeAssignment(
+                setupID: "move_setup4", title: "Moveable4", courseID: courseID)
+            assignment.sectionID = homeID
+            try await assignment.save(on: app.db)
+            let publicID = assignment.publicID
+
+            let cookie = try await loginUser(
+                username: "sect_instructor_mv4", password: "pw",
+                role: "instructor", on: app)
+            try await promoteToInstructor("sect_instructor_mv4", on: app)
+            let (token, newCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+
+            struct MoveBody: Content { var sectionID: String }
+            try await app.asyncTest(
+                .POST, "/instructor/\(publicID)/section",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: newCookie)
+                    req.headers.add(name: "x-csrf-token", value: token)
+                    req.headers.contentType = .json
+                    try req.content.encode(MoveBody(sectionID: "not-a-uuid"))
+                },
+                afterResponse: { res in
+                    #expect(res.status == .badRequest)
+                })
+            let unmoved = try await APIAssignment.find(assignment.id, on: app.db)
+            #expect(unmoved?.sectionID == homeID)
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(publicID)/section",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: newCookie)
+                    req.headers.add(name: "x-csrf-token", value: token)
+                    req.headers.contentType = .json
+                    try req.content.encode(MoveBody(sectionID: foreignID.uuidString))
+                },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                })
+            let updated = try #require(try await APIAssignment.find(assignment.id, on: app.db))
+            #expect(updated.sectionID == nil)
+        }
+    }
+
     /// A move into a section keeps the assignment's worker grading and its
     /// type (docs/assignment-types.md, phase 3).
     @Test func moveToSection_keepsGradingAndType() async throws {

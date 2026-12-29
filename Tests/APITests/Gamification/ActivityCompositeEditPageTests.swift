@@ -82,6 +82,41 @@ import VaporTesting
         #expect(CompositeEditFacts.rosterLine(slots: 48, enrolledStudents: 0) == "Roster: 0. Slots: 48.")
     }
 
+    @Test func theDetailGridSaysWhetherFailedTilesAreShown() {
+        let shape = CompositeContributionShape(width: 2, height: 1, frames: 1, format: .gray8)
+        func facts(showFailed: Bool) -> CompositeEditFacts {
+            CompositeEditFacts.make(
+                spec: CompositeSpec(
+                    compositor: .tile, layout: .grid(columns: 2, rows: 2), contribution: shape,
+                    dealOrder: .rowMajor, showFailed: showFailed),
+                enrolledStudents: 4, locked: false)
+        }
+        #expect(facts(showFailed: true).showFailedLabel == "Shown with a mark")
+        #expect(facts(showFailed: false).showFailedLabel == "Hidden")
+    }
+
+    /// A count layout fills only the count field and names its slots; the
+    /// reference label says how far the reference render is, or that it is
+    /// not prepared.
+    @Test func aCountLayoutAndTheReferenceProgressAreLabelled() {
+        let shape = CompositeContributionShape(width: 2, height: 1, frames: 3, format: .rgb8)
+        let spec = CompositeSpec(
+            compositor: .tile, layout: .count(48), contribution: shape, dealOrder: .rowMajor, showFailed: true)
+
+        let facts = CompositeEditFacts.make(spec: spec, enrolledStudents: 62, locked: true)
+        #expect(facts.slotsLabel == "48 slots")
+        #expect(facts.count == "48")
+        #expect(facts.columns.isEmpty)
+        #expect(facts.rows.isEmpty)
+        #expect(facts.contributionLabel == "2 × 1 px, 3 frames, RGB")
+        #expect(facts.structureLocked)
+        #expect(facts.referenceLabel == "Not prepared")
+
+        let preparing = CompositeEditFacts.make(
+            spec: spec, enrolledStudents: 62, locked: false, referenceProgress: (ready: 31, total: 48))
+        #expect(preparing.referenceLabel == "31 of 48 slots ready")
+    }
+
     @Test func otherKindsShowNoCompositeSettings() async throws {
         try await withTestApp { app in
             let cookie = try await staff(on: app)
@@ -171,6 +206,30 @@ import VaporTesting
             #expect(try await post(["cols": "eight"], to: path, csrf: csrf, cookie: cookie, on: app).contains("error="))
             #expect(try await post(["cols": "40"], to: path, csrf: csrf, cookie: cookie, on: app).contains("error="))
             #expect(try await stored("setup_cc5", on: app)?.composite == .starter, "nothing was stored")
+        }
+    }
+
+    /// The page offers a composite no leaderboard toggle, so only a crafted
+    /// post asks to show it. That post comes back with the projector-only
+    /// sentence, and the board stays hidden.
+    @Test func aCraftedPostToShowTheLeaderboardIsRefused() async throws {
+        try await withTestApp { app in
+            let instructorCookie = try await staff(on: app)
+            try await wrInsertSetup(id: "setup_cc7", manifest: try compositeManifest(), on: app)
+            let assignment = try await wrInsertAssignment(
+                testSetupID: "setup_cc7", title: "Class GPU", isOpen: true, on: app)
+            let editPath = "/instructor/\(assignment.publicID)/edit"
+            let (csrf, cookie) = try await csrfFields(for: editPath, cookie: instructorCookie, on: app)
+
+            let location = try await post(
+                ["visibility": "visible"], to: "/instructor/\(assignment.publicID)/activity",
+                csrf: csrf, cookie: cookie, on: app)
+            #expect(location.hasPrefix(editPath + "?error="))
+            #expect(
+                location.removingPercentEncoding?.contains(ActivityAuthoring.compositeLeaderboardHiddenMessage) == true)
+            let activity = try #require(try await stored("setup_cc7", on: app))
+            #expect(activity.leaderboardVisibility == .hidden)
+            #expect(activity.composite == .starter)
         }
     }
 

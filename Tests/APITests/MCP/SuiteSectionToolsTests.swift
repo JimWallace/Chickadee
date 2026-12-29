@@ -96,6 +96,34 @@ import Vapor
         }
     }
 
+    /// Rename refuses a blank name and an empty section id, and delete
+    /// refuses an empty section id, each with its sentence. The section stays
+    /// as it was.
+    @Test func renameAndDeleteRefuseBlankArguments() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let created = try await CreateSuiteSectionTool().execute(
+                .init(assignmentPublicID: assignment.publicID, name: "Kept"), mcpContext(app))
+
+            await #expect(throws: MCPToolError.invalidArguments(detail: "Section name must not be empty.")) {
+                _ = try await RenameSuiteSectionTool().execute(
+                    .init(assignmentPublicID: assignment.publicID, sectionID: created.sectionID, name: " \n"),
+                    mcpContext(app))
+            }
+            await #expect(throws: MCPToolError.invalidArguments(detail: "sectionID must not be empty.")) {
+                _ = try await RenameSuiteSectionTool().execute(
+                    .init(assignmentPublicID: assignment.publicID, sectionID: "", name: "New"), mcpContext(app))
+            }
+            await #expect(throws: MCPToolError.invalidArguments(detail: "sectionID must not be empty.")) {
+                _ = try await DeleteSuiteSectionTool().execute(
+                    .init(assignmentPublicID: assignment.publicID, sectionID: ""), mcpContext(app))
+            }
+
+            let secs = try await sections(of: assignment, on: app)
+            #expect(secs.contains { $0.id == created.sectionID && $0.name == "Kept" })
+        }
+    }
+
     @Test func deleteSectionUngroupsItsItems() async throws {
         try await withTestApp { app in
             let assignment = try await fixture(on: app)
