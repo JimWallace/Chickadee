@@ -40,7 +40,8 @@ protocol PatternKindHandler: Sendable {
     /// kind's contract.  `language` is the assignment's declared language:
     /// `.variableEquality` holds its case's variable name to that language's
     /// identifier grammar, so an R `my.df` or a Racket `total-count` is
-    /// accepted where Python's rules would have refused it.
+    /// accepted where Python's rules would have refused it. Java's name is a
+    /// qualified `Class.field` instead (`isValidVariableEqualityName`).
     func validateCase(family: PatternFamily, case c: PatternCase, language: AssignmentLanguage) throws
 }
 
@@ -258,7 +259,7 @@ struct VariableEqualityKind: PatternKindHandler {
         else {
             throw AuthoringValidationError.variableEqualityArgNotName(familyID: family.id, caseKey: c.key)
         }
-        guard isValidIdentifier(varName, language: language) else {
+        guard isValidVariableEqualityName(varName, functionName: family.functionName, language: language) else {
             throw AuthoringValidationError.variableEqualityInvalidName(
                 familyID: family.id, caseKey: c.key, name: varName, language: language)
         }

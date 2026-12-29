@@ -255,6 +255,90 @@ import VaporTesting
         }
     }
 
+    // MARK: - The store
+
+    /// The term the store tests count hatches against.
+    private func storeTerm() throws -> AcademicTerm {
+        try #require(AcademicTerm(year: 2026, season: .fall))
+    }
+
+    /// A student with a stored bird, made without the account page.
+    private func storedBird(_ username: String) async throws -> APIUser {
+        let user = try await makeTestStudent(on: app, username: username)
+        _ = try await AvatarStore.ensureSpec(for: user, on: app.db)
+        return try await self.user(username)
+    }
+
+    /// More rows than the limit, as a race could leave, still leave none.
+    @Test func theHatchesLeftNeverGoBelowZero() async throws {
+        try await withApp(app) { _ in
+            let status = AvatarHatchStatus(used: AvatarHatch.perTerm + 1, lastHatchedAt: nil, previous: nil)
+            #expect(status.left == 0)
+            #expect(AvatarHatchStatus(used: 1, lastHatchedAt: nil, previous: nil).left == AvatarHatch.perTerm - 1)
+        }
+    }
+
+    /// Each hatch takes the next slot, and the status names the newest hatch
+    /// and the bird before it.
+    @Test func eachHatchTakesTheNextSlotAndTheStatusNamesTheNewest() async throws {
+        try await withApp(app) { _ in
+            let student = try await storedBird("hatch_slots")
+            let userID = try student.requireID()
+            #expect(try await AvatarStore.hatch(for: student, term: try storeTerm(), on: app.db))
+            let beforeSecond = try await storedSpec("hatch_slots")
+            #expect(try await AvatarStore.hatch(for: student, term: try storeTerm(), on: app.db))
+
+            let rows = try await APIAvatarHatch.query(on: app.db).filter(\.$userID == userID).all()
+            #expect(rows.map(\.slot).sorted() == [1, 2])
+            let newest = try #require(rows.compactMap(\.createdAt).max())
+            let status = try await AvatarStore.hatchStatus(
+                for: try await user("hatch_slots"), term: try storeTerm(), on: app.db)
+            #expect(status.used == 2)
+            #expect(status.left == AvatarHatch.perTerm - 2)
+            #expect(status.lastHatchedAt == newest)
+            #expect(status.previous == beforeSecond)
+        }
+    }
+
+    /// The hatch reads the user row again, so a stale copy of the user does
+    /// not bring back an older bird.
+    @Test func aHatchFromAStaleCopyKeepsTheNewerBirdAsThePrevious() async throws {
+        try await withApp(app) { _ in
+            let stale = try await storedBird("hatch_stale")
+            let newer = try await user("hatch_stale")
+            let original = try #require(newer.avatarSpecJSON.flatMap(AvatarStore.decode))
+            let changed = AvatarSpec.drawn(excluding: original.species, keeping: original)
+            newer.avatarSpecJSON = AvatarStore.encode(changed)
+            try await newer.save(on: app.db)
+
+            #expect(try await AvatarStore.hatch(for: stale, term: try storeTerm(), on: app.db))
+
+            #expect(try await previousSpec("hatch_stale") == changed)
+            #expect(try await storedSpec("hatch_stale").species != changed.species)
+        }
+    }
+
+    /// A go back keeps the backdrop of the current bird, as it keeps the ring.
+    @Test func goingBackKeepsTheCurrentBackdrop() async throws {
+        try await withApp(app) { _ in
+            let student = try await storedBird("hatch_backdrop")
+            let original = try await storedSpec("hatch_backdrop")
+            #expect(try await AvatarStore.hatch(for: student, term: try storeTerm(), on: app.db))
+            let hatched = try await user("hatch_backdrop")
+            var spec = try #require(hatched.avatarSpecJSON.flatMap(AvatarStore.decode))
+            let backdrop = try #require(AvatarBackdrop.allCases.first { $0 != original.backdrop })
+            spec.backdrop = backdrop
+            hatched.avatarSpecJSON = AvatarStore.encode(spec)
+            try await hatched.save(on: app.db)
+
+            #expect(try await AvatarStore.restorePreviousBird(for: hatched, on: app.db))
+
+            let restored = try await storedSpec("hatch_backdrop")
+            #expect(restored.backdrop == backdrop)
+            #expect(restored.species == original.species)
+        }
+    }
+
     // MARK: - Export and deletion
 
     @Test func theExportHasTheHatchesAndThePreviousBird() async throws {

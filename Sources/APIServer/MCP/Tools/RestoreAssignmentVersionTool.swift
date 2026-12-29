@@ -121,8 +121,18 @@ struct RestoreAssignmentVersionTool: ContentTool {
         // Nothing to do when the target already IS the live content. Reported
         // rather than silently succeeding: an agent that restored the wrong
         // version needs to know its call changed nothing, not infer it.
-        let live = try await AssignmentVersionSnapshotBuilder.build(setup: setup, blobs: blobs)
-        guard live.snapshotHash != target.snapshotHash else {
+        //
+        // A live zip that `unzip` cannot read is not current, whatever the
+        // target holds: the restore is what repairs it, so it goes on to
+        // rewrite the zip rather than fail on the damage it would fix.
+        let liveHash: String?
+        do {
+            liveHash = try await AssignmentVersionSnapshotBuilder.build(setup: setup, blobs: blobs)
+                .snapshotHash
+        } catch is AssignmentVersionSnapshotError {
+            liveHash = nil
+        }
+        guard liveHash != target.snapshotHash else {
             return Output(
                 assignmentPublicID: input.assignmentPublicID,
                 restoredFromVersion: target.versionNumber,

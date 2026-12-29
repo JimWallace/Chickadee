@@ -9,9 +9,11 @@
 // `SectionInputsServiceValidationTests` covers the refusals in
 // `SectionInputsService` that the MCP tool suite
 // (`UpdateSectionVariablesToolTests`) does not reach: the expression-row name
-// checks, a clash with another section, a manifest that is not JSON, and the
-// save-time evaluation (a variable of another section in scope, a raising
-// expression, a timeout, an evaluator failure). A refused save must leave the
+// checks, a repeated literal name, a clash with another section or a global
+// expression, a manifest that is not JSON, which section `current` reads and
+// `apply` writes, and the save-time evaluation (the globals, the section's own
+// literals, a variable of another section and the support files in scope, a
+// raising expression, a timeout, an evaluator failure). A refused save must leave the
 // section's persisted inputs as they were. Each test asserts the error case
 // and the words the author reads, not only that the line ran.
 
@@ -169,6 +171,15 @@ import Vapor
         #expect(reason?.contains("unique across literal values and expressions") == true)
     }
 
+    @Test func aVariableThatRepeatsAnotherVariableIsRefused() async throws {
+        let reason = try await unprocessableReason {
+            _ = try SectionInputsService.validateNames(
+                variables: [FamilyVariable(name: "x", value: .int(1)), FamilyVariable(name: "x", value: .int(2))],
+                expressions: [], language: .python)
+        }
+        #expect(reason == "Duplicate section input name 'x'.")
+    }
+
     @Test func distinctValidNamesAreAllReturned() throws {
         let names = try SectionInputsService.validateNames(
             variables: [FamilyVariable(name: "lo", value: .int(1))],
@@ -185,6 +196,30 @@ import Vapor
                 TestSuiteSection(id: "s1", name: "Q1"),
                 TestSuiteSection(id: "s2", name: "Q2", expressions: [expression("n", "seed")]),
             ])
+        let reason = try await unprocessableReason {
+            try SectionInputsService.validateAgainstOtherScopes(seenNames: ["n"], manifest: manifest, sectionID: "s1")
+        }
+        #expect(reason?.hasPrefix("Section input 'n' is already used by a global input or another section.") == true)
+    }
+
+    @Test func aNameThatAnotherSectionsLiteralUsesIsRefused() async throws {
+        let manifest = TestProperties(
+            language: .python,
+            sections: [
+                TestSuiteSection(id: "s1", name: "Q1"),
+                TestSuiteSection(id: "s2", name: "Q2", variables: [FamilyVariable(name: "n", value: .int(3))]),
+            ])
+        let reason = try await unprocessableReason {
+            try SectionInputsService.validateAgainstOtherScopes(seenNames: ["n"], manifest: manifest, sectionID: "s1")
+        }
+        #expect(reason?.hasPrefix("Section input 'n' is already used by a global input or another section.") == true)
+    }
+
+    @Test func aNameThatAGlobalExpressionUsesIsRefused() async throws {
+        let manifest = TestProperties(
+            language: .python,
+            sections: [TestSuiteSection(id: "s1", name: "Q1")],
+            globalExpressions: [expression("n", "seed % 5")])
         let reason = try await unprocessableReason {
             try SectionInputsService.validateAgainstOtherScopes(seenNames: ["n"], manifest: manifest, sectionID: "s1")
         }
@@ -209,6 +244,25 @@ import Vapor
             guard case AppError.internalFailure(let reason) = error else { return false }
             return reason == "Manifest is not valid JSON."
         }
+    }
+
+    /// `current` reads the section that `sectionID` names, not the first one,
+    /// and gives nil for an id that no section has.
+    @Test func currentReadsTheNamedSection() throws {
+        let manifest = try encodeManifest(
+            TestProperties(
+                language: .python,
+                sections: [
+                    TestSuiteSection(id: "s1", name: "Q1", variables: [FamilyVariable(name: "a", value: .int(1))]),
+                    TestSuiteSection(
+                        id: "s2", name: "Q2", variables: [FamilyVariable(name: "b", value: .int(2))],
+                        expressions: [expression("c", "seed % 3")]),
+                ]))
+        let setup = APITestSetup(id: "sis_cur", manifest: manifest, zipPath: "/nonexistent.zip", courseID: UUID())
+        let inputs = try #require(try SectionInputsService.current(setup: setup, sectionID: "s2"))
+        #expect(inputs.variables == [FamilyVariable(name: "b", value: .int(2))])
+        #expect(inputs.expressions == [expression("c", "seed % 3")])
+        #expect(try SectionInputsService.current(setup: setup, sectionID: "s3") == nil)
     }
 
     @Test func applyRefusesAManifestThatIsNotJSON() async throws {
@@ -239,30 +293,81 @@ import Vapor
             TestSuiteSection(id: "s2", name: "Q2", variables: [FamilyVariable(name: "lo", value: .int(7))]),
         ])
 
-    /// Saves `expressions` into section `s1` through `apply`, as the acting
-    /// instructor, and returns the inputs that `s1` holds afterwards.
+    /// Saves `expressions` (and `variables`) into section `sectionID` through
+    /// `apply`, as the acting instructor, and returns the inputs that the
+    /// section holds afterwards. The setup id is `sis_eval`.
     private func save(
-        _ expressions: [PersonalizationExpression], in app: Application
+        _ expressions: [PersonalizationExpression],
+        variables: [FamilyVariable] = [],
+        into sectionID: String = "s1",
+        properties: TestProperties? = nil,
+        in app: Application
     ) async throws -> SectionInputsService.Inputs? {
         let scenario = try await TestScenario.make(
-            on: app, setupID: "sis_eval", properties: twoSections, withNotebook: false)
+            on: app, setupID: "sis_eval", properties: properties ?? twoSections, withNotebook: false)
         let userID = try await scenario.enroll("sis_author", role: "instructor", on: app)
         let seed = SectionInputsService.SeedContext(
             actingUserID: userID, assignmentID: scenario.assignmentID, testSetupID: scenario.setupID,
             testSetupsDirectory: app.testSetupsDirectory)
         do {
             try await SectionInputsService.apply(
-                setup: scenario.setup, sectionID: "s1", inputs: .init(variables: [], expressions: expressions),
+                setup: scenario.setup, sectionID: sectionID,
+                inputs: .init(variables: variables, expressions: expressions),
                 seed: seed, on: app.db, seedDB: app.db)
         } catch {
             // The refused save must not have touched the stored manifest.
             let stored = try #require(try await APITestSetup.find(scenario.setupID, on: app.db))
-            let inputs = try SectionInputsService.current(setup: stored, sectionID: "s1")
+            let inputs = try SectionInputsService.current(setup: stored, sectionID: sectionID)
             #expect(inputs?.expressions.isEmpty == true, "a refused save persists nothing")
+            #expect(inputs?.variables.isEmpty == true, "a refused save persists nothing")
             throw error
         }
         let stored = try #require(try await APITestSetup.find(scenario.setupID, on: app.db))
-        return try SectionInputsService.current(setup: stored, sectionID: "s1")
+        return try SectionInputsService.current(setup: stored, sectionID: sectionID)
+    }
+
+    /// A save into the second section writes that section and leaves the
+    /// first one as it was.
+    @Test func aSaveWritesOnlyTheNamedSection() async throws {
+        var properties = twoSections
+        properties.sections[0].variables = [FamilyVariable(name: "lo1", value: .int(1))]
+        try await withTestApp { app in
+            let saved = try await save(
+                [], variables: [FamilyVariable(name: "hi", value: .int(9))], into: "s2", properties: properties,
+                in: app)
+            #expect(saved?.variables == [FamilyVariable(name: "hi", value: .int(9))])
+            let stored = try #require(try await APITestSetup.find("sis_eval", on: app.db))
+            let first = try #require(try SectionInputsService.current(setup: stored, sectionID: "s1"))
+            #expect(first.variables == [FamilyVariable(name: "lo1", value: .int(1))])
+            #expect(first.expressions.isEmpty)
+        }
+    }
+
+    /// The save-time evaluation sees the global literals and the literals
+    /// saved with the expression, as a student's first open does.
+    @Test(.requiresPython3) func anExpressionMayReadAGlobalAndItsOwnSectionsLiteral() async throws {
+        var properties = twoSections
+        properties.globalVariables = [FamilyVariable(name: "g", value: .int(5))]
+        try await withTestApp { app in
+            let saved = try await save(
+                [expression("total", "g + own + lo")], variables: [FamilyVariable(name: "own", value: .int(2))],
+                properties: properties, in: app)
+            #expect(saved?.variables == [FamilyVariable(name: "own", value: .int(2))])
+            #expect(saved?.expressions == [expression("total", "g + own + lo")])
+        }
+    }
+
+    /// The save-time evaluation runs with the setup's support files on the
+    /// import path (`shared/<setup id>/`), so an expression may import a
+    /// support module.
+    @Test(.requiresPython3) func anExpressionMayImportASupportModule() async throws {
+        try await withTestApp { app in
+            let sharedDir = app.testSetupsDirectory + "shared/sis_eval/"
+            try FileManager.default.createDirectory(atPath: sharedDir, withIntermediateDirectories: true)
+            try "K = 41\n".write(toFile: sharedDir + "sis_helper.py", atomically: true, encoding: .utf8)
+            let saved = try await save([expression("k", "__import__('sis_helper').K + 1")], in: app)
+            #expect(saved?.expressions == [expression("k", "__import__('sis_helper').K + 1")])
+        }
     }
 
     /// A variable of another section is in scope for this section's

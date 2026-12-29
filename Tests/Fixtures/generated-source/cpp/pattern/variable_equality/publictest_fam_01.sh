@@ -35,12 +35,12 @@ cat > '.ck_src_fam_01.cpp' <<'CHICKADEE_GENERATED_SOURCE'
 int main() {
     auto x = std::string("total");
     auto expected = 3;
-    if (!ck::equal(classify, expected)) {
-        ck::failed(std::string("Variable `classify` has the wrong value\n")
+    if (!ck::equal(total, expected)) {
+        ck::failed(std::string("Variable `total` has the wrong value\n")
             + "  expected: " + ck::format(expected) + "\n"
-            + "  got:      " + ck::format(classify));
+            + "  got:      " + ck::format(total));
     }
-    ck::passed("classify is " + ck::format(classify));
+    ck::passed("total is " + ck::format(total));
 }
 CHICKADEE_GENERATED_SOURCE
 if ! g++ -std=c++20 -O0 '.ck_src_fam_01.cpp' -o '.ck_bin_fam_01' >.ck_build_log 2>&1; then

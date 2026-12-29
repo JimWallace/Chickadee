@@ -140,12 +140,16 @@ struct JSONRPCError: Error, Encodable, Equatable, Sendable {
         JSONRPCError(code: -32_600, message: message)
     }
 
+    static let methodNotFoundCode = -32_601
+
     static func methodNotFound(_ method: String) -> JSONRPCError {
-        JSONRPCError(code: -32_601, message: "Method not found: \(method)")
+        JSONRPCError(code: methodNotFoundCode, message: "Method not found: \(method)")
     }
 
-    static func invalidParams(_ message: String) -> JSONRPCError {
-        JSONRPCError(code: -32_602, message: "Invalid params: \(message)")
+    static let invalidParamsCode = -32_602
+
+    static func invalidParams(_ message: String, data: JSONValue? = nil) -> JSONRPCError {
+        JSONRPCError(code: invalidParamsCode, message: "Invalid params: \(message)", data: data)
     }
 
     static func internalError(_ message: String = "Internal error") -> JSONRPCError {

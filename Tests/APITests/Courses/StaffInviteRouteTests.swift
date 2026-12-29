@@ -172,6 +172,49 @@ import VaporTesting
         }
     }
 
+    /// The placeholder's audit entry names the course and the door, and the
+    /// role change names the new account as its subject.
+    @Test func invitePlaceholder_auditNamesTheCourseAndTheDoor() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture(actorRole: .instructor)
+            _ = try await postStaff(fx, identifier: "traced_ta", role: "ta")
+            let created = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "traced_ta").first())
+            let createdID = try created.requireID()
+
+            let provisioned = try #require(
+                try await APIAuditLogEntry.query(on: app.db)
+                    .filter(\.$action == AuditAction.userProvisioned.rawValue)
+                    .filter(\.$targetID == createdID.uuidString)
+                    .first())
+            #expect(provisioned.courseID == fx.courseID)
+            #expect(provisioned.metadataDictionary["username"] == "traced_ta")
+            #expect(provisioned.metadataDictionary["source"] == "staff_invite")
+
+            let roleChange = try #require(
+                try await APIAuditLogEntry.query(on: app.db)
+                    .filter(\.$action == AuditAction.enrollmentRoleChanged.rawValue)
+                    .filter(\.$targetID == createdID.uuidString)
+                    .first())
+            #expect(roleChange.metadataDictionary["subject_user_id"] == createdID.uuidString)
+        }
+    }
+
+    /// An invite of an account that exists makes no placeholder, so it records
+    /// no `userProvisioned` entry.
+    @Test func inviteOfAnExistingAccount_recordsNoPlaceholder() async throws {
+        try await withApp(app) { _ in
+            let fx = try await fixture(actorRole: .instructor)
+            let existing = try await makeTestUser(on: app, username: "known_ta", role: "student")
+            _ = try await postStaff(fx, identifier: "known_ta", role: "ta")
+            let provisioned = try await APIAuditLogEntry.query(on: app.db)
+                .filter(\.$action == AuditAction.userProvisioned.rawValue)
+                .filter(\.$targetID == existing.requireID().uuidString)
+                .count()
+            #expect(provisioned == 0)
+        }
+    }
+
     /// The invite records the role change in this course, with the door that
     /// made it (`staff_invite`), so the course activity view shows it.
     @Test func inviteRecordsTheRoleChangeInThisCourse() async throws {
