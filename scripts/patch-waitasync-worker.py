@@ -32,7 +32,8 @@ maps a synchronous result to the helper's own already-resolved value `k`
 Run from build-jupyterlite.sh after the bundle is generated. Idempotent:
 re-running once patched is a no-op. Fails loudly if the polyfill string is found
 in neither its original nor its patched form (an upstream change to re-examine —
-which SMOKE_SIMULATE_NO_WAITASYNC would also catch at runtime).
+which SMOKE_SIMULATE_NO_WAITASYNC would also catch at runtime), and if any chunk
+that carries the wait helper is left without the stage 2 guard.
 """
 import pathlib
 import re
@@ -73,30 +74,45 @@ def guard_sync_result(match: re.Match[str]) -> str:
     return guarded + whole[len(head):]
 
 
+# A chunk that carries the coincident wait helper in any form. Each such chunk
+# must end guarded: a guard derivation asserts its own completeness, so a
+# shape change in one chunk fails here and does not ship unguarded.
+HELPER_SIGNAL = '"timed-out"==='
+
+
 def patch_sync_results(chunks: list[pathlib.Path]) -> int:
     """Stage 2. Returns a process exit code."""
     rewritten = 0
-    already = 0
+    unguarded: list[str] = []
     for chunk in chunks:
         text = chunk.read_text()
-        already += text.count(SYNC_MARK)
         updated, count = WAIT_HELPER.subn(guard_sync_result, text)
         if count:
             chunk.write_text(updated)
             rewritten += count
+        if HELPER_SIGNAL in updated and SYNC_MARK not in updated:
+            unguarded.append(chunk.name)
+    if unguarded:
+        print(
+            "patch-waitasync-worker: FAIL — the coincident wait helper is in "
+            f"{unguarded} but WAIT_HELPER does not match it. A vended kernel extension "
+            "likely changed; re-examine WAIT_HELPER (#3437).",
+            file=sys.stderr,
+        )
+        return 1
+    guarded = sum(c.read_text().count(SYNC_MARK) for c in chunks)
+    if not guarded:
+        print(
+            "patch-waitasync-worker: FAIL — no coincident wait helper found in any chunk. "
+            "A vended kernel extension likely changed; re-examine WAIT_HELPER (#3437).",
+            file=sys.stderr,
+        )
+        return 1
     if rewritten:
         print(f"patch-waitasync-worker: guarded {rewritten} wait helper(s) against a synchronous waitAsync result")
-        return 0
-    if already:
-        print(f"patch-waitasync-worker: {already} wait helper(s) already guarded — no-op")
-        return 0
-    print(
-        "patch-waitasync-worker: FAIL — the coincident wait helper was found in neither "
-        "its original nor its guarded form. A vended kernel extension likely changed; "
-        "re-examine WAIT_HELPER (#3437).",
-        file=sys.stderr,
-    )
-    return 1
+    else:
+        print(f"patch-waitasync-worker: {guarded} wait helper(s) already guarded — no-op")
+    return 0
 
 
 def main() -> int:
