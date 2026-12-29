@@ -4,23 +4,14 @@
 # not listed here fails the test, and so does a listed entry that now passes.
 # See README.md before you change it.
 #
-# Most entries need something Chickadee does not have, by design. Three are
-# real protocol defects, marked DEFECT; fixing one makes its entry fail as
-# stale, which is the signal to delete it.
+# Every entry needs something Chickadee does not have, by design. A real
+# protocol gap would be marked DEFECT; fixing one makes its entry fail as
+# stale, which is the signal to delete it. None is open.
 
 server:
   # server-stateless runs 25 checks. Only these fail, so they are listed one by
   # one and the other checks still have to pass.
   #
-  # DEFECT: a request whose Mcp-Method or Mcp-Name header disagrees with its
-  # body is answered with -32022 (unsupported protocol version) instead of
-  # -32020 (header mismatch). The HTTP status, 400, is right.
-  - server-stateless:sep-2575-http-server-header-mismatch-400
-  # DEFECT: initialize and ping do not exist at 2026-07-28, so a request for
-  # either that declares 2026-07-28 must get HTTP 404 and -32601. The server
-  # answers it as a handshake request, with HTTP 200.
-  - server-stateless:sep-2575-http-server-method-not-found-404-initialize
-  - server-stateless:sep-2575-http-server-method-not-found-404-ping
   # Fixture: each needs a diagnostic tool (test_missing_capability,
   # test_streaming_elicitation, test_logging_tool) that only the suite's
   # everything server has.
@@ -79,6 +70,3 @@ server:
   # what the check sees.
   - input-required-result-missing-input-response:sep-2322-missing-response-rerequests
   - input-required-result-ignore-extra-params:sep-2322-ignore-unexpected-params
-  # A real gap, though only a SHOULD: the -32602 for an unknown resource does
-  # not carry the resource's uri in error.data.
-  - sep-2164-resource-not-found:sep-2164-data-uri

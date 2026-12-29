@@ -14,7 +14,7 @@
     "federated_extensions": [
       {
         "extension": "./extension",
-        "load": "static/remoteEntry.ab4730ff2bc3893bc5ec.js",
+        "load": "static/remoteEntry.3b18ca0db6db286f132e.js",
         "name": "@chickadee/jupyterlite-extension",
         "style": "./style"
       },
@@ -25,7 +25,7 @@
       },
       {
         "extension": "./extension",
-        "load": "static/remoteEntry.245c3da0062ecbaa.js?ck1",
+        "load": "static/remoteEntry.245c3da0062ecbaa.js?ck2",
         "name": "@jupyterlite/xeus-extension",
         "style": "./style"
       },
@@ -35,7 +35,7 @@
         "name": "jupyter-iframe-commands"
       },
       {
-        "load": "static/remoteEntry.1dda3c8f6e5cd2a3.js",
+        "load": "static/remoteEntry.a70bc362e163285d.js",
         "mimeExtension": "./mimeExtension",
         "name": "jupyterlab-plotly"
       }
@@ -476,11 +476,11 @@
     "versionInfo": {
       "@jupyter-notebook/application": {
         "label": "Jupyter Notebook",
-        "version": "7.6.4"
+        "version": "7.6.6"
       },
       "@jupyterlab/application": {
         "label": "JupyterLab",
-        "version": "4.6.5"
+        "version": "4.6.7"
       }
     }
   },

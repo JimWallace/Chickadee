@@ -27,7 +27,7 @@ updating kernel versions or config.
 file by URL and sha256. `scripts/build-jupyterlite.sh` never solves: it installs
 each environment from its lock (`scripts/create-kernel-prefix.py`) at the fixed
 path `/tmp/chickadee-xeus/envs/<name>`, so a rebuild changes a package only when
-a lock changes. Three things used to make every build differ, and each is fixed:
+a lock changes. Four things used to make every build differ, and each is fixed:
 
 - the install path, which conda writes into each kernel binary, was a random
   temporary directory (the "16 bytes" of `xpython.wasm`); it is now fixed;
@@ -35,7 +35,12 @@ a lock changes. Three things used to make every build differ, and each is fixed:
   `scripts/prune-kernel-packages.py` now writes every archive with neither;
 - the build's task database (`.jupyterlite.doit.db`) was kept between builds
   and, once the paths were fixed, made a second build skip tasks; the build now
-  runs where that database is new each time.
+  runs where that database is new each time;
+- since the runner image `ubuntu26/20261214.36`, the upstream build writes the
+  `packages` array of each `empack_env_meta.json` and the `resources` (logo)
+  map of each `kernel.json` in an order that changes from run to run (#3594). The
+  loader does not depend on either order, so `scripts/normalize-kernel-meta.py`
+  now sorts both after every other step that writes them.
 
 The JupyterLite toolchain is locked the same way: `Tools/jupyterlite/requirements.in`
 holds the pins people write, `requirements.txt` is compiled from it with a hash
@@ -348,6 +353,18 @@ and restoring its CSP allowances.
   loads `libR.so`. They are `application/octet-stream`, which no compression
   allowlist includes, so `KernelLibraryCompressionMiddleware` opts them in. A
   full `200` GET only: a `206` or a `HEAD` stays identity.
+
+**A native waitAsync can answer without a promise (#3437).** The coincident
+wait helper in the xeus extension always calls `.value.then` on the result of
+`Atomics.waitAsync`. A native waitAsync (Chromium, Firefox) returns
+`{async:false, value:"not-equal"}` with no promise when the worker answered
+before the main thread began to wait, so the kernel boot threw
+`S(...).value.then is not a function` and stayed in `kernel_starting`. It is a
+race; jupyterlite-core 0.8.8 made the chromium lifecycle probe hit it on every
+run. Stage 2 of `scripts/patch-waitasync-worker.py` maps a synchronous result
+to the helper's own resolved value, `verify-jupyterlite.sh` asserts it, and the
+xeus chunk cache-buster went from `ck1` to `ck2` so cached chunks are fetched
+again.
 
 **The waitAsync polyfill patch covers every extension, not one.**
 `scripts/patch-waitasync-worker.py` (was `patch-pyodide-waitasync-worker.py`)
