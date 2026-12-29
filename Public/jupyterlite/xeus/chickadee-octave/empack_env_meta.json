@@ -13,10 +13,10 @@
     },
     {
       "name": "narwhals",
-      "version": "2.29.0",
+      "version": "2.31.0",
       "build": "pyh5ded981_0",
-      "filename_stem": "narwhals-2.29.0-pyh5ded981_0",
-      "filename": "narwhals-2.29.0-pyh5ded981_0.tar.gz",
+      "filename_stem": "narwhals-2.31.0-pyh5ded981_0",
+      "filename": "narwhals-2.31.0-pyh5ded981_0.tar.gz",
       "channel": "https://repo.prefix.dev/conda-forge",
       "depends": [
         "python >=3.11",
@@ -48,23 +48,23 @@
     },
     {
       "name": "packaging",
-      "version": "26.3",
+      "version": "26.4",
       "build": "pyhc364b38_0",
-      "filename_stem": "packaging-26.3-pyhc364b38_0",
-      "filename": "packaging-26.3-pyhc364b38_0.tar.gz",
+      "filename_stem": "packaging-26.4-pyhc364b38_0",
+      "filename": "packaging-26.4-pyhc364b38_0.tar.gz",
       "channel": "https://repo.prefix.dev/conda-forge",
       "depends": [
-        "python >=3.9",
+        "python >=3.10",
         "python"
       ],
       "subdir": "noarch"
     },
     {
       "name": "plotly",
-      "version": "7.1.0",
+      "version": "7.3.0",
       "build": "pyhd8ed1ab_0",
-      "filename_stem": "plotly-7.1.0-pyhd8ed1ab_0",
-      "filename": "plotly-7.1.0-pyhd8ed1ab_0.tar.gz",
+      "filename_stem": "plotly-7.3.0-pyhd8ed1ab_0",
+      "filename": "plotly-7.3.0-pyhd8ed1ab_0.tar.gz",
       "channel": "https://repo.prefix.dev/conda-forge",
       "depends": [
         "narwhals >=1.15.1",

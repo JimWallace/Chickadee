@@ -196,10 +196,10 @@
    "manager": "conda",
    "platform": "emscripten-wasm32",
    "dependencies": {},
-   "url": "https://repo.prefix.dev/conda-forge/noarch/matplotlib-inline-0.2.2-pyhd8ed1ab_0.conda",
+   "url": "https://repo.prefix.dev/conda-forge/noarch/matplotlib-inline-0.2.2-pyh5ded981_1.conda",
    "hash": {
-    "md5": "9acc1c385be401d533ff70ef5b50dae6",
-    "sha256": "35b43d7343f74452307fd018a1cca92b8f68961ff8e2ab6a81ce0a703c9a3764"
+    "md5": "b7209abfe74a1b39387e397ff8eff635",
+    "sha256": "6e4aef3af1324a4003f6d74d9f79bd6112bb7d0ad6ee7b44661f42a77cd6f979"
    },
    "category": "main",
    "optional": false
@@ -234,14 +234,14 @@
   },
   {
    "name": "packaging",
-   "version": "26.3",
+   "version": "26.4",
    "manager": "conda",
    "platform": "emscripten-wasm32",
    "dependencies": {},
-   "url": "https://repo.prefix.dev/conda-forge/noarch/packaging-26.3-pyhc364b38_0.conda",
+   "url": "https://repo.prefix.dev/conda-forge/noarch/packaging-26.4-pyhc364b38_0.conda",
    "hash": {
-    "md5": "936687ed80f295a1f5dbcf8bd34c252c",
-    "sha256": "c432626b16768b8dab228bfb706f7060c2d462a21c516d240f68f2f902b5a044"
+    "md5": "df83250ef4f2a8c4ed3a3fea9f13f96f",
+    "sha256": "168392f26ecbcf0156efa425ac730d19466ccffad55b15cb90b7f19683b18a31"
    },
    "category": "main",
    "optional": false
@@ -346,14 +346,14 @@
   },
   {
    "name": "pygments",
-   "version": "2.21.0",
+   "version": "2.21.1",
    "manager": "conda",
    "platform": "emscripten-wasm32",
    "dependencies": {},
-   "url": "https://repo.prefix.dev/conda-forge/noarch/pygments-2.21.0-pyhcf101f3_0.conda",
+   "url": "https://repo.prefix.dev/conda-forge/noarch/pygments-2.21.1-pyh5ded981_0.conda",
    "hash": {
-    "md5": "2882dee445dfa45b0c5afce3ffb7730a",
-    "sha256": "f5f015ff1bc3e1b7fc08eee096b1865234189ae0b82bebdb86a5369116e42fa0"
+    "md5": "3d05314dab77426ef73571c3889e482e",
+    "sha256": "b62cd638f5c5f82397a3bcac27abdbd05558ac6618bca505556a62ea75144d55"
    },
    "category": "main",
    "optional": false
@@ -388,14 +388,14 @@
   },
   {
    "name": "pyparsing",
-   "version": "3.3.3",
+   "version": "3.3.4",
    "manager": "conda",
    "platform": "emscripten-wasm32",
    "dependencies": {},
-   "url": "https://repo.prefix.dev/conda-forge/noarch/pyparsing-3.3.3-pyh5ded981_0.conda",
+   "url": "https://repo.prefix.dev/conda-forge/noarch/pyparsing-3.3.4-pyh5ded981_0.conda",
    "hash": {
-    "md5": "8bf43ae1312e9b966063459e04c20fa7",
-    "sha256": "dc10d64d4b9a1310083b2f563416ab45560ee2a04fd6baab40f223f2b1ab37bc"
+    "md5": "a06fbda6db5355ad9a32b5701b5bb47f",
+    "sha256": "9c40df09ef151f81942a09d81a200c1155f13656bf68de376f90b445c0c1ec35"
    },
    "category": "main",
    "optional": false
