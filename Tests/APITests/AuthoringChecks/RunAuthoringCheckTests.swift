@@ -57,6 +57,23 @@ import Testing
         #expect(findings[1].message.contains("could not be read"))
     }
 
+    @Test func variantFailureSkipsAPendingVariantAndListsEveryOutcomeThatDidNotPass() throws {
+        var snapshot = AuthoringSnapshot(manifest: try manifest(twoTests))
+        snapshot.variants = [
+            .init(
+                variantIndex: 0, seedHex: "aa", status: ValidationVariant.Status.pending,
+                run: run([outcome("test_a", .fail)])),
+            .init(
+                variantIndex: 1, seedHex: "bb", status: ValidationVariant.Status.failed,
+                run: run([outcome("test_a", .error), outcome("test_b", .timeout), outcome("test_c", .pass)])),
+        ]
+        let findings = VariantFailureCheck().findings(in: snapshot)
+        #expect(findings.map(\.checkID) == ["validation.variantFailed"])
+        #expect(findings.map(\.severity) == [.error])
+        #expect(findings.map(\.location) == [.assignment])
+        #expect(findings.first?.message.hasSuffix("Failing: test_a, test_b.") == true)
+    }
+
     // MARK: - starter.passesGradedTest
 
     @Test func starterPassReportsOnlyGradedTestsTheSolutionAlsoPasses() throws {
@@ -79,6 +96,32 @@ import Testing
         let findings = StarterPassesCheck().findings(in: snapshot)
         #expect(findings.map(\.location) == [.suiteItem("test_a.py")])
         #expect(findings.first?.message.contains("2 points") == true)
+    }
+
+    @Test func starterPassNamesTheTestAndIgnoresAnErrorATimeoutAndAMissingOutcome() throws {
+        let manifest = try manifest(
+            """
+            {"schemaVersion":1,"testSuites":[\
+            {"tier":"public","script":"test_a.py","points":2,"name":"Part A"},\
+            {"tier":"public","script":"test_b.py","points":1},\
+            {"tier":"public","script":"test_c.py","points":1},\
+            {"tier":"public","script":"test_d.py","points":1}\
+            ],"timeLimitSeconds":10}
+            """)
+        var snapshot = AuthoringSnapshot(manifest: manifest)
+        snapshot.starterRun = run([outcome("test_a", .pass), outcome("test_b", .error), outcome("test_c", .timeout)])
+        snapshot.solutionRun = run([
+            outcome("test_a", .pass), outcome("test_b", .pass), outcome("test_c", .pass), outcome("test_d", .pass),
+        ])
+        let findings = StarterPassesCheck().findings(in: snapshot)
+        #expect(findings.map(\.location) == [.suiteItem("test_a.py")])
+        #expect(findings.map(\.checkID) == ["starter.passesGradedTest"])
+        #expect(findings.map(\.severity) == [.warning])
+        let finding = try #require(findings.first)
+        #expect(
+            finding.message
+                == "Part A passes on the unmodified starter notebook, so it awards 2 points for no work.")
+        #expect(finding.suggestedFix?.hasPrefix("Make the test check what the student must write") == true)
     }
 
     @Test func aStarterThatDidNotRunSaysNothing() throws {
@@ -133,6 +176,33 @@ import Testing
         #expect(findings[1].message.contains("ZeroDivisionError"))
     }
 
+    @Test func expressionErrorsKeepTheFirstSeenOrderAndTheWholeError() throws {
+        // Two errors that share a prefix are two findings. The smaller group
+        // comes first because its error was seen first, and the fix names the
+        // first seed of each group.
+        var snapshot = AuthoringSnapshot(manifest: try manifest(twoTests))
+        snapshot.seedEvaluations = [
+            .init(seedHex: "s0", error: "NameError: y"),
+            .init(seedHex: "s1", error: "NameError: x"),
+            .init(seedHex: "s2", error: "NameError: x"),
+            .init(seedHex: "s3", error: nil),
+        ]
+        let findings = ExpressionErrorCheck().findings(in: snapshot)
+        #expect(findings.map(\.checkID) == ["personalization.expressionError", "personalization.expressionError"])
+        #expect(findings.map(\.severity) == [.error, .error])
+        #expect(findings.map(\.location) == [.assignment, .assignment])
+        #expect(
+            findings.map(\.message) == [
+                "The per-student expressions fail for 1 of 4 validation seeds: NameError: y",
+                "The per-student expressions fail for 2 of 4 validation seeds: NameError: x",
+            ])
+        #expect(
+            findings.map(\.suggestedFix) == [
+                "Call preview_personalization with seedHex s0 to reproduce it.",
+                "Call preview_personalization with seedHex s1 to reproduce it.",
+            ])
+    }
+
     // MARK: - timing.margin
 
     @Test func timingMarginUsesTheEntryLimitThenTheAssignmentLimit() throws {
@@ -143,6 +213,21 @@ import Testing
         #expect(findings.map(\.location) == [.suiteItem("test_a.py")])
         #expect(findings.first?.message.contains("6.0 s of the 10 s limit on Part A") == true)
         #expect(findings.first?.suggestedFix?.contains("at least 12 s") == true)
+    }
+
+    @Test func timingMarginReadsTheEntryLimitAndReportsOnlyOverHalf() throws {
+        var snapshot = AuthoringSnapshot(manifest: try manifest(twoTests))
+        // test_a: exactly half of the assignment's 10 s, which is not over half.
+        // test_b: 2.14 s of its own 4 s, which is over half of 4 s but not of 10 s.
+        snapshot.solutionRun = run([outcome("test_a", .pass, ms: 5000), outcome("test_b", .pass, ms: 2140)])
+        let findings = TimingMarginCheck().findings(in: snapshot)
+        #expect(findings.map(\.location) == [.suiteItem("test_b.py")])
+        let finding = try #require(findings.first)
+        #expect(finding.checkID == "timing.margin")
+        #expect(finding.severity == .warning)
+        #expect(finding.message.contains("took 2.1 s of the 4 s limit on test_b.py,"))
+        // 2.14 s at a margin of one half asks for 4.28 s, rounded up.
+        #expect(finding.suggestedFix == "Raise the time limit to at least 5 s, or make the test faster.")
     }
 
     @Test func timingMarginIgnoresATimedOutTest() throws {
@@ -167,6 +252,34 @@ import Testing
         var noActivity = AuthoringSnapshot(manifest: try manifest(twoTests))
         noActivity.solutionRun = run([outcome("test_a", .pass)])
         #expect(MissingMetricCheck().findings(in: noActivity).isEmpty)
+    }
+
+    @Test func missingMetricNamesTheActivityAndNeedsOneMetricInARunThatRanTests() throws {
+        let suite =
+            #"{"schemaVersion":1,"testSuites":[{"tier":"public","script":"test_a.py"},"#
+            + #"{"tier":"public","script":"test_b.py"}],"timeLimitSeconds":10,"activity":{"kind":"#
+        var snapshot = AuthoringSnapshot(
+            manifest: try manifest(suite + #""kingOfTheHill","leaderboardVisibility":"visible"}}"#))
+        snapshot.solutionRun = run([outcome("test_a", .pass), outcome("test_b", .fail)])
+        let finding = try #require(MissingMetricCheck().findings(in: snapshot).first)
+        #expect(finding.severity == .warning)
+        #expect(finding.location == .assignment)
+        #expect(finding.message.hasPrefix("The Beat the champion activity ranks on a leaderboard"))
+        #expect(finding.suggestedFix == "Have the ranking test print a JSON last line with a numeric \"metric\".")
+
+        // One test that reports a metric is enough for a ranking position.
+        snapshot.solutionRun = run([outcome("test_a", .pass), outcome("test_b", .pass, metric: 2)])
+        #expect(MissingMetricCheck().findings(in: snapshot).isEmpty)
+
+        // A run with no outcomes tells nothing about the metric.
+        snapshot.solutionRun = run([])
+        #expect(MissingMetricCheck().findings(in: snapshot).isEmpty)
+
+        // Standings rank on wins, not on a metric.
+        var standings = AuthoringSnapshot(
+            manifest: try manifest(suite + #""roundRobin","leaderboardVisibility":"visible"}}"#))
+        standings.solutionRun = run([outcome("test_a", .pass)])
+        #expect(MissingMetricCheck().findings(in: standings).isEmpty)
     }
 
     // MARK: - The outcome join

@@ -363,6 +363,22 @@ import VaporTesting
         }
     }
 
+    /// A notebook path that names no file on disk is the same degraded state:
+    /// the snapshot records no notebook and does not fail.
+    @Test func aMissingNotebookSnapshotsWithNoNotebookHash() async throws {
+        try await withApp(app) { app in
+            let fx = try await fixture(app)
+            try FileManager.default.removeItem(atPath: try #require(fx.setup.notebookPath))
+
+            #expect(try await record(app, fx.setup) == .recorded(version: 1))
+            let setupID = try #require(fx.setup.id)
+            let version = try #require(
+                try await AssignmentVersionStore.newestVersion(setupID: setupID, on: app.db))
+            #expect(version.notebookHash == nil)
+            #expect(version.decodedFileMap().keys.contains("publictest_a.py"))
+        }
+    }
+
     /// A valid but EMPTY setup zip is a legitimate state — a from-scratch
     /// assignment starts with one, and so does a suite whose last script was
     /// deleted. `unzip` exits non-zero on such an archive, which used to make

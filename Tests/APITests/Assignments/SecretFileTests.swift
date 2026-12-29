@@ -71,4 +71,19 @@ import Testing
         #expect(third == "generated-2")
         #expect(try permissions() == 0o600)
     }
+
+    // Kills a loadOrCreateText that returns the stored text trimmed (mutation
+    // batch 88). The blank check trims, but the value it returns must not: a
+    // PEM key ends with a newline, and the caller gets the file as written.
+    @Test func loadOrCreateTextReturnsAStoredSecretUnchanged() throws {
+        try Data("stored-key\n".utf8).write(to: URL(fileURLWithPath: path))
+        var generated = false
+        let text = try SecretFile.loadOrCreateText(path: path) {
+            generated = true
+            return "fresh"
+        }
+        #expect(text == "stored-key\n")
+        #expect(!generated)
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "stored-key\n")
+    }
 }

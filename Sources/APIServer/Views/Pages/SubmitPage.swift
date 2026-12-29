@@ -26,6 +26,9 @@ struct SubmitPage: HTML {
     var datasets: [SubmitDatasetLink] = []
     /// The course Data page, when a dataset here is in the course library.
     var dataPageHref: String?
+    /// True when the assignment no longer accepts a submission from this
+    /// viewer: the page shows a banner in place of the form.
+    var isClosed = false
 
     var body: some HTML {
         BaseLayout(title: "Submit to \(assignmentTitle)", page: page) {
@@ -56,8 +59,12 @@ struct SubmitPage: HTML {
             if !datasets.isEmpty {
                 datasetLine
             }
-            uploadForm
-            if let githubSubmitURL {
+            if isClosed {
+                FlashBanner(.warning) { "This assignment is closed and no longer accepts submissions." }
+            } else {
+                uploadForm
+            }
+            if !isClosed, let githubSubmitURL {
                 p(.class("section-note")) {
                     "You can also "
                     a(.href(githubSubmitURL)) { "submit a commit from GitHub" }

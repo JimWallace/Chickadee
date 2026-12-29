@@ -231,6 +231,53 @@ import VaporTesting
         }
     }
 
+    @Test func updateRefusesAFileThatWasNotAttachedFromTheLibrary() async throws {
+        try await withApp(app) { app in
+            let fx = try await fixture(code: "ATT20")
+            await #expect(throws: CourseDatasetError.notAttached("notes.csv")) {
+                try await CourseDatasetService.updateAttachment(
+                    file: "notes.csv", in: fx.setup, to: 2, testSetupsDirectory: self.directory, on: app.db)
+            }
+            #expect(await self.zipText(fx.setup, "notes.csv") == "id,score\n1,4\n2,5\n")
+        }
+    }
+
+    @Test func updateRefusesOnceTheDatasetIsDeleted() async throws {
+        try await withApp(app) { app in
+            let fx = try await fixture(code: "ATT21")
+            try await CourseDatasetService.attach(
+                fx.dataset, to: fx.setup, request: request(), testSetupsDirectory: directory, on: app.db)
+            // `delete` refuses a dataset in use, so remove the rows directly:
+            // the state a delete that raced the attach leaves behind.
+            try await APICourseDatasetVersion.query(on: app.db)
+                .filter(\.$datasetID == fx.dataset.requireID()).delete()
+            try await fx.dataset.delete(on: app.db)
+            let setup = try await reload(fx.setup)
+            await #expect(throws: CourseDatasetError.datasetGone) {
+                try await CourseDatasetService.updateAttachment(
+                    file: "cases.csv", in: setup, to: nil, testSetupsDirectory: self.directory, on: app.db)
+            }
+            #expect(await self.zipText(setup, "cases.csv") == self.versionOne)
+        }
+    }
+
+    @Test func updateRefusesAVersionTheDatasetDoesNotHave() async throws {
+        try await withApp(app) { app in
+            let fx = try await fixture(code: "ATT22")
+            try await CourseDatasetService.attach(
+                fx.dataset, to: fx.setup, request: request(), testSetupsDirectory: directory, on: app.db)
+            let setup = try await reload(fx.setup)
+            await #expect(throws: CourseDatasetError.unknownVersion(9)) {
+                try await CourseDatasetService.updateAttachment(
+                    file: "cases.csv", in: setup, to: 9, testSetupsDirectory: self.directory, on: app.db)
+            }
+            #expect(await self.zipText(setup, "cases.csv") == self.versionOne)
+            #expect(
+                try await self.reload(setup).decodedManifest()?.libraryAttachment(for: "cases.csv")?.source?.version
+                    == 1)
+        }
+    }
+
     // MARK: - Detach
 
     @Test func detachKeepsTheFileAndTheSample() async throws {
@@ -318,6 +365,21 @@ import VaporTesting
                     dataset: .init(name: "T", slug: "t", description: nil, provenance: nil, licence: nil),
                     testSetupsDirectory: self.directory, on: app.db)
             }
+        }
+    }
+
+    /// A support-file name that the setup zip does not hold has no bytes to
+    /// promote. Nothing is created in the library.
+    @Test func promoteRefusesAFileTheZipDoesNotHold() async throws {
+        try await withApp(app) { app in
+            let fx = try await fixture(code: "ATT23")
+            await #expect(throws: CourseDatasetError.unreadableFile("missing.csv")) {
+                _ = try await CourseDatasetService.promote(
+                    file: "missing.csv", from: fx.setup,
+                    dataset: .init(name: "Missing", slug: "missing", description: nil, provenance: nil, licence: nil),
+                    testSetupsDirectory: self.directory, on: app.db)
+            }
+            #expect(try await CourseDatasetService.find(courseID: fx.courseID, slug: "missing", on: app.db) == nil)
         }
     }
 

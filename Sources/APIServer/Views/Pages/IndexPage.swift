@@ -17,8 +17,6 @@ struct IndexPage: HTML {
     let hasAny: Bool
     /// "Slip days: 1 of 2 remaining." under the heading; nil hides the line.
     let slipDaySummary: String?
-    /// The course Data page, when the active course has a published dataset.
-    var dataPageHref: String?
     /// The kernels `kernel-prewarm.js` warms in the browser cache: those the
     /// page's open notebook assignments boot. Empty renders no warm script.
     var kernelPrewarm: [KernelAssetList] = []
@@ -34,9 +32,6 @@ struct IndexPage: HTML {
                 div(.class("chip-row")) {
                     span(.class("chip")) { slipDaySummary }
                 }
-            }
-            if let dataPageHref {
-                p { a(.href(dataPageHref)) { "Course data" } }
             }
             if !hasAny {
                 if activeCourse != nil {

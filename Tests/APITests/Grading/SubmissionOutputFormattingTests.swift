@@ -58,6 +58,15 @@ import Testing
         #expect(formattedShortResult(from: "42", status: .fail) == "42")
     }
 
+    /// A JSON object with no summary key, or whose summary key holds no
+    /// text, yields no summary, so the trimmed output is shown as it is. The
+    /// scalar case above parses only where JSON fragments are allowed; an
+    /// object parses on every platform.
+    @Test(arguments: [#"{"count": 3}"#, #"{"message": 3, "status": [false]}"#])
+    func aJSONObjectWithNoSummaryTextIsShownVerbatim(_ raw: String) {
+        #expect(formattedShortResult(from: " \(raw)\n", status: .fail) == raw)
+    }
+
     @Test func aSummaryInsideALabelledSectionIsExtracted() {
         let raw = "stdout:\n{\"message\": \"bad input\"}"
         #expect(formattedShortResult(from: raw, status: .fail) == "bad input")
@@ -111,6 +120,13 @@ import Testing
         #expect(formattedDetailedOutput(primary: "7", fallback: nil, status: .fail) == "7")
     }
 
+    /// A JSON object that holds neither a traceback nor a message key is
+    /// shown as it is, not dropped.
+    @Test(arguments: [#"{"count": 3}"#, #"{"error": 5, "detail": [true]}"#])
+    func aJSONObjectWithNoMessageIsShownVerbatim(_ raw: String) {
+        #expect(formattedDetailedOutput(primary: raw, fallback: nil, status: .error) == raw)
+    }
+
     @Test func theSectionWithATracebackWins() {
         let raw = "stdout:\nhello\n\nstderr:\nTraceback (most recent call last):\nboom"
         #expect(
@@ -136,6 +152,14 @@ import Testing
         #expect(formattedPassingDetailedOutput(primary: "stderr:\nwarn\n\nstdout:\nout") == "out")
         #expect(formattedPassingDetailedOutput(primary: "stderr:\nwarn") == "warn")
         #expect(formattedPassingDetailedOutput(primary: "  just text ") == "just text")
+    }
+
+    /// A section that another section follows ends at that section. A mutation
+    /// run (2026-12-05) swapped the ternary on that return, so a non-empty
+    /// section before another read as nil. The other passing case puts
+    /// `stdout` last, where a second return reads it, so it did not fail.
+    @Test func aSectionFollowedByAnotherIsRead() {
+        #expect(formattedPassingDetailedOutput(primary: "stdout:\nout\n\nstderr:\nwarn") == "out")
     }
 
     // MARK: - inferredRawSubmissionExtension

@@ -161,6 +161,7 @@ updates:
       - "/Tools/browser-grading-smoke"
       - "/Tools/visual-regression"
       - "/Tools/vendor"
+      - "/Tools/mcp-conformance"
     schedule:
       interval: "weekly"
       day: "monday"

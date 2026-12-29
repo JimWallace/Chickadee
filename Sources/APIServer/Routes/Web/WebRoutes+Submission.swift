@@ -154,8 +154,11 @@ extension WebRoutes {
         // Mirror the notebook page's closed-assignment gate: a student who has
         // never opened this (now-closed) upload-mode assignment is sent to
         // their dashboard rather than shown an upload form they cannot submit.
+        // One who did open it sees the page with a banner and no form, because
+        // the POST would refuse the upload (UI audit #3424, finding 4).
+        var isClosed = false
         if let userID = user.id, let assignment {
-            let isClosed = !(try await isAssignmentEffectivelyOpen(assignment, for: user, req: req))
+            isClosed = !(try await isAssignmentEffectivelyOpen(assignment, for: user, req: req))
             if let redirect = try await req.closedAssignmentRedirect(
                 user: user, userID: userID, assignment: assignment, isClosed: isClosed)
             {
@@ -191,7 +194,8 @@ extension WebRoutes {
                 githubSubmitURL: githubSubmitURL,
                 aiFeedbackNotice: aiFeedbackNotice,
                 datasets: (manifest?.datasets ?? []).map { SubmitDatasetLink(spec: $0, setupID: setupID) },
-                dataPageHref: dataPageHref
+                dataPageHref: dataPageHref,
+                isClosed: isClosed
             )
         }.encodeResponse(for: req)
     }

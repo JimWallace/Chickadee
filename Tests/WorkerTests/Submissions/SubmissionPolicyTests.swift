@@ -182,6 +182,41 @@ import Testing
                 atPath: dir.appendingPathComponent("lab.\(sourceExtension)").path))
     }
 
+    /// A student's notebook that cannot be read from disk at all (here a
+    /// directory with the notebook's name, which fails as root too) is the
+    /// same actionable error as a corrupt one, and it names the file.
+    @Test func anUnreadableStudentNotebookIsAnActionableError() throws {
+        let dir = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("lab.ipynb"), withIntermediateDirectories: false)
+
+        #expect {
+            try extractNotebooksToCode(in: dir, forcedLanguage: .python, studentNotebookName: "lab.ipynb")
+        } throws: { error in
+            guard case SubmissionNormalizationError.invalidNotebookJSON(let filename) = error else { return false }
+            return filename == "lab.ipynb"
+        }
+    }
+
+    /// An unreadable notebook that is not the student's is skipped: the job
+    /// goes on, and the student's own notebook still extracts.
+    @Test func anUnreadableHelperNotebookIsSkipped() throws {
+        let dir = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try FileManager.default.createDirectory(
+            at: dir.appendingPathComponent("reference.ipynb"), withIntermediateDirectories: false)
+        try Self.notebookData(
+            cells: [["cell_type": "code", "source": "x = 1"]], kernel: "python3"
+        ).write(to: dir.appendingPathComponent("lab.ipynb"))
+
+        _ = try extractNotebooksToCode(in: dir, forcedLanguage: .python, studentNotebookName: "lab.ipynb")
+        #expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("lab.py").path))
+        #expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("reference.py").path))
+    }
+
     /// Without a named student notebook — every existing caller — behaviour is
     /// exactly as before: lenient, no throwing. This is what keeps the change
     /// scoped to the job path that actually knows whose file it is.

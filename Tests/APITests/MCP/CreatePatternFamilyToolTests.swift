@@ -1,6 +1,7 @@
 // Tests for CreatePatternFamilyTool (creating a brand-new pattern family),
 // backed by a real test database.
 
+import ChickadeeTestSupport
 import Core
 import Fluent
 import Foundation
@@ -348,6 +349,56 @@ import Vapor
             #expect(detail == "case '01': \(expected).")
             let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
             #expect(await buildSuitePayload(fromManifest: setup.manifest).items.isEmpty, "nothing was saved")
+        }
+    }
+
+    /// Arrays of the right length are kept, entry for entry.
+    @Test func parallelArraysOfTheRightLengthAreStored() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            _ = try await CreatePatternFamilyTool().execute(
+                CreatePatternFamilyTool.Input(
+                    assignmentPublicID: assignment.publicID, id: "par", name: "Par",
+                    kind: "boundary_equality", function: "f", paramNames: ["x", "y"],
+                    cases: [
+                        CreatePatternFamilyTool.CaseInput(
+                            key: "01", args: [.int(1), .int(2)], expected: .int(3),
+                            argsProvided: [true, true])
+                    ]),
+                mcpContext(app))
+            let family = try await reloadFamily(assignment, id: "par", on: app.db)
+            let only = try #require(family.cases.first)
+            #expect(only.argsProvided == [true, true])
+            #expect(only.argVarRefs == [nil, nil])
+        }
+    }
+
+    /// The input checks that run before the assignment is read: a blank
+    /// family id, no cases, and a blank or repeated case key.
+    @Test(
+        arguments: [
+            ("  ", ["01"], "Family id must not be empty."),
+            ("fam", [], "Provide at least one case."),
+            ("fam", ["01", " "], "A case key must not be empty."),
+            ("fam", ["01", "01 "], "Duplicate case key \"01\"."),
+        ] as [(String, [String], String)])
+    func malformedInputIsRefusedByName(id: String, keys: [String], detail expected: String) async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await CreatePatternFamilyTool().execute(
+                    CreatePatternFamilyTool.Input(
+                        assignmentPublicID: assignment.publicID, id: id, name: "Fam",
+                        kind: "boundary_equality", function: "f", paramNames: ["x"],
+                        cases: keys.map {
+                            CreatePatternFamilyTool.CaseInput(key: $0, args: [.int(1)], expected: .int(1))
+                        }),
+                    mcpContext(app))
+            }
+            guard case .invalidArguments(let detail) = error else {
+                throw IssueRecorded("expected invalidArguments, got \(String(describing: error))")
+            }
+            #expect(detail == expected)
         }
     }
 

@@ -7,6 +7,7 @@
 import Core
 import Fluent
 import Foundation
+import SQLKit
 import Testing
 import Vapor
 
@@ -100,6 +101,59 @@ import Vapor
         }
     }
 
+    /// A validation run on the student's account is not their graded work,
+    /// and an assignment they never submitted to is not part of their
+    /// history, so neither changes the fingerprint.
+    @Test func staffWorkAndOtherAssignmentsLeaveTheFingerprint() async throws {
+        try await withTestApp { app in
+            let student = try await makeTestUser(on: app, username: "wgc_scope").requireID()
+            try await gradeFullMarks("wgc_s1", setupID: "wgc_scope_lab", userID: student, on: app)
+            _ = try await wrInsertSetup(id: "wgc_scope_other", on: app)
+            let other = try await wrInsertAssignment(
+                testSetupID: "wgc_scope_other", title: "Lab other", isOpen: true, on: app)
+            let before = try #require(try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db))
+
+            // A validation run on the student's own assignment.
+            let validation = APISubmission(
+                id: "wgc_v1", testSetupID: "wgc_scope_lab", zipPath: app.submissionsDirectory + "wgc_v1.py",
+                attemptNumber: 1, status: "complete", userID: student, kind: APISubmission.Kind.validation)
+            try await validation.save(on: app.db)
+            _ = try await wrInsertResult(
+                submissionID: "wgc_v1", outcomes: [wrMakeOutcome(name: "test0.sh", status: .pass)], on: app)
+            #expect(try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db) == before)
+
+            // An edit to the assignment the student never submitted to.
+            other.dueAt = Date().addingTimeInterval(7 * 24 * 3600)
+            try await other.save(on: app.db)
+            #expect(try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db) == before)
+        }
+    }
+
+    /// `latest` is the newest receipt time, not the oldest, so a result
+    /// that replaces a deleted one changes the fingerprint even when the
+    /// count stays the same.
+    @Test func theFingerprintCarriesTheNewestReceiptTime() async throws {
+        try await withTestApp { app in
+            let student = try await makeTestUser(on: app, username: "wgc_newest").requireID()
+            try await gradeFullMarks("wgc_n1", setupID: "wgc_newest_lab", userID: student, on: app)
+            try await gradeFullMarks("wgc_n2", setupID: "wgc_newest_lab", userID: student, on: app)
+            let sql = try #require(app.db as? any SQLDatabase)
+            try await sql.raw(
+                """
+                UPDATE \(unsafeRaw: APIResult.schema) SET received_at = now() - interval '1 hour'
+                WHERE submission_id = 'wgc_n1'
+                """
+            ).run()
+
+            let newest = try #require(
+                try await APIResult.query(on: app.db).filter(\.$submissionID == "wgc_n2").first()?.receivedAt)
+            let fingerprint = try #require(try await WardrobeUnlockStore.gradedFingerprint(for: student, on: app.db))
+            let latest = try #require(fingerprint.latest)
+            #expect(fingerprint.count == 2)
+            #expect(abs(latest.timeIntervalSince(newest)) < 1)
+        }
+    }
+
     @Test func theMapIsBounded() async {
         let checks = WardrobeGrantChecks(capacity: 2)
         let fingerprint = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
@@ -108,5 +162,54 @@ import Vapor
         await checks.recordComplete(UUID(), fingerprint)
         await checks.recordComplete(UUID(), fingerprint)
         #expect(await !checks.isUnchanged(first, fingerprint), "reaching the capacity clears the map")
+    }
+
+    @Test func belowTheCapacityEveryFingerprintIsKept() async {
+        let checks = WardrobeGrantChecks(capacity: 3)
+        let fingerprint = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
+        let first = UUID()
+        let second = UUID()
+        await checks.recordComplete(first, fingerprint)
+        await checks.recordComplete(second, fingerprint)
+        #expect(await checks.isUnchanged(first, fingerprint), "below the capacity no entry is cleared")
+        #expect(await checks.isUnchanged(second, fingerprint))
+    }
+
+    // MARK: - Mutation survivors
+
+    /// A new grant for a student who is already in a full map replaces that
+    /// student's fingerprint and clears nothing else.
+    @Test func aStudentAlreadyInAFullMapDoesNotClearIt() async {
+        let checks = WardrobeGrantChecks(capacity: 2)
+        let old = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
+        let new = WardrobeGradedFingerprint(count: 2, latest: nil, assignments: nil)
+        let first = UUID()
+        let second = UUID()
+        await checks.recordComplete(first, old)
+        await checks.recordComplete(second, old)
+        await checks.recordComplete(first, new)
+        #expect(await checks.isUnchanged(second, old), "a known student does not clear the map")
+        #expect(await checks.isUnchanged(first, new))
+        #expect(await !checks.isUnchanged(first, old))
+    }
+
+    /// The default capacity is large: many students keep their fingerprints.
+    @Test func theDefaultCapacityKeepsManyStudents() async {
+        let checks = WardrobeGrantChecks()
+        let fingerprint = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
+        let students = (0..<100).map { _ in UUID() }
+        for student in students { await checks.recordComplete(student, fingerprint) }
+        for student in students { #expect(await checks.isUnchanged(student, fingerprint)) }
+    }
+
+    /// The application keeps one map for all requests, so a grant recorded
+    /// on one request is known on the next one.
+    @Test func theApplicationKeepsOneMapForAllRequests() async throws {
+        try await withApp(try await Application.make(.testing)) { app in
+            let student = UUID()
+            let fingerprint = WardrobeGradedFingerprint(count: 1, latest: nil, assignments: nil)
+            await app.wardrobeGrantChecks.recordComplete(student, fingerprint)
+            #expect(await app.wardrobeGrantChecks.isUnchanged(student, fingerprint))
+        }
     }
 }

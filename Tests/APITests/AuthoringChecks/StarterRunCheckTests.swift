@@ -67,6 +67,15 @@ import Testing
         #expect(StarterDidNotRunCheck().findings(in: ran).isEmpty)
     }
 
+    @Test func aStarterThatDidNotRunIsAnAssignmentWarningWithAFix() throws {
+        let snapshot = try snapshot(starter: run([]))
+        let finding = try #require(StarterDidNotRunCheck().findings(in: snapshot).first)
+        #expect(finding.severity == .warning)
+        #expect(finding.location == .assignment)
+        #expect(finding.message.contains("did not run against the suite: no test ran. "))
+        #expect(finding.suggestedFix?.hasPrefix("Make the starter notebook build as handed out.") == true)
+    }
+
     // MARK: - starter.errorsInsteadOfFails
 
     @Test func gradedTestsThatErrorOnTheStarterAreListedOnce() throws {
@@ -80,9 +89,30 @@ import Testing
         #expect(findings.first?.message.contains(": Mean.") == true)
     }
 
+    @Test func severalErroringTestsShareOneFindingAndAnUnnamedTestIsNamedByItsScript() throws {
+        let snapshot = try snapshot(
+            starter: run([outcome("test_a", .error), outcome("test_b", .error), outcome("test_c", .fail)]))
+        let findings = StarterErrorCheck().findings(in: snapshot)
+        #expect(findings.map(\.checkID) == ["starter.errorsInsteadOfFails"])
+        #expect(findings.map(\.location) == [.assignment])
+        #expect(findings.first?.message.hasPrefix("2 graded tests report an error") == true)
+        #expect(findings.first?.message.contains("starter: Mean, test_b.py. A student") == true)
+        #expect(findings.first?.suggestedFix?.hasPrefix("Give the starter a stub") == true)
+    }
+
     @Test func aTestTheSolutionFailsIsNotListed() throws {
         var snapshot = try snapshot(starter: run([outcome("test_a", .error), outcome("test_b", .fail)]))
         snapshot.solutionRun = run([outcome("test_a", .fail), outcome("test_b", .pass)])
+        #expect(StarterErrorCheck().findings(in: snapshot).isEmpty)
+    }
+
+    @Test func aTestTheSolutionDidNotPassOrRunIsNotListed() throws {
+        let starter = run([outcome("test_a", .error), outcome("test_b", .error), outcome("test_c", .fail)])
+        var snapshot = try snapshot(starter: starter)
+        // test_a errors on the solution, and the solution never ran test_b.
+        snapshot.solutionRun = run([outcome("test_a", .error)])
+        #expect(StarterErrorCheck().findings(in: snapshot).isEmpty)
+        snapshot.solutionRun = nil
         #expect(StarterErrorCheck().findings(in: snapshot).isEmpty)
     }
 }

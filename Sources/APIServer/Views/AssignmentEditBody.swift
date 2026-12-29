@@ -13,7 +13,7 @@
 // re-renders the pane instead. The attribute is unconditional: the script is
 // not loaded on the standalone page, so it is inert there.
 //
-// Several forms live outside the multipart Save & Validate form on purpose:
+// Several forms live outside the multipart Save & validate form on purpose:
 // a browser strips a nested form, and each of them persists through its own
 // endpoint, so it neither closes nor re-validates the assignment.
 
@@ -142,7 +142,7 @@ private struct EditTitlebar: HTML {
                         .custom(name: "aria-describedby", value: "suite-live-save-note"),
                         .title("Save the name, due date and notebooks, then re-validate")
                     ) {
-                        "Save & Validate"
+                        "Save & validate"
                     }
                     // Absent in the workbench pane: the pane must not link to
                     // the surface that contains it.
@@ -208,7 +208,7 @@ private struct EditHeaderFields: HTML {
                 input(.class("form-input"), .type(.datetimeLocal), .name("dueAt"), .id("dueAt"), .value(edit.dueAt))
                 " "
             }
-            " "
+            TimeZoneNote()
             label(.class("form-label field-gap")) {
                 "Language "
                 select(.class("form-input"), .name("assignmentLanguage"), .id("assignmentLanguageSelect")) {
@@ -298,7 +298,7 @@ private struct EditFilesBlock: HTML {
                     tr {
                         th { "Name" }
                         th { "File" }
-                        th(.class("time")) { "Action" }
+                        th(.class("time")) { "Actions" }
                     }
                 }
                 tbody {
@@ -392,7 +392,7 @@ private struct EditDatasetsBlock: HTML {
                         tr {
                             th { "Dataset" }
                             th { "File" }
-                            th(.class("time")) { "Action" }
+                            th(.class("time")) { "Actions" }
                         }
                     }
                     tbody {
@@ -483,7 +483,11 @@ private struct EditActivityBlock: HTML {
                         .value(activity.windowClosesAtLocal))
                     " "
                 }
-                p(.class("field-note field-note--muted")) { "Submissions outside these times are refused." }
+                // One note for the pair: the zone joins the refusal sentence
+                // instead of a TimeZoneNote above it.
+                p(.class("field-note field-note--muted")) {
+                    "Submissions outside these times (America/Toronto) are refused."
+                }
                 button(.class("btn action-btn"), .type(.submit)) { "Save session settings" }
             }
         }

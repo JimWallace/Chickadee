@@ -12,7 +12,8 @@ import Testing
 
 @testable import APIServer
 
-@Suite struct SupportFilePartitionRowTests {
+/// A time limit, because the row-builder test zips a setup.
+@Suite(.timeLimit(.minutes(2))) struct SupportFilePartitionRowTests {
 
     private func row(partCount: Int?) -> EditableSuiteRow {
         EditableSuiteRow(
@@ -73,6 +74,15 @@ import Testing
         #expect(try openingTag(of: "js-dataset-partition-note", in: html).contains("hidden"))
         #expect(html.contains("Per-student data"))
         #expect(!(try openingTag(of: "js-dataset-toggle", in: html)).contains("disabled"))
+    }
+
+    /// A row is a partition exactly when it carries a part count, so a sampled
+    /// row has a delivery note and a partition row has none. A mutation run
+    /// (2026-12-05) flipped `datasetPartCount != nil` to `==`, which swapped
+    /// the two, and the tests above read only the HTML class of the note.
+    @Test func onlyASampledRowHasADeliveryNote() {
+        #expect(row(partCount: nil).datasetDeliveryNoteText == "One copy per student.")
+        #expect(row(partCount: 4).datasetDeliveryNoteText.isEmpty)
     }
 
     /// The upload page names a student's file by what they hold.

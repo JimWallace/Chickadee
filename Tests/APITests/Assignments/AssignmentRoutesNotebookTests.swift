@@ -245,6 +245,82 @@ import VaporTesting
 
         }
     }
+
+    @Test func resetStudentNotebookRejectsAMalformedStudentID() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            try await arInsertSetup(id: "setup_reset_malformed", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_reset_malformed", title: "Lab", isOpen: true, on: app)
+
+            try await app.asyncTest(
+                .POST, "/instructor/\(assignment.publicID)/students/not-a-uuid/reset-notebook",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(["_csrf": csrf], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .notFound)
+                })
+        }
+    }
+
+    /// A setup with no starter notebook has nothing to reset to. The reset
+    /// is refused, and the student's working copy is not touched.
+    @Test func resetStudentNotebookRefusesASetupWithNoStarterNotebook() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
+            let student = try await arInsertStudent(username: "reset_no_starter", on: app)
+            try await arEnrollStudentInTestCourse(student, on: app)
+            let studentUUID = try student.requireID()
+            try await arInsertSetup(id: "setup_reset_no_starter", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_reset_no_starter", title: "Lab", isOpen: true, on: app)
+            let workingCopy = try arSeedStudentWorkingCopy(
+                setupID: "setup_reset_no_starter", userID: studentUUID, bytes: Data("student work".utf8), on: app)
+
+            try await app.asyncTest(
+                .POST,
+                "/instructor/\(assignment.publicID)/students/\(studentUUID.uuidString)/reset-notebook",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(["_csrf": csrf], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .badRequest)
+                })
+            #expect(try String(contentsOfFile: workingCopy, encoding: .utf8) == "student work")
+        }
+    }
+
+    // MARK: - GET /instructor/:assignmentID/students/:studentID/history
+
+    /// The per-student history page shows only a student of the course. A
+    /// user enrolled as course staff, and an id that names no user, are 404.
+    @Test func studentHistoryPage404sForStaffAndForAnUnknownUser() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            let ta = try await arInsertStudent(username: "history_ta", on: app)
+            let courseID = try await app.testCourseID(enrollmentMode: .auto)
+            try await APICourseEnrollment(userID: try ta.requireID(), courseID: courseID, role: .ta)
+                .save(on: app.db)
+            try await arInsertSetup(id: "setup_history_404", on: app)
+            let assignment = try await arInsertAssignment(
+                testSetupID: "setup_history_404", title: "Lab", isOpen: true, on: app)
+
+            for studentID in [try ta.requireID().uuidString, UUID().uuidString, "not-a-uuid"] {
+                try await app.asyncTest(
+                    .GET, "/instructor/\(assignment.publicID)/students/\(studentID)/history",
+                    beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                    afterResponse: { res in
+                        #expect(res.status == .notFound, "history for \(studentID)")
+                    })
+            }
+        }
+    }
+
     // MARK: - GET /:courseCode/students/:urlToken/submissions
 
     /// The dashboard roster lists every enrolled user (students, plus

@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 97).** New tests check the GitHub account-linking client and the staged MCP uploads. The client revokes the user token with the App's credentials after each outcome, keeps the outcome when the revoke fails, asks the token endpoint for JSON as Chickadee, refuses a token or an installation list in an answer that is not 200, and names GitHub's status when a revoke is refused. `begin` deletes expired uploads at the time it is given before it counts, the PUT reports and stores the size and digest, a second PUT is refused before its body is checked, `load` accepts an upload id with whitespace around it, and the staged text refuses bytes that are not UTF-8. No behaviour changes.

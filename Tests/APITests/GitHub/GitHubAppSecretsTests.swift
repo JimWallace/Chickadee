@@ -53,6 +53,26 @@ import Testing
         #expect(try GitHubAppSecrets.load(path: path) == Self.secrets)
     }
 
+    @Test func emptyFileLoadsAsNil() throws {
+        #expect(FileManager.default.createFile(atPath: path, contents: Data()))
+        #expect(try GitHubAppSecrets.load(path: path) == nil)
+    }
+
+    /// A file that is there but holds no secrets is an error, not an absent file.
+    @Test func aFileThatDoesNotDecodeThrows() throws {
+        #expect(FileManager.default.createFile(atPath: path, contents: Data("not json".utf8)))
+        #expect(throws: DecodingError.self) { try GitHubAppSecrets.load(path: path) }
+    }
+
+    /// The file system's refusal is reported as the registration error.
+    @Test func aWriteTheFileSystemRefusesThrowsSecretsNotWritten() throws {
+        let missing = directory.appendingPathComponent("missing/.github-app-secrets").path
+        #expect(throws: GitHubAppRegistrationError.secretsNotWritten) {
+            try Self.secrets.write(path: missing)
+        }
+        #expect(!FileManager.default.fileExists(atPath: missing))
+    }
+
     @Test func removeDeletesTheFileAndToleratesAnAbsentOne() throws {
         try Self.secrets.write(path: path)
         try GitHubAppSecrets.remove(path: path)

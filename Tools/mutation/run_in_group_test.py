@@ -9,6 +9,7 @@ line, so a started tree shows at least two matches.
 from __future__ import annotations
 
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -34,7 +35,7 @@ def wait_for(predicate, timeout: float = 10.0) -> bool:
 
 class RunInGroupTests(unittest.TestCase):
     def tearDown(self) -> None:
-        for marker in ("4011", "4012", "4013", "4014"):
+        for marker in ("4011", "4012", "4013", "4014", "4015", "4016"):
             for pid in marker_pids(marker):
                 try:
                     os.kill(pid, signal.SIGKILL)
@@ -75,6 +76,31 @@ class RunInGroupTests(unittest.TestCase):
             self.fail("the wrapper ignored SIGINT while started with the signal blocked")
         self.assertEqual(status, 128 + signal.SIGINT)
         self.assertTrue(wait_for(lambda: not marker_pids("4014")), marker_pids("4014"))
+
+    def escaping_sleep(self, marker: str) -> str:
+        """A shell command that starts `sleep <marker>` in a new session, so in a
+        process group that is not the wrapper's. SwiftPM does the same: the
+        `swift` driver starts `swift-test` in a new process group, and
+        `swift-test` starts `swiftpm-testing-helper` in another one."""
+        leave = f"import os; os.setsid(); os.execvp('sleep', ['sleep', '{marker}'])"
+        return f"{shlex.quote(sys.executable)} -c {shlex.quote(leave)}"
+
+    def test_interrupt_stops_a_descendant_in_another_process_group(self) -> None:
+        # The 2026-12-06 leak: the group signal reached only the driver, so
+        # `swift-test` was reparented to PID 1 and its helper ran on.
+        wrapper = self.start(f"{self.escaping_sleep('4015')} & wait")
+        self.assertTrue(wait_for(lambda: bool(marker_pids("4015"))), "tree did not start")
+        time.sleep(0.5)  # let the wrapper see the sleep at least once
+        wrapper.send_signal(signal.SIGINT)
+        self.assertEqual(wrapper.wait(timeout=15), 128 + signal.SIGINT)
+        self.assertTrue(wait_for(lambda: not marker_pids("4015")), marker_pids("4015"))
+
+    def test_normal_exit_stops_a_descendant_in_another_process_group(self) -> None:
+        # The leader exits first, so the descendant is already reparented when
+        # the wrapper cleans up. Only what the wrapper recorded can find it.
+        wrapper = self.start(f"{self.escaping_sleep('4016')} & sleep 2; exit 4")
+        self.assertEqual(wrapper.wait(timeout=15), 4)
+        self.assertTrue(wait_for(lambda: not marker_pids("4016")), marker_pids("4016"))
 
     def test_a_child_that_ignores_sigterm_is_killed(self) -> None:
         wrapper = self.start("trap '' TERM; sleep 4012 & wait")

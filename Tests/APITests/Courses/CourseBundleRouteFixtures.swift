@@ -116,6 +116,30 @@ extension CourseBundleRouteFixtures {
         return try await zipDir(stagingDir)
     }
 
+    /// Builds a bundle ZIP from a `bundle.json` and the files it names, each
+    /// keyed by its path in the bundle ("testsetups/setup_1.zip").
+    func makeBundleZip(bundleJSON: Data, files: [String: Data] = [:]) async throws -> Data {
+        let stagingDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cb-files-staging-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: stagingDir) }
+        try FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        try bundleJSON.write(to: stagingDir.appendingPathComponent("bundle.json"))
+        for (path, bytes) in files {
+            let url = stagingDir.appendingPathComponent(path)
+            try FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: url)
+        }
+        return try await zipDir(stagingDir)
+    }
+
+    /// Builds a bundle ZIP from a manifest and the files it names.
+    func makeBundleZip(manifest: CourseBundleManifest, files: [String: Data] = [:]) async throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try await makeBundleZip(bundleJSON: try encoder.encode(manifest), files: files)
+    }
+
     /// Zips a staging directory and returns the bytes.
     func zipDir(_ dir: URL) async throws -> Data {
         let outPath = FileManager.default.temporaryDirectory

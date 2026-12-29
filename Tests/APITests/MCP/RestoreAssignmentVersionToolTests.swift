@@ -226,6 +226,37 @@ import Vapor
         }
     }
 
+    /// A version saved before the assignment became an Assignment may be
+    /// browser-graded. Restoring it would deliver the secret tests to every
+    /// student, so the restore is refused with the rule and writes nothing.
+    @Test func restoringAVersionThatBreaksTheDeclaredTypeIsRefused() async throws {
+        try await withApp(app) { app in
+            let (assignment, setup) = try await fixture(on: app)
+            setup.manifest = #"{"schemaVersion":1,"gradingMode":"browser","testSuites":[],"timeLimitSeconds":10}"#
+            try await setup.save(on: app.db)
+            try await record(app, setup, origin: AssignmentVersionOrigin.baseline)
+
+            let workerManifest = manifest(timeLimit: 10)
+            setup.manifest = workerManifest
+            try await setup.save(on: app.db)
+            try await record(app, setup, origin: "mcp:set_grading_mode")
+            assignment.assignmentType = .assignment
+            try await assignment.save(on: app.db)
+
+            await #expect(
+                throws: MCPToolError.invalidArguments(detail: ManifestCoherence.assignmentBrowserGradingMessage)
+            ) {
+                _ = try await self.restore(app, assignment, version: 1)
+            }
+            let live = try #require(try await APITestSetup.find(setup.id ?? "", on: app.db))
+            #expect(live.manifest == workerManifest)
+            let versions = try await APIAssignmentVersion.query(on: app.db)
+                .filter(\.$testSetupID == (setup.id ?? ""))
+                .count()
+            #expect(versions == 2, "a refused restore appends no version")
+        }
+    }
+
     @Test func restoringAnUnknownVersionReportsTheAvailableRange() async throws {
         try await withApp(app) { app in
             let (assignment, setup) = try await fixture(on: app)

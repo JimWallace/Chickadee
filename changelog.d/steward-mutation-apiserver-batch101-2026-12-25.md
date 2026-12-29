@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 101).** New tests check the Octave pattern-family renderer and the queued BrightSpace grade removals. The Octave input line separates arguments with ", ", an empty expected-value reference falls back to the literal, the per-student preamble binds each name and fails closed, and the existence guard fails, not errors, for a missing or non-function target. A removal that failed for good is not retried, a Class activity or an empty LEARN identifier removes nothing, a grade source of another student, assignment or submission kind does not stop a removal, a removal dropped for a push is not counted, and the sync log of a removal names the student, the assignment and the LEARN grade item. No behaviour changes.

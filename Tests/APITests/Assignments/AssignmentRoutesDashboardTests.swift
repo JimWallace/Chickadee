@@ -61,6 +61,53 @@ import VaporTesting
         }
     }
 
+    /// `deadline_override_active` has no default, so a row can hold NULL. The
+    /// sweep query treats NULL as "no override", the same as `false`, and
+    /// closes such a row at its deadline.
+    @Test func closeExpiredAssignmentsClosesARowWithANullOverride() async throws {
+        try await withTestApp { app in
+            _ = try await arInsertSetup(id: "setup_deadline_null_override", on: app)
+            let overdue = try await arInsertAssignment(
+                testSetupID: "setup_deadline_null_override",
+                title: "Null override",
+                isOpen: true,
+                dueAt: Date().addingTimeInterval(-60), on: app
+            )
+            overdue.deadlineOverrideActive = nil
+            try await overdue.save(on: app.db)
+
+            let closedCount = try await closeExpiredAssignments(on: app.db, logger: app.logger)
+            #expect(closedCount == 1)
+            let reloaded = try #require(try await APIAssignment.find(overdue.id, on: app.db))
+            #expect(reloaded.deadlineOverrideActive == nil)
+            #expect(reloaded.isOpen == false)
+        }
+    }
+
+    /// The Lab 6 incident: a scheduled open that validation blocks used to be
+    /// silent. The sweep must log one warning that names the assignment, so
+    /// the blockage shows in the log buffer.
+    @Test func aScheduledOpenThatValidationBlocksLogsAWarning() async throws {
+        try await withTestApp { app in
+            _ = try await arInsertSetup(id: "setup_open_blocked_log", on: app)
+            let blocked = try await arInsertAssignment(
+                testSetupID: "setup_open_blocked_log", title: "Blocked open",
+                isOpen: false,
+                startsAt: Date().addingTimeInterval(-60),
+                validationStatus: "failed", on: app
+            )
+            let log = CapturedLog()
+
+            let opened = try await openScheduledAssignment(blocked, on: app.db, logger: log.logger)
+
+            #expect(opened == false)
+            let warnings = log.messages(at: .warning, containing: "Scheduled open blocked")
+            #expect(warnings.count == 1)
+            #expect(warnings.first?.contains(blocked.publicID) == true)
+            #expect(warnings.first?.contains("'failed'") == true)
+        }
+    }
+
     @Test func openScheduledAssignmentsOpensOnlyEligibleAssignments() async throws {
         try await withTestApp { app in
             // Open date already passed, validation passed, no/future due → opens.

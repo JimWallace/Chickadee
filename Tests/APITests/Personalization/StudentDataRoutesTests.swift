@@ -5,8 +5,8 @@
 // datasets to a student and unpublished ones to staff only. A student's
 // download is the bytes the grader resolves for that student. A student
 // cannot download from an assignment they cannot open, and someone outside
-// the course reaches neither route. The dashboard links to the Data page,
-// and the upload page links to the student's rows.
+// the course reaches neither route. The upload page links to the Data page
+// and to the student's rows; the dashboard does not link to the Data page.
 
 import Core
 import Fluent
@@ -271,14 +271,32 @@ import VaporTesting
         }
     }
 
+    /// A download from a setup that does not exist is 404, and so is one from
+    /// a setup whose assignment row is gone: no assignment, no gate to pass.
+    @Test func aSetupWithNoAssignmentIsNotFound() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsStudent(on: app)
+            let fx = try await fixture(on: app)
+            let (unknown, _) = try await get(
+                "/testsetups/sdr_no_such_setup/data/lib.csv/mine.csv", cookie: cookie, on: app)
+            #expect(unknown == .notFound)
+
+            try await fx.assignment.delete(force: true, on: app.db)
+            let (orphan, body) = try await get(
+                "/testsetups/\(fx.setupID)/data/lib.csv/mine.csv", cookie: cookie, on: app)
+            #expect(orphan == .notFound)
+            #expect(!body.contains("systolic"))
+        }
+    }
+
     // MARK: - Links
 
-    @Test func theDashboardAndTheUploadPageLinkToTheData() async throws {
+    @Test func theUploadPageLinksToTheDataAndTheDashboardDoesNot() async throws {
         try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let fx = try await fixture(on: app)
             let (_, dashboard) = try await get("/", cookie: cookie, on: app)
-            #expect(dashboard.contains("/data/\(fx.courseKey)"))
+            #expect(!dashboard.contains("/data/\(fx.courseKey)"))
 
             let (status, submit) = try await get("/testsetups/\(fx.setupID)/submit", cookie: cookie, on: app)
             #expect(status == .ok)

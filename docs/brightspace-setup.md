@@ -271,6 +271,38 @@ linked (HTTP 403).
 > they reconnect — or another connected instructor takes it over with "Use my
 > account for this course".
 
+### Import the students from the classlist
+
+Once the course is linked, **"Import students"** on the LEARN tab's
+Class Roster panel enrols the classlist's students in one step
+(`POST /instructor/brightspace/import-students`). The Students tab's **+ Add**
+menu links to it ("Import students"). It is an instructor action, at the same floor as the other
+LEARN actions, and it is recorded in the audit log (`enrollment.bulk_added`,
+`source: learn_classlist`, counts only).
+
+- **Students only.** The classlist lists everyone in the org unit whom the
+  course's key may see, staff included. The import keeps only members whose
+  `ClasslistRoleDisplayName` is "Student". An instructor, a TA, and a hidden
+  role such as the `sphs-dev` API role (D2L sends an empty role name for a role
+  the classlist does not display) are never imported. The rule fails closed:
+  a LEARN that names its student role differently imports nobody, and the flash
+  says so.
+- **The same path as the CSV enrolment.** The usernames go through
+  `enrollUsernamesInCourse`: an existing account is enrolled at once, and any
+  other username becomes a pending pre-enrolment, resolved at first sign-in.
+  LEARN test accounts and the `#` export prefix are handled as in a CSV.
+- **Adds only.** Nobody is removed or unenrolled, and an existing enrolment keeps
+  its role, so a TA who is also on the classlist stays a TA. Running it again
+  adds only students who are new on LEARN. Use "Reconcile now" and the Students
+  tab to deal with students who have dropped.
+- **Refuses an empty read.** An empty classlist, or one with no student, imports
+  nothing and shows an error: it is far more likely a LEARN fault, or a key
+  without classlist permission, than an empty class.
+
+The flash reports how many were added (and how many of those wait for their
+first sign-in), already enrolled, skipped for having no username, and left out
+for not having the student role.
+
 ## Step 5 — Map each assignment to a grade item
 
 On the BrightSpace tab, every assignment shows a **grade-object** dropdown

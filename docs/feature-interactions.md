@@ -106,7 +106,9 @@ because line numbers go out of date.
   - `postDeadlineRevealDeadline`.
 - **Parallel paths:** the dashboard row (`WebRoutes+IndexRows.swift`) and
   `GitHubSubmitContext` calculate the same maximum by hand. They use extension
-  dates from a batch load.
+  dates from a batch load. The notebook toolbar's due line
+  (`NotebookPageRenderArgs.effectiveDueAt` in `WebRoutes+Notebook.swift`) calls
+  `laterDeadline` with the viewer's own extension.
 - **Rule:** an extension sets only the deadline. A separate test,
   `studentHasActiveExtension`, decides if an extension is active. The
   submission gate, the dashboard gate and the dashboard filter all use it, so
@@ -1227,6 +1229,9 @@ coordination, and each must see every edit.
   - Publishing a dataset controls only the Data page and the links to it. A
     download for an assignment follows the gate of that assignment
     (`isAssignmentEffectivelyOpen` or `studentMayViewClosedAssignment`).
+  - The only link to the Data page is on the upload page (`SubmitPage`, set
+    in `WebRoutes+Submission.swift`). The dashboard has none, so a change to
+    that link decides whether students can reach the page at all.
   - A web Datasets tab write records a `dataset.*` audit row with `courseID`,
     so it shows in the course activity view (`CourseTimelineService`). That
     view reads the target from the `assignment`, `title` or
@@ -1529,8 +1534,8 @@ coordination, and each must see every edit.
 
 ### The Overview notice: `Request.setOverviewNotice`, `takeOverviewNotice`
 
-- **Writers:** "Create & Validate" (`DraftAssignmentRoutes+NewAssignment.swift`)
-  and "Save & Validate" (`PublishedAssignmentRoutes+SaveEdit.swift`). Each
+- **Writers:** "Create & validate" (`DraftAssignmentRoutes+NewAssignment.swift`)
+  and "Save & validate" (`PublishedAssignmentRoutes+SaveEdit.swift`). Each
   leaves a one-shot notice in the session before it redirects to
   `/instructor` (`Helpers/Request+OverviewNotice.swift`).
 - **Readers:** the Overview (`InstructorDashboardRoutes`), once.
@@ -1719,6 +1724,29 @@ coordination, and each must see every edit.
     version restore, the clone and the draft publish copy a whole manifest
     and run no coherence rule, so an existing pair passes through them.
 
+### Lab meeting times: `course_group_meetings`, `course_groups.class_number`, `course_group_sets.schedule_*`
+
+- **Writer:** `LabScheduleService.store`, after a read of UW's Schedule of
+  Classes (docs/lab-groups.md, "Lab times"). Two triggers: the Groups tab's
+  "Fetch lab times" button (`POST /instructor/groups/lab-times`, TA+) and the
+  hourly sweep, which re-reads a LEARN-synced set when `schedule_checked_at`
+  is older than 23 hours. It replaces every active group's meetings in one
+  transaction, under a row lock on the set.
+- **Also writes:** `LearnGroupSyncService` sets `schedule_checked_at` to nil
+  when a sync adds or renames a group, so the next sweep tick reads the times.
+- **Readers:** the Groups tab (each lab row and its roster) and the student's
+  group chip on the leaderboard. Staff and the board's poll fragment skip the
+  read.
+- **Rules:**
+  - The group's name is the match key ("Lab 101"). Renaming a group drops its
+    times at the next read; a group with no matching section shows none.
+  - A failed read writes only `schedule_error` and `schedule_checked_at`. It
+    never clears stored times.
+  - There is no room column and must never be one: UW removed rooms from
+    public data for campus safety.
+  - The meetings of a soft-removed group stay in the table and nothing reads
+    them.
+
 ### Lab groups and per-group sessions: `runsPerGroup`, `activity_sessions`
 
 - **Writers:**
@@ -1732,11 +1760,29 @@ coordination, and each must see every edit.
     `external_id` = the D2L category ID). Choosing either syncs at once.
     It always writes `external_id`, to nil for manual and the Sections.
   - `CourseGroupStore.applySync`, from the LEARN group sync
-    (`LearnGroupSyncService`, every ten minutes), replaces a synced set's
+    (`LearnGroupSyncService`, every ten minutes), the Groups tab's "Sync now"
+    and source switch, and a first sign-in that claims a pre-enrolment
+    (`runLearnGroupSyncAfterClaim`, at most one run per course per 45 s,
+    per process), replaces a synced set's
     groups and all its memberships. A group that LEARN no longer lists
     loses its members, and is removed as `removeGroup` removes it only when
     it never held a session. An empty group list or classlist changes
-    nothing.
+    nothing. It re-reads the set in its transaction and refuses
+    (`setNotSynced`) a set whose source or category changed during the LEARN
+    reads. Nothing serialises two syncs of one set: the second can fail on a
+    unique key, roll back and be logged. In the same transaction it replaces
+    the set's `pending_group_placements`: the LEARN lab of each pending
+    pre-enrolment, never a membership (`docs/lab-groups.md`, "Pending
+    students"). A removed group, a change of source, a sign-in and a removed
+    pre-enrolment drop those rows.
+  - `CourseGroupStore.placeClaimedStudent`, from `resolvePendingPreEnrollments`
+    (sign-in) and the Students tab's Register, writes one membership per
+    pending placement of the claimed pre-enrolment, in a synced set where the
+    student is in no group yet.
+  - Readers of `pending_group_placements`: the Groups tab (counts and lab
+    rosters) and the Students tab's Group column, for pending rows only. No
+    count of members, no ranking, lab goal or session reads them: a pending
+    student is never a member.
   - `ActivitySessionStore.open` and `close`, from the present page's Start
     and End (`WebRoutes+Sessions.swift`).
   - `ActivitySessionStore.join` (`/join`) writes attendance, and places a
@@ -2236,7 +2282,10 @@ coordination, and each must see every edit.
   - A new outbound call uses the shared client and gets the timeout. A call
     that needs a shorter limit sets `ClientRequest.timeout` itself.
   - A source that builds its own `HTTPClient` sets its own read timeout and
-    is named in `OutboundHTTPClientSetupTests`.
+    is named in `OutboundHTTPClientSetupTests`. Two do:
+    `SupportFileURLFetcher` and `UWScheduleFetcher`. The second needs its own
+    trust root for the Schedule of Classes host, and it applies the outbound
+    proxy itself.
   - A longer read timeout cannot be set per call. The read timeout equals the
     GitHub tarball download's 60 s budget, so that download cannot hit it
     first.

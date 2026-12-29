@@ -128,6 +128,9 @@ func bootstrapAppServices(_ app: Application, appConfig: AppConfig) async throws
         app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.brightSpaceGradeSyncMonitor })
         app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.learnRosterReadinessMonitor })
         app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.learnGroupSyncMonitor })
+        // The daily read of each LEARN-synced set's lab times from UW's
+        // Schedule of Classes (docs/lab-groups.md, "Lab times").
+        app.lifecycle.use(PeriodicSweepLifecycleHandler { $0.labScheduleRefreshMonitor })
     }
 
     if appConfig.auth.mode != .local {

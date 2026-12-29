@@ -324,6 +324,37 @@ import VaporTesting
         }
     }
 
+    /// A participation row keeps a closed draft on the dashboard of the
+    /// student it belongs to, and on no other student's dashboard.
+    @Test func indexShowsAClosedDraftOnlyToTheStudentWhoParticipated() async throws {
+        try await withTestApp { app in
+            let cookie = try await wrLoginAsStudent(on: app)
+            let user = try await wrStudentUser(on: app)
+            try await wrEnrollUser(user, on: app)
+            let classmate = APIUser(username: "classmate_part", passwordHash: "x", role: "student")
+            try await classmate.save(on: app.db)
+
+            try await wrInsertSetup(id: "setup_own_part", on: app)
+            let own = try await wrInsertAssignment(
+                testSetupID: "setup_own_part", title: "Own Draft", isOpen: false, on: app)
+            try await APIAssignmentParticipation(
+                userID: try user.requireID(), assignmentID: try own.requireID()
+            ).save(on: app.db)
+            try await wrInsertSetup(id: "setup_classmate_part", on: app)
+            let theirs = try await wrInsertAssignment(
+                testSetupID: "setup_classmate_part", title: "Classmate Draft", isOpen: false, on: app)
+            try await APIAssignmentParticipation(
+                userID: try classmate.requireID(), assignmentID: try theirs.requireID()
+            ).save(on: app.db)
+
+            let res = try await getResponse("/", cookie: cookie, on: app)
+            #expect(res.status == .ok)
+            let html = res.body.string
+            #expect(html.contains("Own Draft"), "The student's own participation keeps the draft listed")
+            #expect(!html.contains("Classmate Draft"), "A classmate's participation shows nothing to this student")
+        }
+    }
+
     @Test func indexHidesUnpublishedSetupsFromStudent() async throws {
         try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
@@ -366,6 +397,53 @@ import VaporTesting
                     // and show "unpublished" status badge.
                     #expect(html.contains("unpublished"), "Instructor should see unpublished status")
                 })
+        }
+    }
+
+    /// The dashboard warms the kernel of each open notebook assignment, in
+    /// the order of the environment names. A closed notebook assignment and
+    /// an open upload-only one warm nothing.
+    @Test func indexWarmsTheKernelsOfOpenNotebookAssignmentsInEnvironmentOrder() async throws {
+        try await withTestApp { app in
+            func list(_ env: String) -> KernelAssetList {
+                KernelAssetList(env: env, version: "v1", base: "/jupyterlite/xeus/\(env)/", files: ["k.wasm"], bytes: 1)
+            }
+            app.kernelAssetLists = KernelAssetLists(byLanguage: [
+                .python: list("warm-b-python"), .r: list("warm-a-r"),
+                .lua: list("warm-c-lua"), .octave: list("warm-d-octave"),
+            ])
+            let cookie = try await wrLoginAsStudent(on: app)
+            try await wrEnrollUser(try await wrStudentUser(on: app), on: app)
+            let courseID = try await wrMakeCourse(on: app).requireID()
+            func manifest(_ language: String, mode: String = "notebook") -> String {
+                """
+                {"schemaVersion":1,"language":"\(language)","submissionMode":"\(mode)","requiredFiles":[],"testSuites":[],"timeLimitSeconds":10}
+                """
+            }
+            let cases: [(id: String, manifest: String, isOpen: Bool)] = [
+                ("setup_warm_python", manifest("python"), true),
+                ("setup_warm_r", manifest("r"), true),
+                ("setup_warm_lua_closed", manifest("lua"), false),
+                ("setup_warm_octave_upload", manifest("octave", mode: "uploadOnly"), true),
+            ]
+            for item in cases {
+                try await makeTestSetup(on: app, id: item.id, courseID: courseID, manifest: item.manifest)
+                // A closed lab is listed only once its deadline has passed.
+                try await wrInsertAssignment(
+                    testSetupID: item.id, title: item.id, isOpen: item.isOpen,
+                    dueAt: item.isOpen ? nil : Date().addingTimeInterval(-3_600), on: app)
+            }
+
+            let res = try await getResponse("/", cookie: cookie, on: app)
+            #expect(res.status == .ok)
+            let html = res.body.string
+            #expect(html.contains("setup_warm_lua_closed"), "The closed lab is still listed")
+            #expect(html.contains("setup_warm_octave_upload"), "The upload-only lab is listed")
+            #expect(!html.contains("warm-c-lua"), "A closed notebook assignment warms no kernel")
+            #expect(!html.contains("warm-d-octave"), "An upload-only assignment warms no kernel")
+            let rIndex = try #require(html.range(of: "warm-a-r")?.lowerBound)
+            let pythonIndex = try #require(html.range(of: "warm-b-python")?.lowerBound)
+            #expect(rIndex < pythonIndex, "The lists are in the order of their environment names")
         }
     }
 
@@ -788,13 +866,20 @@ import VaporTesting
             try await wrEnrollUser(user, on: app)
             try await wrInsertSetup(id: "setup_rally", on: app)
             try await wrInsertAssignment(
-                testSetupID: "setup_rally", title: "Rally Lab", isOpen: true, on: app)
-            // Attempt 1 at 40%, attempt 2 at 100%: a 60-point jump earns Rally,
-            // which reads the PRIOR attempt's preferred result.
+                testSetupID: "setup_rally", title: "Comeback Lab", isOpen: true, on: app)
+            // Attempt 1 at 100%, attempt 2 at 40%, attempt 3 at 100%: a 60-point
+            // jump earns Rally, which reads the PRIOR attempt's preferred result.
+            // Only attempt 2 gives the jump, so the badge shows only when the
+            // prior-attempt read picks exactly attempt (latest - 1) of this
+            // student on this setup.
+            let allPass = (1...5).map { wrMakeOutcome(name: "t\($0)", status: .pass) }
             try await wrInsertSubmission(
                 id: "sub_rally1", testSetupID: "setup_rally", userID: userID, attemptNumber: 1, on: app)
+            try await wrInsertResult(submissionID: "sub_rally1", outcomes: allPass, on: app)
+            try await wrInsertSubmission(
+                id: "sub_rally2", testSetupID: "setup_rally", userID: userID, attemptNumber: 2, on: app)
             try await wrInsertResult(
-                submissionID: "sub_rally1",
+                submissionID: "sub_rally2",
                 outcomes: [
                     wrMakeOutcome(name: "t1", status: .pass),
                     wrMakeOutcome(name: "t2", status: .pass),
@@ -803,16 +888,8 @@ import VaporTesting
                     wrMakeOutcome(name: "t5", status: .fail),
                 ], on: app)
             try await wrInsertSubmission(
-                id: "sub_rally2", testSetupID: "setup_rally", userID: userID, attemptNumber: 2, on: app)
-            try await wrInsertResult(
-                submissionID: "sub_rally2",
-                outcomes: [
-                    wrMakeOutcome(name: "t1", status: .pass),
-                    wrMakeOutcome(name: "t2", status: .pass),
-                    wrMakeOutcome(name: "t3", status: .pass),
-                    wrMakeOutcome(name: "t4", status: .pass),
-                    wrMakeOutcome(name: "t5", status: .pass),
-                ], on: app)
+                id: "sub_rally3", testSetupID: "setup_rally", userID: userID, attemptNumber: 3, on: app)
+            try await wrInsertResult(submissionID: "sub_rally3", outcomes: allPass, on: app)
 
             try await app.asyncTest(
                 .GET, "/",
@@ -821,9 +898,52 @@ import VaporTesting
                 },
                 afterResponse: { res in
                     #expect(res.status == .ok)
+                    // The badge's tooltip, not its label: the label alone could
+                    // match other text on the page.
                     #expect(
-                        res.body.string.contains("Rally"),
+                        res.body.string.contains("Jumped 50 or more percentage points"),
                         "A ≥50-point jump over the prior attempt earns the Rally badge")
+                })
+        }
+    }
+
+    /// A class record shows on the row of the student who holds it, and a
+    /// record that a classmate holds on the same assignment does not.
+    @Test func indexShowsOnlyTheClassRecordsTheStudentHolds() async throws {
+        try await withTestApp { app in
+            let cookie = try await wrLoginAsStudent(on: app)
+            let user = try await wrStudentUser(on: app)
+            let userID = try user.requireID()
+            try await wrEnrollUser(user, on: app)
+            try await wrInsertSetup(id: "setup_records", on: app)
+            try await wrInsertAssignment(
+                testSetupID: "setup_records", title: "Records Lab", isOpen: true, on: app)
+            // The class records load only for a student with a submission.
+            try await wrInsertSubmission(
+                id: "sub_records_own", testSetupID: "setup_records", userID: userID, on: app)
+            try await APIClassAchievement(
+                testSetupID: "setup_records", achievementID: "pathfinder",
+                userID: userID, submissionID: "sub_records_own"
+            ).save(on: app.db)
+            let classmate = try await makeTestStudent(on: app, username: "records_classmate")
+            let classmateID = try classmate.requireID()
+            try await wrInsertSubmission(
+                id: "sub_records_mate", testSetupID: "setup_records", userID: classmateID, on: app)
+            try await APIClassAchievement(
+                testSetupID: "setup_records", achievementID: "trailblazer",
+                userID: classmateID, submissionID: "sub_records_mate"
+            ).save(on: app.db)
+
+            try await app.asyncTest(
+                .GET, "/",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: cookie)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    let html = res.body.string
+                    #expect(html.contains("Pathfinder"), "The student's own class record shows")
+                    #expect(!html.contains("Trailblazer"), "A classmate's class record does not reach this row")
                 })
         }
     }
@@ -961,5 +1081,186 @@ import VaporTesting
                         "The single-course Instructor entry is one direct link")
                 })
         }
+    }
+
+    // MARK: - Row action gates (dashboardRowActionGates)
+
+    /// Each gate reads its own inputs. Every case turns one input against the
+    /// others, so a gate that reads the wrong input or joins two with the wrong
+    /// connector gives a different row.
+    @Test func eachActionGateReadsItsOwnInputs() throws {
+        let worker = try #require(
+            decodeManifest(
+                from: Data(
+                    #"{"schemaVersion":1,"requiredFiles":[],"testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10}"#
+                        .utf8)))
+        let browser = try #require(
+            decodeManifest(
+                from: Data(
+                    #"{"schemaVersion":1,"gradingMode":"browser","requiredFiles":[],"testSuites":[{"tier":"public","script":"test.py"}],"timeLimitSeconds":10}"#
+                        .utf8)))
+        let uploadOnly = try #require(
+            decodeManifest(
+                from: Data(
+                    #"{"schemaVersion":1,"submissionMode":"uploadOnly","requiredFiles":[],"testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10}"#
+                        .utf8)))
+        func gates(
+            _ props: TestProperties, canEdit: Bool, isOpen: Bool, hasNotebook: Bool
+        ) -> (edit: Bool, upload: Bool, reset: Bool) {
+            let row = dashboardRowActionGates(
+                props: props, canEdit: canEdit, isOpenForThisUser: isOpen,
+                hasNotebook: hasNotebook, slipDayAvailable: false)
+            return (row.edit, row.upload, row.resetNotebook)
+        }
+
+        // An open worker notebook offers all three.
+        #expect(gates(worker, canEdit: true, isOpen: true, hasNotebook: true) == (true, true, true))
+        // A browser lab with no notebook yet: Edit, but no Upload and no Reset.
+        #expect(gates(browser, canEdit: true, isOpen: true, hasNotebook: false) == (true, false, false))
+        // A worker setup with no notebook has no editor to open.
+        #expect(gates(worker, canEdit: true, isOpen: false, hasNotebook: false) == (false, false, false))
+        // Upload-only: Upload only, even with a notebook on disk.
+        #expect(gates(uploadOnly, canEdit: true, isOpen: true, hasNotebook: true) == (false, true, false))
+        // Closed for this student: Edit (read-only), no Upload, no Reset.
+        #expect(gates(worker, canEdit: true, isOpen: false, hasNotebook: true) == (true, false, false))
+        // Edit needs `canEdit`.
+        #expect(gates(worker, canEdit: false, isOpen: false, hasNotebook: true) == (false, false, false))
+    }
+
+    /// The Actions cell shows a dash only when no gate is set: any one gate by
+    /// itself counts as an action.
+    @Test func anyOneActionGateCountsAsAnAction() {
+        #expect(!DashboardRowActionGates(edit: false, upload: false, resetNotebook: false, slipDay: false).any)
+        #expect(DashboardRowActionGates(edit: true, upload: false, resetNotebook: false, slipDay: false).any)
+        #expect(DashboardRowActionGates(edit: false, upload: true, resetNotebook: false, slipDay: false).any)
+        #expect(DashboardRowActionGates(edit: false, upload: false, resetNotebook: true, slipDay: false).any)
+        #expect(DashboardRowActionGates(edit: false, upload: false, resetNotebook: false, slipDay: true).any)
+    }
+
+    // MARK: - One row (buildTestSetupRow)
+
+    /// The request-wide context for one row, with the defaults of a student on
+    /// a worker notebook assignment that has no slip days.
+    private func rowContext(
+        _ assignment: APIAssignment?,
+        setupID: String,
+        isStaff: Bool = false,
+        extensionDueAt: Date? = nil,
+        previouslyOpened: Bool = false,
+        hasNotebook: Bool = true,
+        slipDay: DashboardSlipDayData = .disabled
+    ) -> IndexRowContext {
+        IndexRowContext(
+            fmt: DateFormatter(),
+            assignmentBySetup: assignment.map { [setupID: $0] } ?? [:],
+            gradeData: DashboardGradeData(),
+            extensionDueAtBySetupID: extensionDueAt.map { [setupID: $0] } ?? [:],
+            previouslyOpenedSetupIDs: previouslyOpened ? [setupID] : [],
+            isActiveCourseStaff: isStaff,
+            activeCourseKey: nil,
+            hasNotebookBySetupID: [setupID: hasNotebook],
+            slipDay: slipDay)
+    }
+
+    private func rowSetup(_ id: String, manifest: String? = nil) -> APITestSetup {
+        APITestSetup(
+            id: id,
+            manifest: manifest
+                ?? #"{"schemaVersion":1,"requiredFiles":[],"testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10}"#,
+            zipPath: "/nonexistent/\(id).zip", courseID: UUID())
+    }
+
+    /// A preview row is open and editable for staff, with the staff-only
+    /// marker, and closed to a student, who cannot edit it.
+    @Test func aPreviewRowIsOpenForStaffAndClosedForAStudent() {
+        let setup = rowSetup("setup_row_preview")
+        let assignment = APIAssignment(
+            testSetupID: "setup_row_preview", title: "Preview Lab", dueAt: nil, visibility: .preview, courseID: UUID())
+
+        let staffRow = WebRoutes.buildTestSetupRow(
+            setup: setup, context: rowContext(assignment, setupID: "setup_row_preview", isStaff: true))
+        #expect(staffRow.status == "open")
+        #expect(staffRow.staffOnly)
+        #expect(staffRow.isOpen)
+        #expect(staffRow.canEdit)
+
+        let studentRow = WebRoutes.buildTestSetupRow(
+            setup: setup, context: rowContext(assignment, setupID: "setup_row_preview"))
+        #expect(studentRow.status == "closed")
+        #expect(!studentRow.staffOnly)
+        #expect(!studentRow.canEdit)
+    }
+
+    /// The badge reads "extended" only for a closed row with an active
+    /// extension: not for a closed row without one, and not for an open row.
+    @Test func onlyAClosedRowWithAnExtensionReadsExtended() {
+        let setup = rowSetup("setup_row_ext")
+        let past = Date().addingTimeInterval(-3_600)
+        let future = Date().addingTimeInterval(86_400)
+        let closed = APIAssignment(
+            testSetupID: "setup_row_ext", title: "Closed Lab", dueAt: past, visibility: .closed, courseID: UUID())
+        let open = APIAssignment(
+            testSetupID: "setup_row_ext", title: "Open Lab", dueAt: future, visibility: .open, courseID: UUID())
+
+        func status(_ assignment: APIAssignment, extensionDueAt: Date?) -> String {
+            WebRoutes.buildTestSetupRow(
+                setup: setup,
+                context: rowContext(assignment, setupID: "setup_row_ext", extensionDueAt: extensionDueAt)
+            ).status
+        }
+        #expect(status(closed, extensionDueAt: nil) == "closed")
+        #expect(status(closed, extensionDueAt: future) == "extended")
+        #expect(status(open, extensionDueAt: nil) == "open")
+        #expect(status(open, extensionDueAt: future.addingTimeInterval(86_400)) == "open")
+    }
+
+    /// Before its open date a row shows the "Opens …" hint and takes no
+    /// submission from a student; after it, the hint goes and the row opens.
+    @Test func aRowOpensAtItsOpenDate() {
+        let setup = rowSetup("setup_row_opens")
+        let assignment = APIAssignment(
+            testSetupID: "setup_row_opens", title: "Later Lab", dueAt: nil, visibility: .open, courseID: UUID())
+
+        assignment.startsAt = Date().addingTimeInterval(86_400)
+        let before = WebRoutes.buildTestSetupRow(
+            setup: setup, context: rowContext(assignment, setupID: "setup_row_opens"))
+        #expect(before.opensAtText != nil)
+        #expect(!before.isOpen)
+
+        assignment.startsAt = Date().addingTimeInterval(-86_400)
+        let after = WebRoutes.buildTestSetupRow(
+            setup: setup, context: rowContext(assignment, setupID: "setup_row_opens"))
+        #expect(after.opensAtText == nil)
+        #expect(after.isOpen)
+    }
+
+    /// A row that offers an action has no dash; a row that offers none has one.
+    @Test func aRowHasAnActionExactlyWhenItOffersOne() {
+        let setup = rowSetup("setup_row_any")
+        let open = APIAssignment(
+            testSetupID: "setup_row_any", title: "Open Lab", dueAt: nil, visibility: .open, courseID: UUID())
+        let openRow = WebRoutes.buildTestSetupRow(
+            setup: setup, context: rowContext(open, setupID: "setup_row_any"))
+        #expect(openRow.showUploadAction)
+        #expect(openRow.hasAnyAction)
+
+        // A closed draft that this student never opened offers nothing.
+        let draft = APIAssignment(
+            testSetupID: "setup_row_any", title: "Draft Lab", dueAt: nil, visibility: .closed, courseID: UUID())
+        let draftRow = WebRoutes.buildTestSetupRow(
+            setup: setup, context: rowContext(draft, setupID: "setup_row_any"))
+        #expect(!draftRow.hasAnyAction)
+
+        // After the deadline, with no notebook to open, the solution is the
+        // only action, and it still counts.
+        let past = APIAssignment(
+            testSetupID: "setup_row_any", title: "Past Lab", dueAt: Date().addingTimeInterval(-3_600),
+            visibility: .closed, courseID: UUID())
+        past.solutionVisibility = .afterDue
+        let pastRow = WebRoutes.buildTestSetupRow(
+            setup: setup, context: rowContext(past, setupID: "setup_row_any", hasNotebook: false))
+        #expect(!pastRow.showEditAction && !pastRow.showUploadAction && !pastRow.showResetNotebookAction)
+        #expect(pastRow.solutionAvailable)
+        #expect(pastRow.hasAnyAction)
     }
 }

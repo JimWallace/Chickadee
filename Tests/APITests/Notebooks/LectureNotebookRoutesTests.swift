@@ -338,6 +338,27 @@ import VaporTesting
         }
     }
 
+    /// The staff dashboard drops these setups from its draft rows, so the set
+    /// holds the lecture setups of this course and not another course's.
+    @Test func setupIDsHoldOnlyTheLectureSetupsOfTheCourse() async throws {
+        try await withApp(app) { _ in
+            let (_, setupID) = try await makeLecture(title: "Lecture in this course")
+            let courseID = try await makeCourse().requireID()
+            let otherCourseID = try await makeTestCourse(on: app, code: "NOTE186", name: "Other course").requireID()
+            let draft = try ContentItemDraft(
+                title: "Lecture elsewhere", kind: ContentItemKind.notebook.rawValue, links: [], description: nil,
+                updatedLabel: nil, isPublished: true)
+            let elsewhere = try await LectureNotebookService.create(
+                draft, language: .python, notebookData: nil, in: (otherCourseID, nil),
+                setupsDirectory: app.testSetupsDirectory, on: app.db)
+            let elsewhereSetupID = try #require(elsewhere.lectureTestSetupID)
+
+            #expect(try await LectureNotebookService.setupIDs(inCourse: courseID, on: app.db) == [setupID])
+            #expect(
+                try await LectureNotebookService.setupIDs(inCourse: otherCourseID, on: app.db) == [elsewhereSetupID])
+        }
+    }
+
     @Test func deletingTheItemDeletesItsSetup() async throws {
         try await withApp(app) { _ in
             let (item, setupID) = try await makeLecture()

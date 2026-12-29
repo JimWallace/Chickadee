@@ -44,6 +44,12 @@ reappear.
 `Protocol/InitializeTypes.swift` and the "Voice and Register" block in the root
 `CLAUDE.md` are deliberately identical. Change both together.
 
+**The server does not use the official Swift MCP SDK.** The SDK and the
+official conformance suite test it instead (`MCPSwiftSDKInteropTests`,
+`MCPConformanceSuiteTests`). A protocol change here can move a conformance
+baseline in `Tools/mcp-conformance/`. The decision and the triggers that
+reopen it are in [docs/mcp-swift-sdk.md](../../../docs/mcp-swift-sdk.md).
+
 **The tool count.** `MCPToolCatalog.live` in
 `Transport/MCPServerRegistration.swift` is the source of truth for the number of
 tools.

@@ -49,7 +49,9 @@ import Vapor
     /// its own read timeout and be named here. A source that replaces the
     /// shared configuration outside the setup type would drop the timeout.
     @Test func noServerSourceBypassesTheSharedTimeout() throws {
-        let allowedOwnClients: Set<String> = ["SupportFileURLFetcher.swift"]
+        // The Schedule of Classes fetcher needs its own TLS trust root
+        // (docs/lab-groups.md, "Lab times"); it applies the outbound proxy.
+        let allowedOwnClients: Set<String> = ["SupportFileURLFetcher.swift", "UWScheduleFetcher.swift"]
         let setupFile = "OutboundHTTPClientSetup.swift"
         let ownClientMarkers = ["HTTPClient(configuration", "HTTPClient(eventLoopGroup", "HTTPClient.shared"]
         let configurationMarker = "http.client.configuration"

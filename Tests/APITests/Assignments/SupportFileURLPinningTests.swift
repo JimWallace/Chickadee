@@ -116,6 +116,22 @@ import Testing
         }
     }
 
+    /// The refusal is logged as a warning. The address goes in the `ip`
+    /// metadata key and not in the message, because the admin `query_logs`
+    /// buffer redacts that key.
+    @Test("a refused address is logged as a warning with the address in its ip metadata only")
+    func refusalIsLoggedWithTheAddressInMetadata() async {
+        let log = CapturedLog()
+        await #expect(throws: SupportFileFetchError.blockedAddress(host: "files.example.org", ip: "10.0.0.5")) {
+            _ = try await SupportFileURLFetcher.pinnedDNSOverride(
+                urlString: "https://files.example.org/data.csv", host: "files.example.org", logger: log.logger
+            ) { _ in ["93.184.216.34", "10.0.0.5"] }
+        }
+        let record = log.record(.warning, containing: "mcp.support_file_fetch.blocked")
+        #expect(record?.message == "mcp.support_file_fetch.blocked host=files.example.org")
+        #expect(record?.metadata["ip"] == "10.0.0.5")
+    }
+
     // MARK: - The client configuration
 
     /// AsyncHTTPClient keeps the redirect mode internal, so the test reads it

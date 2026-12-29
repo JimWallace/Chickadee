@@ -42,6 +42,8 @@ slice N". This table gives the section that describes each slice now.
 | 5c | Lab goals for the corpus | Lab goals: the corpus |
 | 6a | The LEARN Sections sync | The LEARN sync |
 | 6b | The source picker on the Groups tab | The source picker |
+| 6c | Pending students' LEARN labs, the lab rosters | Pending students |
+| 6d | Lab meeting times from UW's Schedule of Classes | Lab times |
 
 ## The problem
 
@@ -325,7 +327,12 @@ each slice to its section.
   `GroupSourceRoutesTests` are their authorization check.
 - The Students tab has a sortable Group column when the course has a set: a
   select per student for an instructor, the group's name for a TA. The Filter
-  box matches it.
+  box matches it. A pending row shows its LEARN lab, muted ("Pending
+  students").
+- Each group's count on the Groups tab opens its roster: enrolled members by
+  name and username, then pending students, marked. It shows no student
+  number: no staff page does. A manual set lists members only.
+  Staff read it; it is part of the tab, so it takes no route of its own.
 - Each change is audited as `enrollment.groups_changed` and shows on the
   course's Activity tab.
 - A student's personal data export lists their group in each set.
@@ -801,6 +808,20 @@ The maintainer chose best effort on 2026-10-18.
     group, and a student whom the classlist cannot match is in no group;
   - a student in two groups of the set is placed in the first that LEARN
     lists.
+- **A new student is placed at first sign-in.** When a pending pre-enrolment
+  becomes an enrolment at sign-in (`resolvePendingPreEnrollments`, for
+  example a student imported from the LEARN classlist), the sign-in starts
+  one run of that course's sync in the background
+  (`startLearnGroupSyncAfterClaim`, `LearnGroupClaimSync.swift`). It is the
+  same `syncLearnGroupSet` and `applySync`, for a course with a synced set,
+  an org unit, a resolvable client and no archive. It runs after the sign-in
+  has answered; a LEARN failure is logged, and the student waits for the
+  ten-minute sweep. A gate allows one run per course every 45 seconds: a
+  claim while a run waits is covered by it, and a claim after a run started
+  schedules one trailing run at the end of the window, so a class signing in
+  together reads LEARN a few times, not once per student. The gate is per
+  process. A student enrolled any other way (the CSV or username form with an
+  existing account, the staff form, LTI) waits for the sweep or "Sync now".
 - Only a synced set is written by the sync (`CourseGroupError.setNotSynced`),
   and only a manual set is written by hand.
 - **One set per course.** A unique index on `course_group_sets.course_id`
@@ -829,6 +850,41 @@ The maintainer chose best effort on 2026-10-18.
   - The migration makes a set with no groups until the first sync, and a
     course that has a set already gets no synced set. Both need a course that
     had the old category field set, which no form set.
+
+### Pending students
+
+A student imported from the LEARN classlist ("Import students from LEARN")
+or a CSV is a pre-enrolment (`APIPreEnrollment`) until their first sign-in.
+They have no account, so they cannot be a member, and before term the Groups
+tab showed labs that were almost empty.
+
+- **The table.** `pending_group_placements` (`APIPendingGroupPlacement`,
+  `CreatePendingGroupPlacements`): pre-enrolment, set, group. Unique on (set,
+  pre-enrolment), so one lab per pending student per set. Every key cascades:
+  a sign-in or a removed pre-enrolment, a deleted set and a deleted group
+  leave no row. A group that the sync removes (`markRemoved`) drops its rows
+  too, and a change of source (`setSource`) drops the set's rows; the next
+  sync writes them again.
+- **The sync writes them.** `syncLearnGroupSet` matches each pre-enrolment of
+  the course to the classlist by username, read as a LEARN cell is
+  (`learnUsername(fromCell:)`) and normalised as every classlist match is
+  (`BrightSpaceIdentityIndex`). A pre-enrolment holds no student number, so
+  the username is the only key. `applySync` replaces the set's placements in
+  the same transaction as the memberships (`replacePendingPlacements`),
+  leaving out a pre-enrolment that a sign-in deleted while LEARN was read
+  and locking the rest (`FOR KEY SHARE`) until it commits.
+  Nothing writes a pending student into `course_group_memberships`.
+- **The first sign-in places them.** `resolvePendingPreEnrollments`, and the
+  Students tab's Register button, call `CourseGroupStore.placeClaimedStudent`
+  after the enrolment and before the pre-enrolment is deleted: the student
+  joins the stored lab, in a set that LEARN still syncs and a group that is
+  not removed, unless they are already in a group of that set. The claim-time
+  sync (`startLearnGroupSyncAfterClaim`) and the sweep then correct any drift
+  from LEARN.
+- **The tabs show them.** The Groups tab counts each lab as "12 students · 30
+  pending" and its roster lists pending students after members, marked
+  Pending. The Students tab's Group column shows a pending row's lab muted,
+  beside the row's Pending badge, with no select.
 
 ### The source picker
 
@@ -888,6 +944,111 @@ choice offered the Sections only; UW's labs turned out to be a group category
   - When a manual set becomes a LEARN set, a manual group whose name no LEARN
     group has, and that held a session, stays with no members.
 
+### Lab times
+
+Each lab shows when it meets, read from UW's public Schedule of Classes. It
+never shows where. UW removed rooms from public data on purpose, for campus
+safety, so Chickadee reads no room, stores no room and has no field for one,
+not even a manual one. The UW Open Data API was not used: its key
+registration failed (HTTP 500), and it drops rooms too.
+
+- **The page.** `GET https://classes.uwaterloo.ca/cgi-bin/cgiwrap/infocour/salook.pl?level=under&sess=1271&subject=HLTH&cournum=230`
+  needs no key and returns an HTML table (`UWScheduleQuery`). The subject
+  and catalog number come from the course code (HLTH230 is HLTH and 230). The
+  term code is Quest's: 1, the year counted from 1900, and the start month,
+  from the course's term (Winter 2027 is 1271). A course with no term, or a
+  code that is not a subject and a number, gets a clear error and no fetch.
+  The undergraduate listing is read first and the graduate one when the first
+  lists no such course.
+- **The parser.** `UWScheduleParser` reads the section table under the course
+  whose subject and catalog match exactly (a query for 221 also lists 221L).
+  It finds the Class, Comp Sec and Time Days/Date columns by their headings
+  and counts each cell's COLSPAN, so a continuation row (an extra meeting or
+  date) and a "Reserve:" row that carries a meeting line up with their
+  section. A blank cell, TBA, "Closed Section" or "Cancelled Section" is no
+  meeting. Times carry no AM or PM: an hour before 8 is afternoon, and an end
+  before its start is twelve hours later (UW classes run from about 08:30 to
+  22:00). An evening class that starts at 8 or later would read as morning;
+  none was seen. The day letters are M, T, W, Th, F, S and U.
+  `UWScheduleParserTests` runs it against saved real pages in
+  `Tests/Fixtures/uw-schedule/`.
+- **A changed page fails loudly.** No heading, no course table, a missing
+  column or a time cell in an unknown form is an error
+  (`UWScheduleError.isPageChange`), logged as an error. It never reads as
+  "no labs".
+- **The match.** A group named as its section ("Lab 103", or Quest's full
+  `1271-HLTH.230.103.1.LAB`) is that section (`UWSectionKey`); a full name of
+  another course (a cross-listed HLTH 630) is not. The group stores the class
+  number (`course_groups.class_number`) and one `course_group_meetings` row
+  per meeting: day letters, start and end in minutes after midnight, and the
+  first and last date of a meeting listed by date, as ISO text so no time
+  zone moves it. A group that matches no section stores no time and shows
+  none.
+- **One transaction.** `LabScheduleService.store` holds the set's row (`FOR
+  UPDATE`), replaces the meetings of every active group of the set, and sets
+  `schedule_fetched_at`, `schedule_checked_at` and clears `schedule_error`. A
+  fetch or parse that fails writes only `schedule_checked_at` and
+  `schedule_error`, so the stored times stay and the tab shows why.
+- **The triggers.** "Fetch lab times" on the Groups tab (`POST
+  /instructor/groups/lab-times`, course staff from TA up, a course that is not
+  archived) reads at once. `labScheduleRefreshMonitor` ticks every hour and
+  reads each LEARN-synced set again when its last try is a day old, in a
+  course that is not archived and records a term. A manual set is read only
+  by the button. A LEARN sync that adds or renames a group clears
+  `schedule_checked_at`, so the next hourly tick reads the times for it.
+- **Where it shows.** Each lab row on the Groups tab, under its name ("Fri
+  2:30–4:20 PM", or "Mon 2:30–5:20 PM, 6 dates"); the lab roster lists the
+  dates of a lab that meets on some weeks only; and the student's lab chip on
+  a per-group board. The tab says when the times were last read, or, in one
+  sentence (`UWScheduleError.summary`), why the last read failed; the log
+  carries the detail. Staff and the board's poll fragment skip the read.
+- **TLS.** The host sends an incomplete chain: its leaf is issued by
+  "GlobalSign GCC R46 OV TLS CA 2025", but it sends another intermediate, so
+  curl and NIOSSL fail with "unable to get local issuer certificate" (Safari
+  fetches the missing one from the leaf's AIA address). Verification stays
+  on. `UWScheduleFetcher` adds the one bundled intermediate
+  (`UWScheduleTrustAnchor`) to the system trust roots for its own client,
+  which reaches only this host and follows no redirect. It goes through the
+  deployment's outbound proxy when one is set, and sets its own timeouts
+  (`OutboundHTTPClientSetupTests` names it). It runs on NIOPosix,
+  so NIOSSL verifies on macOS and Linux alike; the chain must still end in
+  GlobalSign Root R46 from the system store.
+- **Refreshing the intermediate.** When fetches fail with a certificate error,
+  or before 2029-06-23 when the bundled one expires, read the leaf's issuer
+  address, download it and convert it to PEM. Run these one at a time. The
+  first prints the "CA Issuers" address; use it in the second if it is not
+  the one shown. The third prints the details for the header, and the fourth
+  writes the PEM:
+
+  ```bash
+  openssl s_client -connect classes.uwaterloo.ca:443 -servername classes.uwaterloo.ca < /dev/null 2>/dev/null | openssl x509 -noout -ext authorityInfoAccess
+  ```
+
+  ```bash
+  curl -sS -o issuer.crt http://secure.globalsign.com/cacert/gsgccr46ovtlsca2025.crt
+  ```
+
+  ```bash
+  openssl x509 -inform DER -in issuer.crt -noout -subject -issuer -enddate -fingerprint -sha256
+  ```
+
+  ```bash
+  openssl x509 -inform DER -in issuer.crt -out issuer.pem
+  ```
+
+  Paste `issuer.pem` into `UWScheduleTrustAnchor.pem` and update the subject,
+  issuer, expiry and fingerprint in its header. `UWScheduleParserTests`
+  checks that it loads. Then check a fetch with the system roots plus the new
+  certificate:
+
+  ```bash
+  cat /etc/ssl/cert.pem issuer.pem > bundle.pem
+  ```
+
+  ```bash
+  curl -sS -o /dev/null -w "%{http_code}\n" --cacert bundle.pem https://classes.uwaterloo.ca/
+  ```
+
 ## Deferred: what the same model can carry later
 
 These are not needed for a session in a room. They are listed so the model is
@@ -913,6 +1074,8 @@ not redesigned when one of them is wanted.
   <https://community.d2l.com/brightspace/kb/articles/23660-lti-advantage-v1-3>
 - D2L, creating and updating sections through the API:
   <https://community.d2l.com/brightspace/kb/articles/1171-creating-updating-sections>
+- University of Waterloo, Schedule of Classes (the page "Lab times" reads):
+  <https://classes.uwaterloo.ca/under.html>
 - D2L Valence, groups reference:
   <https://docs.valence.desire2learn.com/res/groups.html>
 - Minnesota State, what the Groups tool export contains:

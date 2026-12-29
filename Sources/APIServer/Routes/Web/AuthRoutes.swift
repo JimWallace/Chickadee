@@ -164,7 +164,10 @@ struct AuthRoutes: RouteCollection {
         // bulk-enroll path may have queued course enrollments before
         // this user existed).  Errors are swallowed inside the
         // resolver — they cannot block this login.
-        await resolvePendingPreEnrollments(for: user, db: req.db, logger: req.logger)
+        let claimedCourseIDs = await resolvePendingPreEnrollments(for: user, db: req.db, logger: req.logger)
+        // A newly enrolled student gets their LEARN lab group now, in the
+        // background, rather than at the next 10-minute sweep.
+        await startLearnGroupSyncAfterClaim(courseIDs: claimedCourseIDs, application: req.application)
         return try await postLoginRedirect(for: user, req: req)
     }
 

@@ -182,6 +182,21 @@ private final class LearnStub: Client, Sendable {
         }
     }
 
+    /// A source value that the page does not offer is 400, and no group set
+    /// is made. A LEARN group choice with no category, and a missing value,
+    /// are refused the same way.
+    @Test(arguments: [["source": "spreadsheet"], ["source": "learnGroups:"], [:]])
+    func aSourceThePageDoesNotOfferIsRefused(fields: [String: String]) async throws {
+        try await withTestApp { app in
+            let course = try await connect(app)
+            let cookie = try await arLoginAsInstructor(on: app)
+
+            let response = try await post("/instructor/groups/source", fields: fields, cookie: cookie, on: app)
+            #expect(response.status == .badRequest)
+            #expect(try await labSet(course, on: app) == nil)
+        }
+    }
+
     @Test func aTAMayNotChangeTheSource() async throws {
         try await withTestApp { app in
             let course = try await connect(app)

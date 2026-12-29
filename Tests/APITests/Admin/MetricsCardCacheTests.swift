@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Vapor
 
 @testable import APIServer
 
@@ -89,6 +90,64 @@ import Testing
         }
 
         #expect(await counter.value == 2)
+    }
+
+    /// A call with no `now` is a call at the current time: it reads a series
+    /// cached a moment ago, and a series it caches is fresh to a call that
+    /// names the current time.
+    @Test func theDefaultNowIsTheCurrentTime() async throws {
+        let counter = Counter()
+
+        let cachedWithANamedNow = MetricsCardCache(ttl: 60)
+        _ = try await cachedWithANamedNow.series(now: Date()) {
+            await counter.increment()
+            return emptyResponse()
+        }
+        _ = try await cachedWithANamedNow.series {
+            await counter.increment()
+            return emptyResponse()
+        }
+        #expect(await counter.value == 1, "A default-now call reads a series cached just now")
+
+        let cachedWithTheDefaultNow = MetricsCardCache(ttl: 60)
+        _ = try await cachedWithTheDefaultNow.series {
+            await counter.increment()
+            return emptyResponse()
+        }
+        _ = try await cachedWithTheDefaultNow.series(now: Date()) {
+            await counter.increment()
+            return emptyResponse()
+        }
+        #expect(await counter.value == 2, "A series cached with the default now is fresh now")
+    }
+
+    /// The application keeps one cache, with a 60-second TTL, for every
+    /// caller, and a cache assigned to it replaces that one.
+    @Test func theApplicationKeepsOneCacheWithASixtySecondTTL() async throws {
+        let app = try await makeTestingApplication { _ in }
+        try await withApp(app) { app in
+            let counter = Counter()
+            let base = Date(timeIntervalSince1970: 1_000)
+
+            _ = try await app.metricsCardCache.series(now: base) {
+                await counter.increment()
+                return emptyResponse()
+            }
+            _ = try await app.metricsCardCache.series(now: base.addingTimeInterval(59)) {
+                await counter.increment()
+                return emptyResponse()
+            }
+            #expect(await counter.value == 1, "A second access reads the same cache inside the TTL")
+            _ = try await app.metricsCardCache.series(now: base.addingTimeInterval(61)) {
+                await counter.increment()
+                return emptyResponse()
+            }
+            #expect(await counter.value == 2, "The cache expires after 60 seconds")
+
+            let replacement = MetricsCardCache(ttl: 5)
+            app.metricsCardCache = replacement
+            #expect(app.metricsCardCache === replacement)
+        }
     }
 
     private actor Counter {

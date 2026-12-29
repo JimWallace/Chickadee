@@ -59,6 +59,20 @@ import Vapor
         }
     }
 
+    /// The floor is the caller's `atLeast`, not a fixed role: a TA passes a
+    /// TA floor.
+    @Test func loadCourseForWriteAdmitsARoleAtTheFloor() async throws {
+        try await withTestApp { app in
+            let course = try await makeTestCourse(on: app, code: "CS136")
+            let assistant = try await makeTestUser(on: app, username: "ta")
+            try await makeTestEnrollment(
+                on: app, userID: try assistant.requireID(), courseID: try course.requireID(), role: .ta)
+            let req = try request(on: app, params: ["courseID": course.requireID().uuidString], caller: assistant)
+            let loaded = try await loadCourseForWrite(req, atLeast: .ta)
+            #expect(try loaded.id == course.requireID())
+        }
+    }
+
     @Test func loadCourseForWriteRefusesARoleBelowTheFloor() async throws {
         try await withTestApp { app in
             let course = try await makeTestCourse(on: app, code: "CS136")
@@ -149,6 +163,23 @@ import Vapor
             }
             #expect(error?.status == .notFound)
             #expect(error?.reason == "Section not found")
+        }
+    }
+
+    /// The floor is the caller's `atLeast`, not a fixed role: a TA passes a
+    /// TA floor.
+    @Test func loadCourseSectionForWriteAdmitsARoleAtTheFloor() async throws {
+        try await withTestApp { app in
+            let course = try await makeTestCourse(on: app, code: "CS136")
+            let assistant = try await makeTestUser(on: app, username: "ta")
+            try await makeTestEnrollment(
+                on: app, userID: try assistant.requireID(), courseID: try course.requireID(), role: .ta)
+            let section = APICourseSection(name: "Week 1", sortOrder: 1, courseID: try course.requireID())
+            try await section.save(on: app.db)
+            let req = try request(on: app, params: ["sectionID": section.requireID().uuidString])
+            let loaded = try await loadCourseSectionForWrite(
+                req, caller: assistant, inCourse: course.requireID(), atLeast: .ta)
+            #expect(try loaded.requireID() == section.requireID())
         }
     }
 

@@ -117,6 +117,23 @@ import VaporTesting
         }
     }
 
+    /// The notebook page spawns each grading worker with its `?v=` cache-buster
+    /// (`gradingWorkerFactory` in `grading-executors.js`). The allowlist is
+    /// matched on the path, so the query does not hide the worker. A mutant
+    /// that matched the whole URL, query included, survived every older test:
+    /// they all request the worker with no query.
+    @Test func aGradingWorkerWithItsCacheBusterReceivesCOEP() async throws {
+        try await withApp(try await makeApp(isolateNotebook: true)) { app in
+            try await app.asyncTest(
+                .GET, "/python-grading-worker.js?v=0.6.1", headers: ["User-Agent": Self.chromeUA]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == "require-corp")
+                #expect(res.headers.first(name: "Cross-Origin-Resource-Policy") == "same-origin")
+            }
+        }
+    }
+
     @Test func autoComputeWorkerScriptIsNotForcedIsolated() async throws {
         // /eval-worker.js is spawned only by the (non-isolated) assignment
         // editor pages, so it must NOT be forced require-corp.
@@ -261,6 +278,80 @@ import VaporTesting
         }
     }
 
+    @Test func workbenchIsNotIsolatedWhenDisabled() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(
+                .GET, "/instructor/assignment_123/workbench", headers: ["User-Agent": Self.chromeUA]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
+            }
+        }
+    }
+
+    /// Production passes `true`; the default is the unit-test seam, and it
+    /// must leave the notebook and workbench pages unisolated.
+    @Test func defaultInitDoesNotIsolateTheNotebook() {
+        #expect(COEPMiddleware().isolateNotebook == false)
+    }
+
+    /// A query string is not part of the path, so it does not hide a page
+    /// that needs isolation.
+    @Test(arguments: [
+        "/testsetups/setup_123/notebook?kernel=python",
+        "/instructor/assignment_123/validate?run=1",
+    ])
+    func queryStringDoesNotHideAnIsolatedPage(path: String) async throws {
+        try await withApp(try await makeApp(isolateNotebook: true)) { app in
+            try await app.asyncTest(.GET, path, headers: ["User-Agent": Self.chromeUA]) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == "require-corp")
+            }
+        }
+    }
+
+    /// The notebook, workbench and validate rules match only their own route
+    /// shapes: the right first component, three components, and the page name
+    /// as the last component.
+    @Test(arguments: [
+        "/testsetups/setup_123/extra/notebook",
+        "/submissions/setup_123/notebook",
+        "/instructor/assignment_123/extra/workbench",
+        "/courses/assignment_123/workbench",
+        "/instructor/validate/edit",
+    ])
+    func lookalikeRoutesAreNotIsolated(path: String) async throws {
+        let app = try await makeApp(isolateNotebook: true)
+        app.get(path.split(separator: "/").map { PathComponent(stringLiteral: String($0)) }) { _ in
+            "lookalike"
+        }
+        try await withApp(app) { app in
+            try await app.asyncTest(.GET, path, headers: ["User-Agent": Self.chromeUA]) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Opener-Policy") == nil)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
+            }
+        }
+    }
+
+    /// The editor rule matches the `/jupyterlite/` directory, not every path
+    /// that starts with the same letters. A mutant that dropped the trailing
+    /// slash from the prefix survived the older tests, which request only
+    /// paths inside the directory.
+    @Test func aPathThatOnlyStartsLikeTheEditorDirectoryIsNotIsolated() async throws {
+        let app = try await makeApp(isolateNotebook: true)
+        app.get("jupyterlite-old", "index.html") { _ in "lookalike" }
+        try await withApp(app) { app in
+            try await app.asyncTest(
+                .GET, "/jupyterlite-old/index.html", headers: ["User-Agent": Self.chromeUA]
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
+                #expect(res.headers.first(name: "Cross-Origin-Resource-Policy") == nil)
+            }
+        }
+    }
+
     /// The regression that matters most: the workbench rule must not widen to
     /// the rest of `/instructor/*`.  The standalone edit page is reached by
     /// every instructor on every assignment and has no business being isolated.
@@ -273,6 +364,37 @@ import VaporTesting
                 #expect(res.headers.first(name: "Cross-Origin-Opener-Policy") == nil)
                 #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
             }
+        }
+    }
+
+    // MARK: - The header helpers on `Response`
+
+    /// The helper replaces a value that is already on the response. With an
+    /// added second value, `first(name:)` would still read the old value, and
+    /// a browser would see two conflicting policies.
+    @Test func isolationReplacesAnEarlierValueOfEachHeader() {
+        let response = Response()
+        response.headers.add(name: "Cross-Origin-Opener-Policy", value: "same-origin-allow-popups")
+        response.headers.add(name: "Cross-Origin-Embedder-Policy", value: "unsafe-none")
+        response.headers.add(name: "Cross-Origin-Resource-Policy", value: "cross-origin")
+        response.setCrossOriginIsolationHeaders()
+        #expect(response.headers["Cross-Origin-Opener-Policy"] == ["same-origin"])
+        #expect(response.headers["Cross-Origin-Embedder-Policy"] == ["require-corp"])
+        #expect(response.headers["Cross-Origin-Resource-Policy"] == ["same-origin"])
+    }
+
+    /// `Vary: User-Agent` is added to a `Vary` the response already has (for
+    /// example `Accept-Encoding` from a precompressed asset), for every engine.
+    @Test(arguments: [chromeUA, safariUA])
+    func isolationKeepsAnEarlierVary(userAgent: String) async throws {
+        try await withApp(try await Application.make(.testing)) { app in
+            let request = Request(
+                application: app, method: .GET, url: "/jupyterlite/notebooks/index.html",
+                headers: ["User-Agent": userAgent], on: app.eventLoopGroup.next())
+            let response = Response()
+            response.headers.add(name: "Vary", value: "Accept-Encoding")
+            response.applyCrossOriginIsolation(for: request)
+            #expect(response.headers["Vary"] == ["Accept-Encoding", "User-Agent"])
         }
     }
 }

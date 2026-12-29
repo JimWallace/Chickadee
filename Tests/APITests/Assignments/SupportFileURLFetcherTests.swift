@@ -86,6 +86,12 @@ import Testing
             "192.167.255.255", "192.169.0.1",  // either side of 192.168/16
             "100.63.255.255", "100.128.0.1",  // either side of 100.64/10
             "223.255.255.255",  // just below multicast
+            // Each range needs every octet it names: one octet alone is public.
+            "169.1.2.3", "8.254.1.1",  // half of 169.254/16
+            "198.20.0.1", "8.18.0.1",  // half of 198.18/15
+            "192.1.2.3", "8.0.2.8", "8.8.2.8",  // part of 192.0.2/24
+            "198.1.2.3", "8.51.100.8", "8.8.100.8",  // part of 198.51.100/24
+            "203.1.2.3", "8.0.113.8", "8.8.113.8",  // part of 203.0.113/24
         ])
     func allowedIPv4(_ ip: String) {
         #expect(!BlockedIPClassifier.isBlocked(ip), "\(ip) should be allowed")
@@ -98,6 +104,11 @@ import Testing
             "2001:4860:4860::8888",  // Google
             "2620:0:2d0:200::7",
             "::ffff:8.8.8.8",  // IPv4-mapped public
+            "::8.8.8.8",  // IPv4-compatible public: classified by the embedded address
+            // Only ::ffff:0:0/96 embeds an IPv4 address. A public address
+            // whose low 32 bits read as 10.0.0.1 is not 10.0.0.1.
+            "2606:4700::ffff:a00:1", "2606:4700::ff:a00:1",
+            "2a80::1",  // second byte 0x80, but no fe first byte: not fe80::/10
         ])
     func allowedIPv6(_ ip: String) {
         #expect(!BlockedIPClassifier.isBlocked(ip), "\(ip) should be allowed")
@@ -119,6 +130,10 @@ import Testing
         #expect(BlockedIPClassifier.isIPLiteral("2606:4700::1111"))
         #expect(!BlockedIPClassifier.isIPLiteral("example.com"))
         #expect(!BlockedIPClassifier.isIPLiteral("raw.githubusercontent.com"))
+        // Only a matched pair of brackets is removed before the parse.
+        #expect(BlockedIPClassifier.isIPLiteral("[::1]"))
+        #expect(!BlockedIPClassifier.isIPLiteral("[::1"))
+        #expect(!BlockedIPClassifier.isIPLiteral("::1]"))
     }
 
     // MARK: - URL validation
@@ -133,6 +148,15 @@ import Testing
     func validateStripsBrackets() throws {
         let host = try SupportFileURLFetcher.validate("https://[2606:4700::1111]/data.csv")
         #expect(host == "2606:4700::1111")
+    }
+
+    @Test("validate keeps a host with one percent-encoded bracket as it is")
+    func validateKeepsAnUnpairedBracket() throws {
+        // URLComponents decodes %5B and %5D into the host. Only a matched pair
+        // is an IPv6 literal, so one bracket must not cut a character from
+        // each end and give a different host name.
+        #expect(try SupportFileURLFetcher.validate("https://example.org%5D/data.csv") == "example.org]")
+        #expect(try SupportFileURLFetcher.validate("https://%5Bexample.org/data.csv") == "[example.org")
     }
 
     @Test(

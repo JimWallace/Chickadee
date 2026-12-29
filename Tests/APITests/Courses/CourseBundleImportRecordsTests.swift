@@ -17,7 +17,7 @@ import VaporTesting
 
 @testable import APIServer
 
-@Suite(.serialized) final class CourseBundleImportRecordsTests: CourseBundleRouteFixtures {
+@Suite(.serialized, .timeLimit(.minutes(10))) final class CourseBundleImportRecordsTests: CourseBundleRouteFixtures {
 
     let app: Application
 
@@ -221,6 +221,51 @@ import VaporTesting
                 try await APITestSetup.query(on: app.db).filter(\.$courseID == (try imported.requireID())).first())
             let importedNotebookPath = try #require(importedSetup.notebookPath)
             #expect(try String(contentsOfFile: importedNotebookPath, encoding: .utf8) == edited)
+        }
+    }
+
+    /// A bundle from before #1736 names no flat starter notebook. The import
+    /// takes the notebook from the test setup zip instead, with its outputs
+    /// cleared.
+    @Test func importTakesTheStarterNotebookFromTheZipOfAnOlderBundle() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await loginAsAdmin("testadmin_cb", on: app)
+            let notebook = """
+                {"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"cell_type":"code",\
+                "execution_count":3,"metadata":{},"source":["total = 1 + 1\\n"],\
+                "outputs":[{"output_type":"stream","name":"stdout","text":["AUTHOR OUTPUT\\n"]}]}]}
+                """
+            let setupDir = FileManager.default.temporaryDirectory
+                .appendingPathComponent("cb-old-setup-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: setupDir) }
+            try FileManager.default.createDirectory(at: setupDir, withIntermediateDirectories: true)
+            try notebook.write(
+                to: setupDir.appendingPathComponent("assignment.ipynb"), atomically: true, encoding: .utf8)
+            let setupZip = try await zipDir(setupDir)
+
+            let manifest = CourseBundleManifest(
+                exportedAt: Date(), exportedBy: "test-admin", chickadeeVersion: "0.2.0",
+                course: BundledCourse(code: "NB_IN_ZIP", name: "Older Bundle Course"),
+                users: [], enrolledUserBundleIDs: [], assignments: [],
+                testSetups: [
+                    BundledTestSetup(
+                        bundleID: "setup_1", originalID: "setup_old", manifest: Self.workerManifestJSON,
+                        zipFilename: "testsetups/setup_old.zip")
+                ],
+                submissions: [], results: [])
+            let zipData = try await makeBundleZip(
+                manifest: manifest, files: ["testsetups/setup_old.zip": setupZip])
+            let (status, body) = try await postImport(cookie: cookie, zipData: zipData)
+            #expect(status != .badRequest, "Import failed: \(body.prefix(200))")
+
+            let imported = try #require(
+                try await APICourse.query(on: app.db).filter(\.$code == "NB_IN_ZIP").first())
+            let importedSetup = try #require(
+                try await APITestSetup.query(on: app.db).filter(\.$courseID == (try imported.requireID())).first())
+            let notebookPath = try #require(importedSetup.notebookPath)
+            let stored = try String(contentsOfFile: notebookPath, encoding: .utf8)
+            #expect(stored.contains("total = 1 + 1"))
+            #expect(!stored.contains("AUTHOR OUTPUT"))
         }
     }
 

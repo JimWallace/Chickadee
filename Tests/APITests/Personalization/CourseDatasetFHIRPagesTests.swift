@@ -225,6 +225,43 @@ import VaporTesting
         }
     }
 
+    /// The FHIR dictionary edit refuses a CSV dataset, a version the dataset
+    /// does not have and a version with no summary, each with its sentence.
+    @Test func theFHIRDictionaryEditRefusesWhatItCannotEdit() async throws {
+        try await withTestApp { app in
+            let courseID = try await app.testCourseID(enrollmentMode: .auto)
+            let edit = CourseDatasetService.FHIRDictionaryEdit(
+                types: [("Patient", "One per arrival")], replacingOthers: false)
+
+            let csv = try await CourseDatasetService.create(
+                courseID: courseID,
+                dataset: .init(name: "Vitals", slug: "vitals", provenance: "Generated", licence: "CC0"),
+                upload: .init(filename: "vitals.csv", bytes: Data("id,hr\n1,80\n".utf8)), blobs: blobs(app),
+                on: app.db
+            ).dataset
+            await #expect(
+                throws: CourseDatasetError.dictionary("'vitals' is a CSV dataset. Describe its columns instead.")
+            ) {
+                _ = try await CourseDatasetService.updateFHIRDictionary(
+                    csv, version: 1, edit: edit, blobs: blobs(app), on: app.db)
+            }
+
+            let feed = try await createFeed(courseID: courseID, on: app)
+            await #expect(throws: CourseDatasetError.unknownVersion(7)) {
+                _ = try await CourseDatasetService.updateFHIRDictionary(
+                    feed, version: 7, edit: edit, blobs: blobs(app), on: app.db)
+            }
+
+            let version = try #require(try await CourseDatasetService.version(1, of: feed, on: app.db))
+            version.summaryJSON = nil
+            try await version.save(on: app.db)
+            await #expect(throws: CourseDatasetError.dictionary("Version 1 of ed-feed has no summary.")) {
+                _ = try await CourseDatasetService.updateFHIRDictionary(
+                    feed, version: 1, edit: edit, blobs: blobs(app), on: app.db)
+            }
+        }
+    }
+
     // MARK: - What students see
 
     /// TEST101's open assignment attaches the feed whole as `ed_feed.ndjson`.

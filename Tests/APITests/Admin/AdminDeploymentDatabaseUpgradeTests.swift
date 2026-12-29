@@ -210,6 +210,22 @@ import Testing
         #expect(decideDeployerUnhealthy(status: status, now: Date()).isFiring)
     }
 
+    /// A mode request that the daemon has not read yet shows as pending only
+    /// when it changes the mode in force. A mutation run (2026-12-05) flipped
+    /// the comparison and swapped the ternary, and no test wrote a mode
+    /// request, so both survived.
+    @Test func aWaitingModeRequestIsPendingOnlyWhenItChangesTheMode() throws {
+        let folder = try Self.makeFolder(status: Self.status(), notes: [:])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let request = folder.appendingPathComponent("requests/0001.json")
+
+        try #"{"request":"mode","mode":"autonomous"}"#.write(to: request, atomically: true, encoding: .utf8)
+        #expect(AdminDeploymentView.make(folder: DeployStateFolder(directory: folder.path)).pendingMode == .autonomous)
+
+        try #"{"request":"mode","mode":"gated-minors"}"#.write(to: request, atomically: true, encoding: .utf8)
+        #expect(AdminDeploymentView.make(folder: DeployStateFolder(directory: folder.path)).pendingMode == nil)
+    }
+
     @Test func theStatusFileDecodesTheDatabaseFields() throws {
         let data = Data(Self.status(upgrade: "done", detail: "16->18 ok").utf8)
         let decoded = try JSONDecoder().decode(DeployStatusFile.self, from: data)
