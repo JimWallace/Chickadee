@@ -25,7 +25,7 @@
       },
       {
         "extension": "./extension",
-        "load": "static/remoteEntry.245c3da0062ecbaa.js?ck1",
+        "load": "static/remoteEntry.b55ee7d5c6f1e604.js?ck1",
         "name": "@jupyterlite/xeus-extension",
         "style": "./style"
       },
