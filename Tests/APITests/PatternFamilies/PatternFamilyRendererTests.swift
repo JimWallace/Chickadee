@@ -1027,4 +1027,48 @@ import Vapor
         #expect(src.contains("result = student_module.f()"))
     }
 
+    // MARK: - unorderedEquality blocks the golden does not reach
+
+    /// `unorderedEquality` puts its blocks in the same order as
+    /// `boundaryEquality`: the per-student preamble, then the section and
+    /// family variables, then the argument declarations, each block followed
+    /// by one blank line. A per-student `expected` is the bare name that the
+    /// preamble binds. The golden of this kind has no variables and no
+    /// per-student input, so only this test pins the order of these blocks.
+    @Test func unorderedEqualityPutsThePreambleBeforeTheVariablesAndTheArguments() async throws {
+        let family = PatternFamily(
+            id: "find", name: "Find", kind: .unorderedEquality,
+            functionName: "findByDiag", paramNames: ["patients"],
+            cases: [
+                PatternCase(
+                    key: "01", label: "Find", args: [.null], expected: .null,
+                    argVarRefs: ["patients"], expectedVarRef: "matches")
+            ],
+            variables: [FamilyVariable(name: "limit", value: .int(3))])
+        let src = try #require(
+            renderPatternFamily(
+                family, sectionVariables: [FamilyVariable(name: "cap", value: .int(9))],
+                perStudentNames: ["patients", "matches"], language: .python
+            ).first
+        ).source
+        try await pfAssertValidPythonSyntax(src, label: "find_01")
+        #expect(
+            src.contains(
+                "matches = _ck[\"matches\"]\npatients = _ck[\"patients\"]\n\ncap = 9\nlimit = 3\n\n"
+                    + "patients = patients\nexpected = matches\n"))
+    }
+
+    /// An `unorderedEquality` function with no parameters has no argument
+    /// declarations. The script says so in a comment where they would be,
+    /// and calls the function with no arguments.
+    @Test func unorderedEqualityWithNoArgumentsSaysSoInAComment() async throws {
+        let family = PatternFamily(
+            id: "none", name: "None", kind: .unorderedEquality, functionName: "f",
+            cases: [PatternCase(key: "01", label: "one", args: [], expected: .array([.int(1)]))])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        try await pfAssertValidPythonSyntax(src, label: "none_01")
+        #expect(src.contains("\n# (no input arguments)\nexpected = [1]\n"))
+        #expect(src.contains("result = student_module.f()"))
+    }
+
 }
