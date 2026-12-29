@@ -126,6 +126,15 @@ import Testing
         #expect(response.error?.code == -32_602)
     }
 
+    /// The two refusals tell the client what is wrong: a cursor that is not a
+    /// string, or a string that does not parse as a cursor.
+    @Test func eachCursorRefusalNamesItsOwnFault() async throws {
+        let garbage = try await toolsList(params: .object(["cursor": .string("garbage")]))
+        #expect(garbage.error == .invalidParams("Invalid cursor."))
+        let number = try await toolsList(params: .object(["cursor": .int(7)]))
+        #expect(number.error == .invalidParams("\"cursor\" must be a string."))
+    }
+
     // MARK: - Helpers
 
     private static func namesAndCursor(_ response: JSONRPCResponse) throws -> ([String], String?) {
