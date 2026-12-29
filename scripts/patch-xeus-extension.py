@@ -37,9 +37,9 @@ server headers cannot reach an already-cached immutable entry — only a URL
 change can. So this stage rewrites the URLs the loader mints, orphaning the
 stale entries:
   * in every xeus static chunk carrying the webpack chunk-URL template
-    (`+".js?v="+<hash-map>[id]`), the query becomes `?v=ck1<hash>`;
+    (`+".js?v="+<hash-map>[id]`), the query becomes `?v=ck2<hash>`;
   * in the built jupyter-lite.json, the xeus federated entry's `load` gains
-    `?ck1` — the bootstrap composes the script URL from it verbatim
+    `?ck2` — the bootstrap composes the script URL from it verbatim
     (`${fullLabextensionsUrl}/${name}/${load}` in build/*/bundle.js), and
     jupyter-lite.json itself is served with ETag revalidation, making it the
     reliable top of the invalidation chain.
@@ -48,6 +48,10 @@ a stale config never 404. Bump CACHE_BUST only if vendored-chunk bytes are
 ever again changed in place under unchanged names; an upstream re-vendor
 mints new hashes and does not need a bump (the buster is then redundant but
 harmless, and keeping it applied keeps the verify guard unconditional).
+
+History: ck1 for the v0.4.665 parselmouth stub; ck2 for the v0.7.0 guard
+against a synchronous waitAsync result (patch-waitasync-worker.py, #3437),
+which changes the same chunks in place again.
 """
 import json
 import pathlib
@@ -63,12 +67,12 @@ FETCH_CALL = (
 # the current chunks — takes its success path and yields the empty mapping.
 STUB = "/*chickadee:parselmouth-stub*/Promise.resolve({ok:!0,json:async()=>({})})"
 
-CACHE_BUST = "ck1"
+CACHE_BUST = "ck2"
 
 # The webpack chunk-URL template as emitted by the upstream build
 # (`...+".js?v="+({4:"1325...",...})[id]`) and its busted form. The bare
 # template appears exactly once per loader-carrying chunk; the replacement
-# turns every minted chunk URL into `<id>.<hash>.js?v=ck1<hash>`.
+# turns every minted chunk URL into `<id>.<hash>.js?v=ck2<hash>`.
 CHUNK_QUERY = '".js?v="'
 CHUNK_QUERY_BUSTED = f'".js?v={CACHE_BUST}"'
 

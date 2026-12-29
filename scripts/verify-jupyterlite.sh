@@ -182,6 +182,15 @@ if xeus_static.is_dir():
             f"xeus-extension loader files still mint un-busted chunk URLs: {bare_template} "
             "— run scripts/patch-xeus-extension.py (build-jupyterlite.sh does this)."
         )
+    # The coincident wait helper must treat a synchronous native waitAsync
+    # result as resolved (scripts/patch-waitasync-worker.py, stage 2, #3437).
+    # Un-guarded, a race on Chromium throws "S(...).value.then is not a
+    # function" and the kernel never leaves kernel_starting.
+    if not any("/*ck:waitAsync-sync*/" in p.read_text() for p in sorted(xeus_static.glob("*.js"))):
+        fail(
+            "xeus-extension chunks lack the synchronous-waitAsync guard — run "
+            "scripts/patch-waitasync-worker.py (build-jupyterlite.sh does this)."
+        )
     xeus_entry = next(
         (
             e

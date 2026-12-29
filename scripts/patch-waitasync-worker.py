@@ -17,12 +17,25 @@ Unknown"-class). A blob: worker is same-origin, inherits the page's COEP, and is
 already permitted by the CSP — so this lets those engines boot the kernel WITH
 cross-origin isolation (SharedArrayBuffer) intact, no fallback needed.
 
+Stage 2 — a synchronous waitAsync result (#3437). The same extensions wrap
+waitAsync in a helper, minified as `S=(A,g)=>A?G(g,0):(...,k)`, whose caller
+always does `S(...).value.then(...)`. A native `Atomics.waitAsync` (Chromium,
+Firefox) returns `{async:false,value:"not-equal"}` without a promise when the
+worker has already written its answer before the main thread starts to wait.
+Then `.value.then` throws "S(...).value.then is not a function", and the
+kernel never leaves `kernel_starting`. It is a timing race: jupyterlite-core
+0.8.8 made it fail twice in a row in the chromium lifecycle probe. The patch
+maps a synchronous result to the helper's own already-resolved value `k`
+(`{value:{then:A=>A()}}`, which its blocking branch returns), because
+"not-equal" means the answer is already there.
+
 Run from build-jupyterlite.sh after the bundle is generated. Idempotent:
 re-running once patched is a no-op. Fails loudly if the polyfill string is found
 in neither its original nor its patched form (an upstream change to re-examine —
 which SMOKE_SIMULATE_NO_WAITASYNC would also catch at runtime).
 """
 import pathlib
+import re
 import sys
 
 OLD = (
@@ -36,6 +49,54 @@ NEW = (
 )
 
 STATIC_GLOB = "extensions/@jupyterlite/*/static/*.js"
+
+# Stage 2. The coincident wait helper, matched by structure, not by its
+# minified names: `=(A,g)=>A?W(g,0):(T?((..)=>{for(;"timed-out"===w(..);)..})(g,..,T):w(g,0),K)`.
+# Group 1 and 2 are the parameters, 3 the waitAsync function, 6 the resolved
+# value. Only the `A?W(g,0):` head is rewritten.
+WAIT_HELPER = re.compile(
+    r'=\((\w+),(\w+)\)=>\1\?(\w+)\(\2,0\):'
+    r'\((\w+)\?\(\(\w+,\w+,\w+\)=>\{for\(;"timed-out"===(\w+)\(\w+,0,0,\w+\);\)\w+\(\)\}\)'
+    r'\(\2,\w+,\4\):\5\(\2,0\),(\w+)\)'
+)
+SYNC_MARK = "/*ck:waitAsync-sync*/"
+
+
+def guard_sync_result(match: re.Match[str]) -> str:
+    a, g, wait_async, resolved = match.group(1), match.group(2), match.group(3), match.group(6)
+    head = f"=({a},{g})=>{a}?{wait_async}({g},0):"
+    guarded = (
+        f"=({a},{g})=>{a}?{SYNC_MARK}(ckW=>ckW.async===!1?{resolved}:ckW)"
+        f"({wait_async}({g},0)):"
+    )
+    whole = match.group(0)
+    return guarded + whole[len(head):]
+
+
+def patch_sync_results(chunks: list[pathlib.Path]) -> int:
+    """Stage 2. Returns a process exit code."""
+    rewritten = 0
+    already = 0
+    for chunk in chunks:
+        text = chunk.read_text()
+        already += text.count(SYNC_MARK)
+        updated, count = WAIT_HELPER.subn(guard_sync_result, text)
+        if count:
+            chunk.write_text(updated)
+            rewritten += count
+    if rewritten:
+        print(f"patch-waitasync-worker: guarded {rewritten} wait helper(s) against a synchronous waitAsync result")
+        return 0
+    if already:
+        print(f"patch-waitasync-worker: {already} wait helper(s) already guarded — no-op")
+        return 0
+    print(
+        "patch-waitasync-worker: FAIL — the coincident wait helper was found in neither "
+        "its original nor its guarded form. A vended kernel extension likely changed; "
+        "re-examine WAIT_HELPER (#3437).",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def main() -> int:
@@ -61,10 +122,10 @@ def main() -> int:
 
     if rewritten:
         print(f"patch-waitasync-worker: rewrote {rewritten} data:→blob: worker(s)")
-        return 0
+        return patch_sync_results(chunks)
     if already:
         print(f"patch-waitasync-worker: already patched ({already} blob: worker(s)) — no-op")
-        return 0
+        return patch_sync_results(chunks)
 
     print(
         "patch-waitasync-worker: FAIL — the waitAsync data:-worker polyfill was found "
