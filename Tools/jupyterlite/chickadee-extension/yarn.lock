@@ -2777,15 +2777,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"cssesc@npm:^3.0.0":
-  version: 3.0.0
-  resolution: "cssesc@npm:3.0.0"
-  bin:
-    cssesc: bin/cssesc
-  checksum: f8c4ababffbc5e2ddf2fa9957dda1ee4af6048e22aeda1869d0d00843223c1b13ad3f5d88b51caa46c994225eacb636b764eb807a8883e2fb6f99b4f4e8c48b2
-  languageName: node
-  linkType: hard
-
 "csstype@npm:3.0.10":
   version: 3.0.10
   resolution: "csstype@npm:3.0.10"
@@ -3219,14 +3210,14 @@ __metadata:
   languageName: node
   linkType: hard
 
-"dom-serializer@npm:^3.0.0":
-  version: 3.1.1
-  resolution: "dom-serializer@npm:3.1.1"
+"dom-serializer@npm:^3.2.0":
+  version: 3.2.0
+  resolution: "dom-serializer@npm:3.2.0"
   dependencies:
     domelementtype: "npm:^3.0.0"
     domhandler: "npm:^6.0.0"
-    entities: "npm:^8.0.0"
-  checksum: 0735af64a9501dcdec15302b1d06566bf6aa28f77a14ed41af97bb44d815592c5f61083153320123a5c260c6df69a4dedd8e0bf2dd784247282350b6a18b447e
+    entities: "npm:^9.0.0"
+  checksum: 5002d0e1e4f654f49b474f2222f264e28d2f08c99baa4cdad2ed21c8cec83e3d691ea4cb414a54d679277efacd3cbe4ea104c792f23357be4c88c748602ea950
   languageName: node
   linkType: hard
 
@@ -3247,25 +3238,25 @@ __metadata:
   linkType: hard
 
 "dompurify@npm:^3.3.3":
-  version: 3.4.17
-  resolution: "dompurify@npm:3.4.17"
+  version: 3.5.1
+  resolution: "dompurify@npm:3.5.1"
   dependencies:
     "@types/trusted-types": "npm:^2.0.7"
   dependenciesMeta:
     "@types/trusted-types":
       optional: true
-  checksum: 7db2c669f966047fc605321df29369acd8bf25265309b169eca620b79dfa30cc87142fa83b868ddca3636527e97e85afd76a583ea82b68303050218216e1c8b6
+  checksum: 90a39d715b5b30dd160777c8c5801c6fdb7123c287c5db43fa9d7fab40a650cd2796c6db63293a9c98e4b8907d8886878e9d9dfee91288ffb94be5c0e76a8b94
   languageName: node
   linkType: hard
 
 "domutils@npm:^4.0.2":
-  version: 4.0.2
-  resolution: "domutils@npm:4.0.2"
+  version: 4.1.2
+  resolution: "domutils@npm:4.1.2"
   dependencies:
-    dom-serializer: "npm:^3.0.0"
+    dom-serializer: "npm:^3.2.0"
     domelementtype: "npm:^3.0.0"
     domhandler: "npm:^6.0.0"
-  checksum: aac5446c2944aec1de8dcaaa6c65ce1f37fd7603e1425a3c6e883280f321e5e995e208a0e367d34e3782ca6be203839675f09030cf7b884fe822ef2e69fd8c2f
+  checksum: d85371c1021c7c01cd3d1b093768f4ee3a68c200c164eba23d131ac3ae15e7654fb40b3f0e22d2cb3f042ad3fe2e70845edccb7a180642978b48445c3a818abd
   languageName: node
   linkType: hard
 
@@ -3319,6 +3310,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"entities@npm:^9.0.0":
+  version: 9.0.0
+  resolution: "entities@npm:9.0.0"
+  checksum: 7caf889aa43daaa4cc34c09d3f7cb07bdf62b0eb80f607f913209cb6608dd860799225d6656b7f533ca1f1e80cdca9eb87a2ce4a6886cffb617c160961b52753
+  languageName: node
+  linkType: hard
+
 "envinfo@npm:^7.7.3":
   version: 7.21.0
   resolution: "envinfo@npm:7.21.0"
@@ -3343,16 +3341,12 @@ __metadata:
   linkType: hard
 
 "es-toolkit@npm:^1.45.1":
-  version: 1.52.0
-  resolution: "es-toolkit@npm:1.52.0"
+  version: 1.54.0
+  resolution: "es-toolkit@npm:1.54.0"
   dependenciesMeta:
-    "@trivago/prettier-plugin-sort-imports@4.3.0":
-      unplugged: true
-    prettier-plugin-sort-re-exports@0.0.1:
-      unplugged: true
     vitepress-plugin-sandpack@1.1.4:
       unplugged: true
-  checksum: 53c25579941028646409ba24f6794aff8103d49124ffc0389733200e9d9bc16b7f813f531ad0bf403159d4f7a3389c95125596a505953f8937d350958095293b
+  checksum: c76809444c543bb5cc758032db6b4b8f3982c7e318d0427442f37c7929704b79d50a16e8c8930396ea9a9d9a3df9dd57ef8385f18c940986f1f10c62119fafbb
   languageName: node
   linkType: hard
 
@@ -4261,12 +4255,11 @@ __metadata:
   linkType: hard
 
 "postcss-selector-parser@npm:^7.0.0":
-  version: 7.1.6
-  resolution: "postcss-selector-parser@npm:7.1.6"
+  version: 7.2.1
+  resolution: "postcss-selector-parser@npm:7.2.1"
   dependencies:
-    cssesc: "npm:^3.0.0"
     util-deprecate: "npm:^1.0.2"
-  checksum: 4588a63d378cc46b85e19bdbcd157431094bfad096d022deadf81569a804ce3d3aa80257b1f4f81206d50f10f952472438243a8e916f5b6f905ba5fbb052e4a1
+  checksum: 96c6bc63202a833f8ba1735faffacafab6e3535b3d5278b54b641b33342f38841d237c4c19ebb1ef38d857034611a056fe1910709c39761d9095036d9405e0d3
   languageName: node
   linkType: hard
 

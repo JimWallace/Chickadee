@@ -126,6 +126,28 @@ import Testing
         #expect(!sameDraftContent(stored, edited))
     }
 
+    /// JupyterLab also saves `language_info`, and it can add the kernel
+    /// metadata to a notebook that had no `metadata` object at all. A mutation
+    /// run (batch 132) found that the test above passed when `language_info`
+    /// was kept, and when an emptied `metadata` object stayed in place of an
+    /// absent one.
+    @Test func languageInfoAndAnAddedMetadataObjectAreNotEdits() {
+        let stored = Data(#"{"cells":[{"cell_type":"code","source":["x = 1"]}],"metadata":{},"nbformat":4}"#.utf8)
+        let resaved = Data(
+            #"{"cells":[{"cell_type":"code","source":["x = 1"]}],"metadata":{"language_info":{"name":"python","version":"3.11"}},"nbformat":4}"#
+                .utf8)
+        let noMetadata = Data(#"{"cells":[{"cell_type":"code","source":["x = 1"]}],"nbformat":4}"#.utf8)
+        let kernelAdded = Data(
+            #"{"cells":[{"cell_type":"code","source":["x = 1"]}],"metadata":{"kernelspec":{"name":"python"}},"nbformat":4}"#
+                .utf8)
+        let authored = Data(
+            #"{"cells":[{"cell_type":"code","source":["x = 1"]}],"metadata":{"kernelspec":{"name":"python"},"title":"Lab 1"},"nbformat":4}"#
+                .utf8)
+        #expect(sameDraftContent(stored, resaved))
+        #expect(sameDraftContent(noMetadata, kernelAdded))
+        #expect(!sameDraftContent(noMetadata, authored))
+    }
+
     @Test func aSecondBackupInTheSameMinuteGetsItsOwnName() throws {
         _ = try reconcile(seed: notebook("v1"))
         try write(notebook("edit one"), draftPath)

@@ -199,6 +199,22 @@ import VaporTesting
         }
     }
 
+    /// A spend that names no setup, or a setup with no assignment row (a
+    /// draft), is 404 and writes no row.
+    @Test(arguments: ["setup_sr_missing", "setup_sr_draft"])
+    func spendRefusedWhenTheSetupHasNoAssignment(setupID: String) async throws {
+        try await withTestApp { app in
+            let (cookie, _, _) = try await seedRevealFixture(
+                app: app, setupID: "setup_sr_base", subID: "sub_sr_base")
+            try await wrInsertSetup(id: "setup_sr_draft", manifest: wrManifestWithSecretTier, on: app)
+            let status = try await spendPOST(
+                app: app, setupID: setupID, subID: "sub_sr_base", cookie: cookie)
+            #expect(status == .notFound)
+            let spendCount = try await APISecretRevealUnlock.query(on: app.db).count()
+            #expect(spendCount == 0)
+        }
+    }
+
     // MARK: - Toggle-off after spend
 
     @Test func toggleOffAfterSpendReAggregatesSecret() async throws {

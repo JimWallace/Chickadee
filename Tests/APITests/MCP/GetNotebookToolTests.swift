@@ -51,6 +51,52 @@ import Vapor
         }
     }
 
+    @Test func outputValidatesAgainstTheAdvertisedSchema() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            try twoCellNotebook.write(
+                toFile: app.testSetupsDirectory + "setup_nb.ipynb", atomically: true,
+                encoding: .utf8)
+
+            let output = try await GetNotebookTool().execute(
+                GetNotebookTool.Input(assignmentPublicID: assignment.publicID), mcpContext(app))
+
+            let schema = try #require(GetNotebookTool.outputSchema)
+            let encoded = try JSONValue(encoding: output)
+            #expect(MCPOutputSchemaValidator.violations(of: encoded, against: schema).isEmpty)
+            #expect(encoded.objectValue?["cellCount"] == .int(2))
+            // A read tool: content:read alone, and annotated read-only.
+            #expect(GetNotebookTool.requiredScopes == [.read])
+            #expect(GetNotebookTool.annotations?.readOnlyHint == true)
+        }
+    }
+
+    @Test func notebookThatIsNotJSONIsAnExecutionFailure() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app)
+            try "not a notebook".write(
+                toFile: app.testSetupsDirectory + "setup_nb.ipynb", atomically: true,
+                encoding: .utf8)
+
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await GetNotebookTool().execute(
+                    GetNotebookTool.Input(assignmentPublicID: assignment.publicID), mcpContext(app))
+            }
+            #expect(error == .executionFailed(detail: "The stored notebook is not valid JSON."))
+        }
+    }
+
+    @Test func missingNotebookIsAnInvalidArgument() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app, withNotebook: false)
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await GetNotebookTool().execute(
+                    GetNotebookTool.Input(assignmentPublicID: assignment.publicID), mcpContext(app))
+            }
+            #expect(error == .invalidArguments(detail: "This assignment has no notebook to return."))
+        }
+    }
+
     @Test func returnsEmptyCellsForBlankNotebook() async throws {
         try await withTestApp { app in
             let assignment = try await fixture(on: app)

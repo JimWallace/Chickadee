@@ -300,6 +300,101 @@ import VaporTesting
         }
     }
 
+    // MARK: - Mutation survivors
+
+    /// An app with the fast path alone, so a request it refuses falls through
+    /// to the router and gets 404.
+    private func makeFastPathOnlyApp(publicDirectory: String? = nil) async throws -> Application {
+        let app = try await Application.make(.testing)
+        app.middleware.use(EditorAssetFastPathMiddleware(publicDirectory: publicDirectory ?? publicDir))
+        return app
+    }
+
+    /// A HEAD request takes the fast path too, so it gets the same cache policy
+    /// as the GET.
+    @Test func aHEADRequestGetsTheFastPathCachePolicy() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.HEAD, "/jupyterlite/build/100.5a28c9e.js") { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: .cacheControl) == "public, max-age=31536000, immutable")
+            }
+        }
+    }
+
+    /// Only GET and HEAD are served.
+    @Test func aPOSTIsNotServedByTheFastPath() async throws {
+        try await withApp(try await makeFastPathOnlyApp()) { app in
+            try await app.asyncTest(.POST, "/vendor/jszip.min.js") { res async in
+                #expect(res.status == .notFound)
+                #expect(res.body.string.contains("jszip") == false)
+            }
+        }
+    }
+
+    /// A traversal that climbs out of the public directory is refused by the
+    /// fast path itself, not only by FileMiddleware.
+    @Test func aTraversalOutOfThePublicDirectoryIsNotServed() async throws {
+        try await withApp(try await makeFastPathOnlyApp()) { app in
+            try await app.asyncTest(.GET, "/jupyterlite/build/../../../secret.txt") { res async in
+                #expect(res.status == .notFound)
+                #expect(res.body.string.contains("top-secret") == false)
+            }
+        }
+    }
+
+    /// The path is percent-decoded before the file lookup.
+    @Test func aPercentEncodedNameIsServed() async throws {
+        try "spaced".write(toFile: publicDir + "vendor/two words.js", atomically: true, encoding: .utf8)
+        try await withApp(try await makeFastPathOnlyApp()) { app in
+            try await app.asyncTest(.GET, "/vendor/two%20words.js") { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string == "spaced")
+                #expect(res.headers.first(name: .cacheControl) == "no-cache")
+            }
+        }
+    }
+
+    /// A public directory given without its trailing slash still serves files.
+    @Test func aPublicDirectoryWithoutATrailingSlashServesFiles() async throws {
+        try await withApp(try await makeFastPathOnlyApp(publicDirectory: String(publicDir.dropLast()))) { app in
+            try await app.asyncTest(.GET, "/vendor/jszip.min.js") { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string == "jszip")
+            }
+        }
+    }
+
+    /// A directory is not a file: the request falls through.
+    @Test func aDirectoryFallsThroughToTheNormalChain() async throws {
+        try await withApp(try await makeFastPathOnlyApp()) { app in
+            try await app.asyncTest(.GET, "/jupyterlite/extensions/@jupyterlite/kernel") { res async in
+                #expect(res.status == .notFound)
+            }
+        }
+    }
+
+    /// Cross-origin isolation is off unless the caller turns it on.
+    @Test func isolationIsOffByDefault() async throws {
+        try await withApp(try await makeFastPathOnlyApp()) { app in
+            try await app.asyncTest(.GET, "/vendor/jszip.min.js") { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.first(name: "Cross-Origin-Embedder-Policy") == nil)
+            }
+        }
+    }
+
+    /// The edges of the content-hash rule: at least 7 characters, lowercase hex
+    /// only, and only in the two bundle trees.
+    @Test(arguments: [
+        "/jupyterlite/build/100.abcdef.js",
+        "/jupyterlite/build/Font.ABCDEF12.woff",
+        "/vendor/lib.5a28c9e.js",
+        "/jupyterlite/xeus/chickadee-python/kernel_packages/meta.5a28c9e1.json",
+    ])
+    func aNameOutsideTheContentHashRuleIsNotHashed(path: String) {
+        #expect(!EditorAssetFastPathMiddleware.isContentHashedBundleAsset(path: path))
+    }
+
     /// One prefix per kernel language, and none for an upload-only one: those
     /// envs are never vendored, so a prefix for them would be a dead string
     /// tested against every request path.

@@ -4,6 +4,7 @@
 // content surface, and scope clamping.
 
 import Core
+import Fluent
 import Foundation
 import JWT
 import Testing
@@ -77,6 +78,30 @@ import VaporTesting
             let res = try await post(app, body: body, bearer: token)
             #expect(res.status == .ok)
             #expect(res.body.string.contains("read_only"))
+        }
+    }
+
+    /// The audit row of a tool call names the token subject (with the -MCP
+    /// suffix) and the agent that the token was minted for.
+    @Test func toolCallAuditNamesTheSubjectAndTheAgent() async throws {
+        let (app, authority) = try await makeMountedApp()
+        try await withApp(app) { app in
+            let token = try await authority.mint(
+                subject: "root", scopeStrings: ["diagnostics:read"], issuer: issuer, audience: resource,
+                ttlSeconds: 3600, clientID: "client-7", agentName: "Audit Agent")
+            let body =
+                #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_deployment_info"}}"#
+            let res = try await post(app, body: body, bearer: token)
+            #expect(res.status == .ok)
+
+            let rows = try await APIAuditLogEntry.query(on: app.db)
+                .filter(\.$action == AuditAction.adminMcpToolCalled.rawValue)
+                .all()
+            #expect(rows.count == 1)
+            let row = try #require(rows.first)
+            #expect(row.actorUsername == "root-MCP")
+            #expect(row.metadataDictionary["tool"] == "get_deployment_info")
+            #expect(row.metadataDictionary["via_agent"] == "Audit Agent")
         }
     }
 

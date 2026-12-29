@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 39).** New tests check two authoring checks. The missing-data-file check matches a file extension in any case, does not report an absolute path, names the file in its fix, treats a binary or append mode and a capitalized writer such as `ExcelWriter` as a write, ignores a read of a file that a later cell writes, and reads the write test per line. The never-awarded check reports a test-passes condition with no target, reports each dangling condition, reports a class goal with a dangling test once, and reports an unevaluable union goal for its shape only. No behaviour changes.

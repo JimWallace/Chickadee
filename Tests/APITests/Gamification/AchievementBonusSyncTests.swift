@@ -144,6 +144,28 @@ import VaporTesting
         }
     }
 
+    /// A course that sends its grades through LTI AGS gets the same re-push,
+    /// on the AGS queue (`requestGradePush(.allStudents)`). The tests above
+    /// read only the BrightSpace flag, so a mutant that removed the AGS call
+    /// survived them, and an AGS course would keep each early bonus.
+    @Test func freezingAPointsGoalQueuesTheClassForTheAGSPush() async throws {
+        try await withTestApp { app in
+            try await seedClassGoalAssignment(
+                prefix: "bags", dueAt: Date().addingTimeInterval(-3600), wiredToLEARN: false, on: app)
+            let course = try #require(
+                try await APICourse.find(try await app.testCourseID(enrollmentMode: .auto), on: app.db))
+            course.ltiGradesEnabled = true
+            course.ltiPlatformID = UUID()
+            try await course.save(on: app.db)
+
+            _ = try await evaluateClassGoalAchievements(on: app.db, logger: app.logger)
+
+            let queued = try await APILTIGradeSync.query(on: app.db).filter(\.$testSetupID == "bags_setup").all()
+            #expect(queued.count == 1)
+            #expect(queued.first?.pending == true)
+        }
+    }
+
     // MARK: - What must NOT re-queue
 
     @Test func aLiveGoalDoesNotRequeue() async throws {

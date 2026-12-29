@@ -26,7 +26,9 @@ Follow the rules in `Tools/maintenance/README.md`.
 2. Ignore the "Phantom mutants" sections. For each real survivor:
    1. Confirm it by hand: make the mutation and run the suite.
    2. Answer it one of three ways:
-      - kill it with a test in a new file under `Tests/` (Swift Testing);
+      - kill it with a test in the suite that already tests the type
+        (Swift Testing). Add a new file only for a type that has no suite
+        (`Tools/maintenance/README.md`);
       - record it in `equivalent-mutants.json` with an argument for why no
         reachable input tells the two versions apart (a label is not an
         argument);

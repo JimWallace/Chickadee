@@ -146,6 +146,53 @@ import VaporTesting
         }
     }
 
+    /// An instructor's Save stores the LEARN assessment id without the
+    /// whitespace around it, and a blank id clears the link.
+    @Test func instructorSaveTrimsTheGradeObjectIDAndABlankOneClearsIt() async throws {
+        try await withApp(app) { _ in
+            let fixture = try await fixture(role: .instructor)
+            try await save(fixture, ["gradeObjectID": "  4242 "]) { res in
+                #expect(res.status == .seeOther)
+                #expect(!(res.headers.first(name: .location) ?? "").contains("error="))
+            }
+            #expect(try await stored(fixture).brightspaceGradeObjectID == "4242")
+
+            try await save(fixture, ["gradeObjectID": "   "]) { res in
+                #expect(res.status == .seeOther)
+            }
+            #expect(try await stored(fixture).brightspaceGradeObjectID == nil)
+        }
+    }
+
+    /// An uploaded assignment notebook that is not JSON sends the Save back
+    /// to the form with the reason, before anything on the row changes.
+    @Test func saveWithAnUploadedNotebookThatIsNotJSONIsRefusedAndWritesNothing() async throws {
+        try await withApp(app) { _ in
+            let fixture = try await fixture(role: .instructor)
+            let manifestBefore = try #require(try await APITestSetup.find("tasave_setup", on: app.db)).manifest
+            let res = try await postMultipartForm(
+                "/instructor/\(fixture.assignment.publicID)/edit/save", cookie: fixture.sessionCookie,
+                fields: [
+                    ("_csrf", fixture.csrf), ("assignmentName", "Lab 1"), ("dueAt", "2026-11-09T17:00"),
+                    ("startsAt", ""), ("assignmentLanguage", "python"), ("gradeObjectID", "77"),
+                ],
+                files: [("assignmentNotebookFile", "lab.ipynb", "application/json", Data("not a notebook".utf8))],
+                on: app)
+            #expect(res.status == .seeOther)
+            let location = res.headers.first(name: .location)?.removingPercentEncoding ?? ""
+            #expect(
+                location.replacingOccurrences(of: "+", with: " ")
+                    .contains("Assignment notebook (.ipynb) is required and must be valid JSON"),
+                "got: \(location)")
+            let after = try await stored(fixture)
+            #expect(after.dueAt == parseDueDate(Self.dueLocal))
+            #expect(after.brightspaceGradeObjectID == nil)
+            #expect(after.visibility != .closed)
+            let manifestAfter = try #require(try await APITestSetup.find("tasave_setup", on: app.db)).manifest
+            #expect(manifestAfter == manifestBefore)
+        }
+    }
+
     /// `persistSubmissionMode` reports the rule that `ManifestCoherence`
     /// gives, not always the upload + browser message.
     @Test func submissionModeRefusalReportsTheCoherenceReason() async throws {

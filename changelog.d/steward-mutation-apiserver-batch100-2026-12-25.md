@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 100).** New tests check the R pattern-family renderer and the LTI grade sync queue. The R existence guard looks the name up in the submission only and fails with `failed()`, a multi-line case label stays one comment line, the variable block sits one blank line below the header, the `input:` line keeps a quoted name quoted, and four more type aliases map to their R predicates. No queue entry point writes a row for a course off AGS or for a validation run, "push all" queues only this setup's submitters and overrides, and the launch retry touches only the launching student's rows in the launch course. No behaviour changes.

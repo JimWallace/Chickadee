@@ -353,4 +353,22 @@ import Testing
             #expect(all[language] == nil, "\(language) has no vendored kernel")
         }
     }
+
+    /// One missing index disables the check for its language only. The loop
+    /// must go on to the next language: a `break` at the first miss (a hand
+    /// mutant in batch 90) passes every test that puts Python, the first
+    /// language in `allCases`, into the directory. Here only R has an index.
+    @Test func aMissingIndexForAnEarlierLanguageDoesNotStopTheLaterOnes() throws {
+        let directory = try Self.temporaryPublicDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let envDirectory = directory.appendingPathComponent("jupyterlite/xeus/chickadee-r")
+        try FileManager.default.createDirectory(at: envDirectory, withIntermediateDirectories: true)
+        try Data(#"{"modules":["dplyr"],"stdlibModules":[]}"#.utf8)
+            .write(to: envDirectory.appendingPathComponent("importable-modules.json"))
+
+        let all = KernelEnvironments.load(publicDirectory: directory.path)
+        #expect(all[.python] == nil)
+        let r = try #require(all[.r])
+        #expect(r.provides("dplyr"))
+    }
 }

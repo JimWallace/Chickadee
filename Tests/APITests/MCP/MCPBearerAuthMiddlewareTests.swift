@@ -14,11 +14,11 @@ import VaporTesting
 
     /// Builds a test app with the authority set and a `/guarded` route behind
     /// the middleware that echoes the principal.
-    private func makeGuardedApp() async throws -> (Application, MCPTokenAuthority) {
+    private func makeGuardedApp(installAuthority: Bool = true) async throws -> (Application, MCPTokenAuthority) {
         let authority = try await MCPTokenAuthority.make(
             privateKeyPEM: ES256PrivateKey().pemRepresentation, keyID: "k")
         let app = try await makeTestingApplication { app in
-            app.mcpTokenAuthority = authority
+            if installAuthority { app.mcpTokenAuthority = authority }
             // The middleware clamps token scopes to the mode's ceiling; mounting it
             // at all implies a mounted, write-capable mode in production.
             app.appConfig = .testDefaults(
@@ -86,6 +86,53 @@ import VaporTesting
             ) { res async in
                 #expect(res.status == .forbidden)
                 #expect(res.headers.first(name: .wwwAuthenticate)?.contains("insufficient_scope") == true)
+            }
+        }
+    }
+
+    /// The challenge for a request with no token names no error (RFC 6750
+    /// section 3.1): the client has not tried to authenticate yet.
+    @Test func missingTokenChallengeNamesNoError() async throws {
+        let (app, _) = try await makeGuardedApp()
+        try await withApp(app) { app in
+            try await app.asyncTest(.GET, "/guarded") { res async in
+                #expect(res.status == .unauthorized)
+                #expect(res.headers.first(name: .wwwAuthenticate) == "Bearer resource_metadata=\"\(metadataURL)\"")
+            }
+        }
+    }
+
+    @Test func wrongAudienceChallengeSaysInvalidToken() async throws {
+        let (app, authority) = try await makeGuardedApp()
+        try await withApp(app) { app in
+            let token = try await authority.mint(
+                subject: "a", scopes: [.read],
+                issuer: issuer, audience: "https://chickadee.example/admin-mcp", ttlSeconds: 3600)
+            try await app.asyncTest(
+                .GET, "/guarded", headers: ["Authorization": "Bearer \(token)"]
+            ) { res async in
+                #expect(res.status == .unauthorized)
+                #expect(
+                    res.headers.first(name: .wwwAuthenticate)
+                        == "Bearer resource_metadata=\"\(metadataURL)\", error=\"invalid_token\"")
+            }
+        }
+    }
+
+    /// A server that mounts the gate without a token authority is
+    /// misconfigured. The request fails as a server error, not as a
+    /// challenge that tells the client to get a new token.
+    @Test func aMissingTokenAuthorityIsAServerError() async throws {
+        let (app, authority) = try await makeGuardedApp(installAuthority: false)
+        try await withApp(app) { app in
+            let token = try await authority.mint(
+                subject: "agent", scopes: [.read],
+                issuer: issuer, audience: resource, ttlSeconds: 3600)
+            try await app.asyncTest(
+                .GET, "/guarded", headers: ["Authorization": "Bearer \(token)"]
+            ) { res async in
+                #expect(res.status == .internalServerError)
+                #expect(res.headers.first(name: .wwwAuthenticate) == nil)
             }
         }
     }

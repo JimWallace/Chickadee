@@ -44,6 +44,28 @@ import Vapor
         #expect(!LTIServiceHost.permits("http://127.0.0.1/items", hosts: Self.hosts))
     }
 
+    /// `URL` gives an empty host, not nil, for a URL such as `https://:443/`.
+    /// Such a URL names no host, so no registration can permit it.
+    @Test func aURLWithAnEmptyHostHasNoHost() {
+        #expect(LTIServiceHost.host(of: "https://:443/items") == nil)
+        #expect(LTIServiceHost.hosts(of: ["https://:443/items", "https://LMS.Example.EDU/a"]) == ["lms.example.edu"])
+        #expect(!LTIServiceHost.permits("https://:443/items", hosts: [""]))
+    }
+
+    @Test func theSchemeIsCaseInsensitive() {
+        #expect(LTIServiceHost.permits("HTTPS://lms.example.edu/items/1", hosts: Self.hosts))
+        #expect(LTIServiceHost.permits("HTTP://localhost/items", hosts: ["localhost"]))
+        #expect(!LTIServiceHost.permits("HTTP://lms.example.edu/items/1", hosts: Self.hosts))
+    }
+
+    /// Each loopback address that `URL` can give as a host accepts plain
+    /// `http`, when the registration names it.
+    @Test(arguments: ["http://127.0.0.1:8080/items", "http://[::1]:8080/items"])
+    func plainHTTPIsAcceptedOnEachRegisteredLoopbackAddress(url: String) throws {
+        let host = try #require(LTIServiceHost.host(of: url))
+        #expect(LTIServiceHost.permits(url, hosts: [host]))
+    }
+
     /// Brightspace serves AGS and NRPS from the LMS host and its token
     /// endpoint from another, so both must count.
     @Test func aRegistrationNamesTheHostsOfAllItsURLs() {
