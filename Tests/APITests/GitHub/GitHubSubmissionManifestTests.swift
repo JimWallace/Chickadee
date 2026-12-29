@@ -4,11 +4,11 @@
 // absent means off and leaves the bytes alone, a suite rebuild keeps it, the
 // runner never sees it, and only a worker-graded assignment offers it.
 
-import Core
 import Foundation
 import Testing
 
 @testable import APIServer
+@testable import Core
 
 @Suite struct GitHubSubmissionManifestTests {
     static let base = TestManifests.emptySuite
@@ -35,8 +35,8 @@ import Testing
 
     @Test func runnerManifestDropsIt() throws {
         let props = try decode(#"{"schemaVersion":1,"githubSubmission":true}"#)
-        #expect(!props.runnerSanitized().githubSubmission)
-        #expect(!(try encoded(props.runnerSanitized())).contains("githubSubmission"))
+        #expect(!props.runnerManifest().testProperties.githubSubmission)
+        #expect(!(try encoded(props.runnerManifest().testProperties)).contains("githubSubmission"))
     }
 
     @Test func suiteRebuildKeepsIt() throws {
@@ -67,6 +67,19 @@ import Testing
         let summary = GitHubSubmitState.summary(of: long)
         #expect(summary.count == GitHubSubmitState.summaryLimit)
         #expect(summary.hasSuffix("…"))
+    }
+
+    @Test func aSummaryOfExactlyTheLimitIsKeptWhole() {
+        let exact = String(repeating: "y", count: GitHubSubmitState.summaryLimit)
+        #expect(GitHubSubmitState.summary(of: exact) == exact)
+    }
+
+    /// The link escapes each segment, so a name from outside GitHub's rules
+    /// cannot change the path or add a query.
+    @Test func commitLinkEscapesASegmentOutsideGitHubsRules() {
+        #expect(
+            GitHubSourceLink.commitURL(repositoryName: "octo student/lab?1", sha: "abc")
+                == "https://github.com/octo%20student/lab%3F1/commit/abc")
     }
 
     @Test func commitLinkEscapesNothingAGitHubNameCanHold() {

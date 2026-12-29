@@ -27,6 +27,11 @@ import Testing
         #expect(OutboundProxyConfig.parse("http://proxy.example") == nil)
     }
 
+    /// `http://:3128` has a port but an empty host, and a proxy needs both.
+    @Test func rejectsAnEmptyHost() {
+        #expect(OutboundProxyConfig.parse("http://:3128") == nil)
+    }
+
     @Test func rejectsEmpty() {
         #expect(OutboundProxyConfig.parse("") == nil)
         #expect(OutboundProxyConfig.parse("   ") == nil)
@@ -48,6 +53,15 @@ import Testing
             let proxy = OutboundProxyConfig.fromEnvironment()
             #expect(proxy?.host == "172.16.136.36")
             #expect(proxy?.port == 3128)
+        }
+    }
+
+    /// A value written by `echo` into an env file ends in a newline. `parse`
+    /// trims spaces only, so the environment read must trim the newline first.
+    @Test func aTrailingNewlineInTheEnvironmentIsTrimmed() async throws {
+        try await withTestEnvironment(["OUTBOUND_HTTP_PROXY": "http://proxy.example:3128\n"]) {
+            let proxy = try #require(OutboundProxyConfig.fromEnvironment())
+            #expect(proxy == OutboundProxyConfig(host: "proxy.example", port: 3128))
         }
     }
 }

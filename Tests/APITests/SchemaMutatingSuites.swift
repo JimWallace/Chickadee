@@ -8,25 +8,30 @@ import Testing
 /// Suites that change their database's SHAPE, and therefore must not be given
 /// a recycled schema.
 ///
-/// Four suites, one consequence:
+/// Six suites, one consequence:
 ///
 ///   * `LegacyMigrationNamespaceGuardTests` rewrites the Fluent migration
 ///     log: it renames a history row into a legacy namespace to prove the
-///     server refuses to boot on it.
+///     server refuses to boot on it, and it drops the migration table to
+///     prove the check passes when there is no history.
 ///   * `MCPAuditFailClosedTests` drops the `audit_log` table outright, to
 ///     prove a write tool fails closed when its audit record cannot persist.
+///   * `AuditLoggerFailureTests` drops the `audit_log` table, to prove
+///     `AuditLogger` returns nil and logs when a write or an update fails.
 ///   * `GetValidationResultVariantFallbackTests` drops the
 ///     `validation_variants` table, to prove `get_validation_result` still
 ///     reports the primary run when the variant batch cannot be read.
 ///   * `ResultCollectionBackfillMigrationTests` builds a legacy-shaped schema
 ///     with raw DDL.
+///   * `WorkerJobPayloadStoreFailureTests` drops a per-student seed or deal
+///     table, to prove the job payload handles a failed read of each.
 ///
 /// Each is exactly right against a schema it owns, and each would leave a
 /// pooled schema different from a freshly migrated one — a corruption that
 /// surfaces as unrelated tests failing on a missing table, several files away
 /// from the cause.
 ///
-/// (One of the four is declared and inert.
+/// (One of the six is declared and inert.
 /// `ResultCollectionBackfillMigrationTests` builds a bare application on an
 /// empty private schema (`configureEmptyPostgresTestSchema`) and never calls
 /// `configureTestDatabase`, so it asks the pool for nothing. It is listed
@@ -56,10 +61,12 @@ import Testing
 /// missed by a hand search that forgot to recurse into `Tests/APITests/MCP/`.
 enum SchemaMutatingSuites {
     static let names: Set<String> = [
+        "AuditLoggerFailureTests",
         "LegacyMigrationNamespaceGuardTests",
         "MCPAuditFailClosedTests",
         "ResultCollectionBackfillMigrationTests",
         "GetValidationResultVariantFallbackTests",
+        "WorkerJobPayloadStoreFailureTests",
     ]
 
     /// True when the test currently running belongs to one of those suites.

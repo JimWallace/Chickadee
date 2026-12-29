@@ -38,7 +38,12 @@ import re
 import sys
 
 ROW = re.compile(r"^(\S+\.swift):(\d+)\s+(\S+)\s+mutant (survived|killed)", re.M)
-SCHEMA_ID = re.compile(r'environment\["([A-Za-z0-9_]+?)_([A-Za-z]+)_(\d+)_(\d+)_(\d+)"\]')
+# The stem is the file name without `.swift`, so it takes every character a
+# Swift file name in this repository uses: an extension file is `Foo+Bar.swift`.
+# A stem that this class refused matched no guard, and every survivor of that
+# file was filed as a phantom (batch 24, 2026-12-13: 7 real survivors, a
+# reported 100%).
+SCHEMA_ID = re.compile(r'environment\["([A-Za-z0-9_+\-]+?)_([A-Za-z]+)_(\d+)_(\d+)_(\d+)"\]')
 SCORE = re.compile(r"Mutation Score of Test Suite:\s*(\d+)%")
 TOOK = re.compile(r"Muter took\s+(\S+)")
 BUILD_FAILED = re.compile(r"^error: Build failed", re.M)

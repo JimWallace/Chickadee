@@ -87,7 +87,8 @@ import VaporTesting
                     seed: seed, score: won ? 1 : 0, metric: won ? 1 : 0, won: won))
         }
         try await recordActivityMatch(
-            testSetupID: fx.setupID, userID: try user.requireID(), submissionID: submissionID,
+            setup: try await requireTestSetup(fx.setupID, on: app.db), userID: try user.requireID(),
+            submissionID: submissionID,
             outcomes: [outcome("match", metric: reports.isEmpty ? nil : 1)],
             matches: reports.isEmpty ? nil : reports, on: app.db)
     }
@@ -111,7 +112,7 @@ import VaporTesting
     /// A defeats B and not C; the same rows give A two tests run and one
     /// kill, and give B a defeat while C keeps holding.
     @Test func oneJobIsReadAsBothAKillAndADefeat() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "read")
             _ = try await arInsertSubmission(
                 id: "read_b1", testSetupID: fx.setupID, userID: try fx.b.requireID(), on: app)
@@ -153,7 +154,7 @@ import VaporTesting
     /// A union kind writes no standings row and moves no standings record:
     /// a stored number would answer only the tester's half.
     @Test func aUnionKindMaterialisesNoStandings() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "nostand")
             _ = try await arInsertSubmission(
                 id: "nostand_b1", testSetupID: fx.setupID, userID: try fx.b.requireID(), on: app)
@@ -177,7 +178,7 @@ import VaporTesting
     /// A kill stays with the student whose test found the fault after the
     /// author resubmits; the author's fresh code is untested again.
     @Test func aKillSurvivesTheTargetsResubmissionButTheDefenceDoesNot() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "resub")
             _ = try await arInsertSubmission(
                 id: "resub_b1", testSetupID: fx.setupID, userID: try fx.b.requireID(), on: app)
@@ -208,7 +209,7 @@ import VaporTesting
     /// so the kill survives the retest as it survives the resubmission
     /// (#2187). Only a standings kind voids the earlier rows.
     @Test func aKillSurvivesARetestOfTheTester() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "rekill")
             _ = try await arInsertSubmission(
                 id: "rekill_b1", testSetupID: fx.setupID, userID: try fx.b.requireID(), on: app)
@@ -236,7 +237,7 @@ import VaporTesting
     /// A student's own earlier submission is not a target of their own
     /// tests, and staff never enter either half.
     @Test func aStudentNeverTestsThemselvesAndStaffNeverAppear() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "self")
             _ = try await arInsertSubmission(
                 id: "self_a0", testSetupID: fx.setupID, userID: try fx.a.requireID(), on: app)
@@ -264,10 +265,48 @@ import VaporTesting
         }
     }
 
+    /// Both halves sort on every key, in order. Kills: most classmates
+    /// defeated, then most faced, then the submission ID. Defences: code
+    /// that stands, then most faced, then the submission ID. Each step of
+    /// the play below makes one key decide one pair. A batch 11 hand
+    /// application of the run-10 phantoms found seven survivors in the two
+    /// sorts: in the kills sort `defeated !=` to `==`, `faced !=` to `==`,
+    /// `faced >` to `<` and the submission ID `<` to `>`; in the defences
+    /// sort `faced !=` to `==`, `faced >` to `<` and the submission ID `<`
+    /// to `>`. The only order test read the first kill and the last defence.
+    @Test func bothHalvesSortOnEveryKeyInOrder() async throws {
+        try await withTestApp { app in
+            let fx = try await fixture(app, prefix: "order")
+            let d = try await arInsertStudent(username: "order_d", on: app)
+            try await arEnrollStudentInTestCourse(d, on: app)
+            _ = try await arInsertSubmission(
+                id: "order_a1", testSetupID: fx.setupID, userID: try fx.a.requireID(), on: app)
+            // C faces only A and defeats A; B then faces A and C and
+            // defeats nobody; D submits last and faces nobody.
+            try await play(app, fx: fx, user: fx.c, submissionID: "order_c1", defeats: ["order_a1"])
+            try await play(app, fx: fx, user: fx.b, submissionID: "order_b1", defeats: [])
+            _ = try await arInsertSubmission(
+                id: "order_d1", testSetupID: fx.setupID, userID: try d.requireID(), on: app)
+
+            let tally = try await tally(app, fx)
+            let (a, b, c, dID) = (
+                try fx.a.requireID(), try fx.b.requireID(), try fx.c.requireID(), try d.requireID()
+            )
+            // C (1 defeated, 1 faced), B (0, 2), then A and D (0, 0) by ID.
+            #expect(tally.kills.map(\.userID) == [c, b, a, dID])
+            #expect(tally.kills.map(\.defeated) == [1, 0, 0, 0])
+            #expect(tally.kills.map(\.faced) == [1, 2, 0, 0])
+            // C stands after 1 test, B and D stand untested (by ID), and A
+            // fell after 2.
+            #expect(tally.defences.map(\.userID) == [c, b, dID, a])
+            #expect(tally.defences.map(\.faced) == [1, 0, 0, 2])
+        }
+    }
+
     /// An assignment nobody has submitted to reads as nothing rather than
     /// as everybody holding.
     @Test func anUntouchedAssignmentHasNoUnion() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let fx = try await fixture(app, prefix: "empty")
             let tally = try await tally(app, fx)
             #expect(tally.targetCount == 0)

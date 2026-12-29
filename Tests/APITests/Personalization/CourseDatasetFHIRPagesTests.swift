@@ -88,7 +88,7 @@ import VaporTesting
     // MARK: - Create from the Datasets tab
 
     @Test func theUploadFormCreatesAFHIRDatasetByItsFormat() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let csrf = try await csrfFields(for: "/instructor/datasets", cookie: cookie, on: app)
             let boundary = "----FHIRPagesBoundary"
@@ -129,7 +129,7 @@ import VaporTesting
     // MARK: - The dictionary
 
     @Test func theDictionaryFormSavesProseAndTheExample() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let dataset = try await createFeed(courseID: courseID, on: app)
@@ -161,7 +161,7 @@ import VaporTesting
     }
 
     @Test func anEntryTheFileLacksIsRefused() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let dataset = try await createFeed(courseID: courseID, on: app)
@@ -179,7 +179,7 @@ import VaporTesting
     }
 
     @Test func aNewVersionCarriesTheProseOfEveryEntryItStillHas() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let dataset = try await createFeed(courseID: courseID, on: app)
             _ = try await CourseDatasetService.updateFHIRDictionary(
@@ -203,7 +203,7 @@ import VaporTesting
     }
 
     @Test func aBundleCarriesTheProse() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let dataset = try await createFeed(courseID: courseID, on: app)
             let edited = try await CourseDatasetService.updateFHIRDictionary(
@@ -222,6 +222,43 @@ import VaporTesting
                 try await CourseDatasetService.find(courseID: target, slug: "ed-feed", on: app.db))
             let row = try #require(try await CourseDatasetService.version(1, of: imported, on: app.db))
             #expect(row.summary == edited.summary)
+        }
+    }
+
+    /// The FHIR dictionary edit refuses a CSV dataset, a version the dataset
+    /// does not have and a version with no summary, each with its sentence.
+    @Test func theFHIRDictionaryEditRefusesWhatItCannotEdit() async throws {
+        try await withTestApp { app in
+            let courseID = try await app.testCourseID(enrollmentMode: .auto)
+            let edit = CourseDatasetService.FHIRDictionaryEdit(
+                types: [("Patient", "One per arrival")], replacingOthers: false)
+
+            let csv = try await CourseDatasetService.create(
+                courseID: courseID,
+                dataset: .init(name: "Vitals", slug: "vitals", provenance: "Generated", licence: "CC0"),
+                upload: .init(filename: "vitals.csv", bytes: Data("id,hr\n1,80\n".utf8)), blobs: blobs(app),
+                on: app.db
+            ).dataset
+            await #expect(
+                throws: CourseDatasetError.dictionary("'vitals' is a CSV dataset. Describe its columns instead.")
+            ) {
+                _ = try await CourseDatasetService.updateFHIRDictionary(
+                    csv, version: 1, edit: edit, blobs: blobs(app), on: app.db)
+            }
+
+            let feed = try await createFeed(courseID: courseID, on: app)
+            await #expect(throws: CourseDatasetError.unknownVersion(7)) {
+                _ = try await CourseDatasetService.updateFHIRDictionary(
+                    feed, version: 7, edit: edit, blobs: blobs(app), on: app.db)
+            }
+
+            let version = try #require(try await CourseDatasetService.version(1, of: feed, on: app.db))
+            version.summaryJSON = nil
+            try await version.save(on: app.db)
+            await #expect(throws: CourseDatasetError.dictionary("Version 1 of ed-feed has no summary.")) {
+                _ = try await CourseDatasetService.updateFHIRDictionary(
+                    feed, version: 1, edit: edit, blobs: blobs(app), on: app.db)
+            }
         }
     }
 
@@ -249,7 +286,7 @@ import VaporTesting
     }
 
     @Test func theDataPageShowsTheSummaryAndLinksMineNdjson() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let (courseKey, setupID) = try await attachedSetup(on: app)
             let page = try await get("/data/\(courseKey)", cookie: cookie, on: app)
@@ -267,7 +304,7 @@ import VaporTesting
     /// The student's file is the bytes the grader resolves, which for a FHIR
     /// file is the whole file, under either name.
     @Test func theStudentFileIsTheGradersBytes() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             let (_, setupID) = try await attachedSetup(on: app)
             var bodies: [String] = []
@@ -284,7 +321,7 @@ import VaporTesting
             let manifest = try #require(setup.decodedManifest())
             let graded = DatasetResolver.resolve(
                 manifest: manifest, seedHex: String(repeating: "a", count: 64), courseSeedHex: nil,
-                sourceDirectory: app.testSetupsDirectory + "shared/\(setupID)/")
+                dealNumber: nil, sourceDirectory: app.testSetupsDirectory + "shared/\(setupID)/")
             #expect(bodies.allSatisfy { $0 == graded?["ed_feed.ndjson"] })
         }
     }

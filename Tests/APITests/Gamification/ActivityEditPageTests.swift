@@ -4,7 +4,8 @@
 // select (derived from `ActivityKind.allCases`, disabled once a student has
 // submitted), the Activity section that renders only when a block is set, and
 // the leaderboard-visibility POST that publishes a board without closing or
-// re-validating the assignment.
+// re-validating the assignment. The live-session window POST refuses a
+// window it cannot read or one that closes before it opens.
 
 import Core
 import Fluent
@@ -34,7 +35,7 @@ import VaporTesting
     }
 
     @Test func ordinaryAssignmentShowsTheSelectAndNoActivitySection() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await staff(on: app)
             try await wrInsertSetup(id: "setup_ae1", on: app)
             let assignment = try await wrInsertAssignment(
@@ -58,7 +59,7 @@ import VaporTesting
     }
 
     @Test func activityAssignmentShowsTheSectionAndLocksTheSelectAfterASubmission() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await staff(on: app)
             try await wrInsertSetup(id: "setup_ae2", manifest: try activityManifest(), on: app)
             let assignment = try await wrInsertAssignment(
@@ -92,7 +93,7 @@ import VaporTesting
     }
 
     @Test func visibilityToggleSetsAndClearsWithoutTouchingTheKind() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let instructorCookie = try await staff(on: app)
             try await wrInsertSetup(id: "setup_ae3", manifest: try activityManifest(), on: app)
             let assignment = try await wrInsertAssignment(
@@ -123,7 +124,7 @@ import VaporTesting
     }
 
     @Test func visibilityToggleBouncesOnAnOrdinaryAssignment() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let instructorCookie = try await staff(on: app)
             try await wrInsertSetup(id: "setup_ae4", on: app)
             let assignment = try await wrInsertAssignment(
@@ -142,6 +143,56 @@ import VaporTesting
                 })
             let props = try #require(try await APITestSetup.find("setup_ae4", on: app.db)?.decodedManifest())
             #expect(props.activity == nil)
+        }
+    }
+
+    // MARK: - The live-session window (docs/class-activities.md)
+
+    /// A window the route cannot read, or one that closes before it opens, is
+    /// refused with an error and leaves the stored window as it was: a window
+    /// half-applied is one the instructor believes is in force.
+    @Test func windowFormRefusesAnUnreadableOrOutOfOrderWindowAndKeepsTheStoredOne() async throws {
+        try await withTestApp { app in
+            let instructorCookie = try await staff(on: app)
+            try await wrInsertSetup(id: "setup_ae9", manifest: try activityManifest(), on: app)
+            let assignment = try await wrInsertAssignment(
+                testSetupID: "setup_ae9", title: "Window Lab", isOpen: false, on: app)
+            let editPath = "/instructor/\(assignment.publicID)/edit"
+            let (csrf, cookie) = try await csrfFields(for: editPath, cookie: instructorCookie, on: app)
+            let postPath = "/instructor/\(assignment.publicID)/activity/window"
+
+            func postWindow(opensAt: String, closesAt: String) async throws -> String {
+                var location = ""
+                try await app.asyncTest(
+                    .POST, postPath,
+                    beforeRequest: { req in
+                        req.headers.add(name: .cookie, value: cookie)
+                        try req.content.encode(
+                            ["_csrf": csrf, "opensAt": opensAt, "closesAt": closesAt], as: .urlEncodedForm)
+                    },
+                    afterResponse: { res in
+                        #expect(res.status == .seeOther)
+                        location = res.headers.first(name: .location) ?? ""
+                    })
+                return location.removingPercentEncoding ?? location
+            }
+            func storedWindow() async throws -> LiveSessionWindow? {
+                try #require(try await APITestSetup.find("setup_ae9", on: app.db)?.decodedManifest()).activity?.window
+            }
+
+            let saved = try await postWindow(opensAt: "2026-12-01T14:30", closesAt: "2026-12-01T16:00")
+            #expect(saved.contains("notice="))
+            let expected = LiveSessionWindow(
+                opensAt: parseDueDate("2026-12-01T14:30"), closesAt: parseDueDate("2026-12-01T16:00"))
+            #expect(try await storedWindow() == expected)
+
+            let unreadable = try await postWindow(opensAt: "2026-12-01T15:00", closesAt: "half past four")
+            #expect(unreadable.contains("The window's closes at time could not be read."))
+            #expect(try await storedWindow() == expected, "an unreadable bound does not half-apply the other")
+
+            let outOfOrder = try await postWindow(opensAt: "2026-12-01T16:00", closesAt: "2026-12-01T14:30")
+            #expect(outOfOrder.contains(ActivityAuthoring.windowBoundsOutOfOrderMessage))
+            #expect(try await storedWindow() == expected, "a window that closes before it opens is not stored")
         }
     }
 
@@ -168,7 +219,7 @@ import VaporTesting
     /// setup's support files (not its graded script) with the stored one
     /// selected; it does not render for a kind with no opponent.
     @Test func opponentPickerListsSupportFilesForABotKindOnly() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await staff(on: app)
             try await wrInsertSetup(id: "setup_ae5", manifest: try opponentManifest(opponentFile: "bot.py"), on: app)
             try await writeSupportFiles(["bot.py", "helper.py"], setupID: "setup_ae5", on: app)
@@ -212,7 +263,7 @@ import VaporTesting
     /// clears with an empty value; a file the setup lacks bounces with the
     /// refusal in the banner and leaves the block untouched.
     @Test func opponentPickerSetsAndClearsWithoutTouchingVisibility() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let instructorCookie = try await staff(on: app)
             try await wrInsertSetup(id: "setup_ae7", manifest: try activityManifest(visible: true), on: app)
             try await writeSupportFiles(["bot.py"], setupID: "setup_ae7", on: app)
@@ -265,7 +316,7 @@ import VaporTesting
     /// The visibility toggle rebuilds from the stored block, so it cannot
     /// drop a chosen opponent file.
     @Test func visibilityToggleKeepsTheOpponentFile() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let instructorCookie = try await staff(on: app)
             try await wrInsertSetup(id: "setup_ae8", manifest: try opponentManifest(opponentFile: "bot.py"), on: app)
             try await writeSupportFiles(["bot.py"], setupID: "setup_ae8", on: app)

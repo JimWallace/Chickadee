@@ -16,7 +16,14 @@ struct AdminDeploymentPage: HTML {
             AdminTabs(active: .deployment, page: page)
             DeploymentRunningSection(view: view, csrfToken: page.csrfToken)
             if let held = view.held {
-                DeploymentHeldSection(held: held, canSend: view.canSendRequests, csrfToken: page.csrfToken)
+                DeploymentHeldSection(
+                    held: held, kind: .held, canSend: view.canSendRequests, csrfToken: page.csrfToken,
+                    upgradeFailure: view.databaseUpgradeFailure)
+            }
+            if let prerelease = view.prerelease {
+                DeploymentHeldSection(
+                    held: prerelease, kind: .prerelease, canSend: view.canSendRequests, csrfToken: page.csrfToken,
+                    upgradeFailure: nil)
             }
             DeploymentModeSection(view: view, csrfToken: page.csrfToken)
             DeploymentHistorySection(history: view.history)
@@ -63,6 +70,10 @@ private struct DeploymentRunningSection: HTML {
                     "The requests folder is not mounted, so this page can show the deploy state but not change it."
                 }
             }
+            // With a held release the alert goes on its card instead.
+            if view.held == nil, let failure = view.databaseUpgradeFailure {
+                DeploymentUpgradeFailureBanner(failure: failure)
+            }
             if view.available {
                 div(.class("card section-gap")) {
                     dl(.class("detail-grid")) {
@@ -72,6 +83,17 @@ private struct DeploymentRunningSection: HTML {
                         dd { view.mode.label }
                         dt { "Channel (host)" }
                         dd { code { view.channel } }
+                        if let major = view.dbRunningMajor {
+                            dt { "Database" }
+                            dd {
+                                "PostgreSQL \(major)"
+                                if let state = view.dbUpgradeState {
+                                    " · upgrade "
+                                    code { state }
+                                    if let detail = view.dbUpgradeDetail { " · \(detail)" }
+                                }
+                            }
+                        }
                         dt { "Daemon" }
                         dd {
                             code { view.state ?? "unknown" }
@@ -80,7 +102,9 @@ private struct DeploymentRunningSection: HTML {
                         dt { "Last update" }
                         dd {
                             if let updatedAt = view.updatedAt {
-                                span(.class("js-relative-time"), .data("iso", value: updatedAt)) { updatedAt }
+                                span(.class("js-relative-time"), .data("iso", value: updatedAt)) {
+                                    waterlooDateTimeText(iso: updatedAt)
+                                }
                             } else {
                                 "Unknown"
                             }
@@ -100,19 +124,33 @@ private struct DeploymentRunningSection: HTML {
     }
 }
 
-/// What waits: the held release, its notes, and the approval form.
+/// What waits: the held release, its notes, and the approval form. The same
+/// card offers the newest pre-release (Coming next), which production deploys
+/// only when an admin approves it here: no mode deploys a pre-release.
 private struct DeploymentHeldSection: HTML {
+    enum Kind {
+        case held, prerelease
+    }
+
     let held: AdminDeploymentView.Held
+    let kind: Kind
     let canSend: Bool
     let csrfToken: String
+    /// The last database upgrade failed: the alert shows on this card.
+    let upgradeFailure: AdminDeploymentView.DatabaseUpgradeFailure?
+
+    private var inputID: String { kind == .held ? "deploy-approve-version" : "deploy-approve-prerelease" }
 
     var body: some HTML {
         section(.class("page-section")) {
             div(.class("page-titlebar")) {
                 h2 {
-                    "Waiting for approval "
+                    kind == .held ? "Waiting for approval " : "Coming next "
                     code { held.version }
                     " "
+                    if kind == .prerelease {
+                        span(.class("tier")) { "Pre-release" }
+                    }
                     if held.isApproved {
                         span(.class("tier")) { "Approved" }
                     }
@@ -121,21 +159,41 @@ private struct DeploymentHeldSection: HTML {
                     }
                 }
             }
+            if let upgradeFailure {
+                DeploymentUpgradeFailureBanner(failure: upgradeFailure)
+            }
+            if let upgrade = held.databaseUpgrade {
+                FlashBanner(.warning) {
+                    "This release upgrades PostgreSQL from \(upgrade.fromMajor) to \(upgrade.toMajor), "
+                        + "and the app is down for a few minutes."
+                }
+            }
+            if kind == .prerelease && !held.isApproved {
+                p(.class("section-intro")) {
+                    "Runs on the dev server; deploys here only when approved."
+                }
+            }
             if held.isApproved {
-                p(.class("section-intro")) { "Deploys on the daemon’s next poll." }
+                p(.class("section-intro")) {
+                    held.databaseUpgrade == nil
+                        ? "Deploys on the daemon’s next poll."
+                        : "Upgrades the database, then deploys on the daemon’s next poll."
+                }
             } else if canSend {
                 form(
                     .method(.post), .action("/admin/deployment/approve"),
                     .class("form form--wide card card--padded section-gap")
                 ) {
                     CSRFField(token: csrfToken)
-                    label(.class("form-label"), .for("deploy-approve-version")) {
+                    label(.class("form-label"), .for(inputID)) {
                         "Type \(held.version) to approve it"
                         input(
-                            .id("deploy-approve-version"), .class("form-input"), .type(.text), .name("version"),
+                            .id(inputID), .class("form-input"), .type(.text), .name("version"),
                             .required, .autocomplete(.off), .placeholder(held.version))
                         span(.class("field-note field-note--muted")) {
-                            "It deploys on the daemon’s next poll, unless paused."
+                            held.databaseUpgrade == nil
+                                ? "It deploys on the daemon’s next poll, unless paused."
+                                : "It upgrades the database, then deploys on the daemon’s next poll, unless paused."
                         }
                     }
                     div(.class("toolbar")) {
@@ -170,6 +228,21 @@ private struct DeploymentHeldSection: HTML {
     }
 }
 
+/// The alert for a database upgrade that failed or rolled back. The Database
+/// row on the running card carries the detail and the log path.
+private struct DeploymentUpgradeFailureBanner: HTML {
+    let failure: AdminDeploymentView.DatabaseUpgradeFailure
+
+    var body: some HTML {
+        let target = failure.toMajor.map { " to PostgreSQL \($0)" } ?? ""
+        FlashBanner(.error, role: "alert") {
+            failure.rolledBack
+                ? "The database upgrade\(target) failed and was rolled back; the release was not deployed."
+                : "The database upgrade\(target) failed; the release was not deployed."
+        }
+    }
+}
+
 /// One release's notes as a card: its name, then each `### Changed`-style
 /// heading above its own list, with every contract change flagged.
 private struct DeploymentReleaseNotes: HTML {
@@ -199,7 +272,21 @@ private struct DeploymentReleaseNotes: HTML {
                                 span(.class("tier tier-preview")) { "Contract change" }
                                 " "
                             }
-                            entry.text
+                            // Changelog entries mark code with backticks; an
+                            // odd-numbered part is between a pair of them. An
+                            // unmatched backtick leaves the entry as plain text.
+                            let parts = entry.text.split(separator: "`", omittingEmptySubsequences: false)
+                            if parts.count.isMultiple(of: 2) {
+                                entry.text
+                            } else {
+                                for (index, part) in parts.enumerated() {
+                                    if index.isMultiple(of: 2) {
+                                        String(part)
+                                    } else {
+                                        code { String(part) }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -226,7 +313,12 @@ private struct DeploymentModeSection: HTML {
                     .data("confirm", value: "Save the deploy mode? The deployer follows it at its next poll.")
                 ) {
                     CSRFField(token: csrfToken)
-                    DeploymentModeChoices(current: view.mode, isEnabled: true)
+                    DeploymentModeChoices(current: view.pendingMode ?? view.mode, isEnabled: true)
+                    if let pending = view.pendingMode {
+                        p(.class("field-note field-note--muted")) {
+                            "\(pending.label) requested; the deployer applies it at its next poll."
+                        }
+                    }
                     div(.class("toolbar")) {
                         button(.class("btn btn-primary"), .type(.submit)) { "Save mode" }
                     }
@@ -290,7 +382,7 @@ private struct DeploymentHistorySection: HTML {
                     colgroup {
                         col(.class("section-items-tile"))
                         col()
-                        col(.class("section-items-count"))
+                        col(.class("section-items-count section-items-count--wide"))
                         col(.class("section-items-seen col-hide-phone"))
                     }
                     thead(.class("visually-hidden")) {
@@ -335,10 +427,12 @@ private struct DeploymentHistoryRow: HTML {
                     div(.class("item-details")) { row.detail }
                 }
             }
-            td {
+            td(.class("item-status item-grade")) {
                 span(.class(row.isFailure ? "tier tier-danger" : "tier")) { row.result }
             }
-            td(.class("col-hide-phone js-relative-time"), .data("iso", value: row.ts)) { row.ts }
+            td(.class("col-hide-phone js-relative-time"), .data("iso", value: row.ts)) {
+                waterlooDateTimeText(iso: row.ts)
+            }
         }
     }
 }

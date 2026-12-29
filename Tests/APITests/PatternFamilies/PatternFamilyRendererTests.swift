@@ -7,7 +7,6 @@
 
 import ChickadeeTestSupport
 import Core
-import Crypto
 import Fluent
 import Foundation
 import Testing
@@ -838,6 +837,238 @@ import Vapor
         try validatePatternFamilies(
             [unorderedPerStudentFamily()], testSuites: [], language: .python,
             perStudentExpressionNames: ["patients", "matches"])
+    }
+
+    // MARK: - returnTypeCheck
+
+    private func returnTypeFamily(
+        paramNames: [String], args: [JSONValue], expected: JSONValue = .string("int"),
+        variables: [FamilyVariable] = []
+    ) -> PatternFamily {
+        PatternFamily(
+            id: "rt", name: "RT", kind: .returnTypeCheck, functionName: "f", paramNames: paramNames,
+            cases: [PatternCase(key: "01", label: "t", args: args, expected: expected)],
+            variables: variables)
+    }
+
+    /// The authored type name is free text, and the `expected_type_name`
+    /// declaration puts it in a Python string literal. Without the escape, a
+    /// quote in the name ends that literal early. This test reads only that
+    /// line: the type check of a name that is not built in interpolates the
+    /// name without an escape (`pythonTypeCheckExpression`), so the whole
+    /// script is not valid Python for this name.
+    @Test func returnTypeCheckEscapesTheTypeNameInItsLiteral() throws {
+        let family = returnTypeFamily(paramNames: ["x"], args: [.int(1)], expected: .string(#"Say "hi""#))
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        #expect(src.contains(#"expected_type_name = "Say \"hi\"""#))
+        #expect(!src.contains(#"expected_type_name = "Say "hi"""#))
+    }
+
+    /// The family variables come first, as Python assignments, with one blank
+    /// line between them and the argument declarations. The golden of this
+    /// kind has no variables, so only this test reads that block.
+    @Test func returnTypeCheckDeclaresTheFamilyVariablesBeforeTheArguments() async throws {
+        let family = returnTypeFamily(
+            paramNames: ["x"], args: [.int(1)], variables: [FamilyVariable(name: "limit", value: .int(3))])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        try await pfAssertValidPythonSyntax(src, label: "rt_01")
+        #expect(src.contains("limit = 3\n\nx = 1\nexpected_type_name = \"int\""))
+    }
+
+    /// A function with no parameters has no argument declarations. The script
+    /// says so in a comment where they would be, and calls the function with
+    /// no arguments.
+    @Test func returnTypeCheckWithNoArgumentsSaysSoInAComment() async throws {
+        let family = returnTypeFamily(paramNames: [], args: [])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        try await pfAssertValidPythonSyntax(src, label: "rt_01")
+        #expect(src.contains("\n# (no input arguments)\nexpected_type_name = \"int\""))
+        #expect(src.contains("result = student_module.f()"))
+    }
+
+    // MARK: - Shared Python template helpers
+
+    /// Each provided argument gets one declaration line, and the call, the
+    /// input line and the echo join the arguments with ", ". The input line
+    /// and the echo show each value with `!r`, so a string shows its quotes.
+    @Test func theCallContextJoinsTheArgumentsWithACommaAndASpace() {
+        let family = PatternFamily(
+            id: "two", name: "Two", kind: .boundaryEquality, functionName: "f", paramNames: ["a", "b"])
+        let c = PatternCase(key: "01", label: "one", args: [.int(1), .string("x")], expected: .int(0))
+        let context = callContext(for: family, case: c)
+        #expect(context.declLines == "a = 1\nb = \"x\"")
+        #expect(context.callArgs == "a, b")
+        #expect(context.inputLineLiteral == "f\"\(GeneratedMessage.input)a={a!r}, b={b!r}\\n\"")
+        #expect(context.callReprExpr == "{a!r}, {b!r}")
+    }
+
+    /// A case with no arguments still has an input line: a plain string that
+    /// says there is no input.
+    @Test func aCallWithNoArgumentsSaysThereIsNoInput() {
+        let family = PatternFamily(id: "none", name: "None", kind: .boundaryEquality, functionName: "f")
+        let c = PatternCase(key: "01", label: "one", args: [], expected: .int(0))
+        let context = callContext(for: family, case: c)
+        #expect(context.declLines.isEmpty)
+        #expect(context.callArgs.isEmpty)
+        #expect(context.inputLineLiteral == "\"\(GeneratedMessage.input)(no input)\\n\"")
+        #expect(context.callReprExpr.isEmpty)
+    }
+
+    /// A family variable and a section variable with the same name: the family
+    /// line comes last, so it wins (family > section > global).
+    @Test func aFamilyVariableIsDeclaredAfterASectionVariableOfTheSameName() {
+        let family = PatternFamily(
+            id: "v", name: "V", kind: .boundaryEquality, functionName: "f",
+            variables: [FamilyVariable(name: "limit", value: .int(2))])
+        let decls = combinedVariableDecls(
+            sectionVariables: [FamilyVariable(name: "limit", value: .int(1))], family: family, language: .python)
+        #expect(decls == "limit = 1\nlimit = 2")
+    }
+
+    /// The header escapes a quote in the family name, so the provenance line
+    /// stays one well-formed comment.
+    @Test func theCaseHeaderEscapesTheFamilyName() {
+        let family = PatternFamily(id: "say", name: #"Say "hi""#, kind: .boundaryEquality, functionName: "f")
+        let c = PatternCase(key: "01", label: "greets", args: [], expected: .int(0))
+        let header = generatedCaseHeader(family: family, case: c, specHash: "abc123")
+        #expect(
+            header == """
+                # Test: greets
+                # Generated from pattern family "Say \\"hi\\"" [say] spec_hash=abc123 — edit the family, not this file.
+                """)
+    }
+
+    /// An empty expected reference is not a reference: the case keeps its
+    /// literal expected value.
+    @Test func anEmptyExpectedReferenceKeepsTheLiteral() {
+        let c = PatternCase(key: "01", label: "one", args: [], expected: .int(7), expectedVarRef: "")
+        #expect(expectedExpression(for: c) == "7")
+        let bound = PatternCase(key: "02", label: "two", args: [], expected: .int(7), expectedVarRef: "total")
+        #expect(expectedExpression(for: bound) == "total")
+    }
+
+    /// Only the names that are per-student expressions count, from the
+    /// argument references and the expected reference alike, and the result
+    /// is sorted.
+    @Test func thePerStudentReferencesAreOnlyPerStudentNamesInSortedOrder() {
+        let c = PatternCase(
+            key: "01", label: "one", args: [.null, .null, .null, .null], expected: .null,
+            argVarRefs: ["zeta", "limit", "alpha", nil], expectedVarRef: "mid")
+        #expect(perStudentRefsForCase(c, perStudentNames: ["zeta", "alpha", "mid"]) == ["alpha", "mid", "zeta"])
+        #expect(perStudentRefsForCase(c, perStudentNames: ["zeta"]) == ["zeta"])
+        #expect(perStudentRefsForCase(c, perStudentNames: []).isEmpty)
+    }
+
+    /// One key is a one-element tuple (with its trailing comma), so the check
+    /// loop iterates over names, not over the letters of one name. Several
+    /// keys are joined with ", ", and each binding is on its own line.
+    @Test func thePreambleChecksAndBindsEachPerStudentName() {
+        let one = PatternCase(key: "01", label: "one", args: [.null], expected: .null, argVarRefs: ["patients"])
+        let single = personalizationPreambleForCase(one, perStudentNames: ["patients"])
+        #expect(single.contains(#"for _ck_k in ("patients",):"#))
+        #expect(single.contains(#"failed(f"Personalization input '{_ck_k}' is unavailable"#))
+
+        let two = PatternCase(
+            key: "02", label: "two", args: [.null], expected: .null,
+            argVarRefs: ["patients"], expectedVarRef: "adults")
+        let pair = personalizationPreambleForCase(two, perStudentNames: ["patients", "adults"])
+        #expect(pair.contains(#"for _ck_k in ("adults", "patients"):"#))
+        #expect(pair.hasSuffix("adults = _ck[\"adults\"]\npatients = _ck[\"patients\"]"))
+    }
+
+    /// The preamble writes each key as an escaped Python string literal.
+    @Test func thePreambleEscapesEachKey() {
+        let c = PatternCase(key: "01", label: "one", args: [.null], expected: .null, argVarRefs: [#"a"b"#])
+        let preamble = personalizationPreambleForCase(c, perStudentNames: [#"a"b"#])
+        #expect(preamble.contains(#"for _ck_k in ("a\"b",):"#))
+        #expect(preamble.contains(#"_ck["a\"b"]"#))
+    }
+
+    // MARK: - boundaryEquality blocks the golden does not reach
+
+    /// The per-student preamble comes first, then the section and family
+    /// variables, then the argument declarations, each block followed by one
+    /// blank line. This order is deliberate (see the header of
+    /// PatternFamilyRenderer+BoundaryEquality.swift): the bytes feed
+    /// `spec_hash`. The golden of this kind has no variables and no
+    /// per-student input, so only this test pins the order of these blocks.
+    @Test func boundaryEqualityPutsThePreambleBeforeTheVariablesAndTheArguments() async throws {
+        let family = PatternFamily(
+            id: "adults", name: "Adults", kind: .boundaryEquality,
+            functionName: "countAdults", paramNames: ["patients"],
+            cases: [
+                PatternCase(
+                    key: "01", label: "Adults", args: [.null], expected: .int(2),
+                    argVarRefs: ["patients"])
+            ],
+            variables: [FamilyVariable(name: "limit", value: .int(3))])
+        let src = try #require(
+            renderPatternFamily(
+                family, sectionVariables: [FamilyVariable(name: "cap", value: .int(9))],
+                perStudentNames: ["patients"], language: .python
+            ).first
+        ).source
+        try await pfAssertValidPythonSyntax(src, label: "adults_01")
+        #expect(
+            src.contains(
+                "patients = _ck[\"patients\"]\n\ncap = 9\nlimit = 3\n\npatients = patients\nexpected = 2\n"))
+    }
+
+    /// A function with no parameters has no argument declarations. The script
+    /// says so in a comment where they would be, and calls the function with
+    /// no arguments.
+    @Test func boundaryEqualityWithNoArgumentsSaysSoInAComment() async throws {
+        let family = PatternFamily(
+            id: "none", name: "None", kind: .boundaryEquality, functionName: "f",
+            cases: [PatternCase(key: "01", label: "one", args: [], expected: .int(0))])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        try await pfAssertValidPythonSyntax(src, label: "none_01")
+        #expect(src.contains("\n# (no input arguments)\nexpected = 0\n"))
+        #expect(src.contains("result = student_module.f()"))
+    }
+
+    // MARK: - unorderedEquality blocks the golden does not reach
+
+    /// `unorderedEquality` puts its blocks in the same order as
+    /// `boundaryEquality`: the per-student preamble, then the section and
+    /// family variables, then the argument declarations, each block followed
+    /// by one blank line. A per-student `expected` is the bare name that the
+    /// preamble binds. The golden of this kind has no variables and no
+    /// per-student input, so only this test pins the order of these blocks.
+    @Test func unorderedEqualityPutsThePreambleBeforeTheVariablesAndTheArguments() async throws {
+        let family = PatternFamily(
+            id: "find", name: "Find", kind: .unorderedEquality,
+            functionName: "findByDiag", paramNames: ["patients"],
+            cases: [
+                PatternCase(
+                    key: "01", label: "Find", args: [.null], expected: .null,
+                    argVarRefs: ["patients"], expectedVarRef: "matches")
+            ],
+            variables: [FamilyVariable(name: "limit", value: .int(3))])
+        let src = try #require(
+            renderPatternFamily(
+                family, sectionVariables: [FamilyVariable(name: "cap", value: .int(9))],
+                perStudentNames: ["patients", "matches"], language: .python
+            ).first
+        ).source
+        try await pfAssertValidPythonSyntax(src, label: "find_01")
+        #expect(
+            src.contains(
+                "matches = _ck[\"matches\"]\npatients = _ck[\"patients\"]\n\ncap = 9\nlimit = 3\n\n"
+                    + "patients = patients\nexpected = matches\n"))
+    }
+
+    /// An `unorderedEquality` function with no parameters has no argument
+    /// declarations. The script says so in a comment where they would be,
+    /// and calls the function with no arguments.
+    @Test func unorderedEqualityWithNoArgumentsSaysSoInAComment() async throws {
+        let family = PatternFamily(
+            id: "none", name: "None", kind: .unorderedEquality, functionName: "f",
+            cases: [PatternCase(key: "01", label: "one", args: [], expected: .array([.int(1)]))])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        try await pfAssertValidPythonSyntax(src, label: "none_01")
+        #expect(src.contains("\n# (no input arguments)\nexpected = [1]\n"))
+        #expect(src.contains("result = student_module.f()"))
     }
 
 }

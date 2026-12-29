@@ -7,6 +7,7 @@
 // always-rewrite had — a changed source, a re-seed, a deleted target —
 // still re-materializes.
 
+import Core
 import Fluent
 import Foundation
 import Testing
@@ -33,7 +34,7 @@ import VaporTesting
                 zipPath: app.testSetupsDirectory + "\(setupID).zip", courseID: courseID)
             try await setup.save(on: app.db)
             try await APIAssignment(
-                testSetupID: setupID, title: "Dataset Lab", dueAt: nil, isOpen: true,
+                testSetupID: setupID, title: "Dataset Lab", dueAt: nil, visibility: .open,
                 courseID: courseID
             ).save(on: app.db)
 
@@ -90,6 +91,38 @@ import VaporTesting
             await visit()
             let reseeded = try #require(try? String(contentsOfFile: targetPath, encoding: .utf8))
             #expect(reseeded != "TAMPERED", "A re-seed must re-materialize the slice")
+        }
+    }
+
+    /// A record is current only for its own user, its own setup and its own
+    /// fingerprint, and a later record replaces it.
+    @Test func aRecordIsCurrentOnlyForItsOwnUserSetupAndFingerprint() async {
+        let cache = DatasetMaterializationCache()
+        let user = UUID()
+        let otherUser = UUID()
+        #expect(await !cache.isCurrent(userID: user, setupID: "setup_a", fingerprint: "f1"))
+
+        await cache.record(userID: user, setupID: "setup_a", fingerprint: "f1")
+        #expect(await cache.isCurrent(userID: user, setupID: "setup_a", fingerprint: "f1"))
+        #expect(await !cache.isCurrent(userID: user, setupID: "setup_a", fingerprint: "f2"))
+        #expect(await !cache.isCurrent(userID: otherUser, setupID: "setup_a", fingerprint: "f1"))
+        #expect(await !cache.isCurrent(userID: user, setupID: "setup_b", fingerprint: "f1"))
+
+        await cache.record(userID: user, setupID: "setup_a", fingerprint: "f2")
+        #expect(await cache.isCurrent(userID: user, setupID: "setup_a", fingerprint: "f2"))
+        #expect(await !cache.isCurrent(userID: user, setupID: "setup_a", fingerprint: "f1"))
+    }
+
+    /// The application keeps one cache, and an assigned cache replaces it.
+    @Test func theApplicationKeepsOneCacheAndAnAssignedOneReplacesIt() async throws {
+        let app = try await makeTestingApplication { _ in }
+        try await withApp(app) { app in
+            let first = app.datasetMaterializationCache
+            #expect(app.datasetMaterializationCache === first)
+            let replacement = DatasetMaterializationCache()
+            app.datasetMaterializationCache = replacement
+            #expect(app.datasetMaterializationCache === replacement)
+            #expect(app.datasetMaterializationCache !== first)
         }
     }
 }

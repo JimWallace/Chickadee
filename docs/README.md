@@ -12,13 +12,15 @@ not exist.
 ## Architecture and grading
 
 - [architecture.md](architecture.md) — system architecture: targets, grading pipeline, auth, sandboxing, MCP, deployment
+- [rest-api.md](rest-api.md) — the HTTP interfaces for programs: the runner protocol, the `/api/v1` endpoints, the JupyterLite contents API, and the LTI, GitHub, OAuth and MCP endpoints
 - [grading-integrity.md](grading-integrity.md) — what a submission can do to its own grade today, the decisions, and the four-phase plan (#2223)
 - [assignment-types.md](assignment-types.md) — a declared Assignment / Lab / Class activity type: what it controls, the rules each type carries, how a new item gets its type, and the rows that break a rule (phases 1 to 3 shipped)
 - [failure-detail.md](failure-detail.md) — how much of a failing test a student sees: `full`, `actualOnly` and `verdictOnly`
-- [manifest-format-v2.md](manifest-format-v2.md) — proposed: the manifest (`TestProperties`) review, the v2 envelope and its phased rollout
+- [manifest-format-v2.md](manifest-format-v2.md) — implemented: the manifest (`TestProperties`) review, the v2 envelope and its phased rollout
 - [runner-capability-profiles.md](runner-capability-profiles.md) — runner capability matching, the language gate, `minimumRunnerVersion`
 - [feature-interactions.md](feature-interactions.md) — the shared objects that several features read or write, and the rule for each; the `interaction-review` agent's map
 - [fitness-functions.md](fitness-functions.md) — the inventory of automated checks that hold the architecture
+- [database-design.md](database-design.md) — the rules for a new table, migration and query; the schema guards, the statement budgets and the `db-review` agent
 
 ## Browser grading and the wasm runner
 
@@ -46,6 +48,7 @@ not exist.
 - [notebook-editor-kernel-boot.md](notebook-editor-kernel-boot.md) — the "Kernel Unknown" boot failure, its mitigation and the shipped isolation fix
 - [notebook-editor-smoke-test.md](notebook-editor-smoke-test.md) — the pre-merge browser smoke test for the editor
 - [notebook-editor-help.md](notebook-editor-help.md) — student help: what each editor notice means and what to do
+- [lecture-notebooks.md](lecture-notebooks.md) — shipped: ungraded lecture notebooks that open in the editor, backed by a test setup with no assignment row
 - [notebook-guide.md](notebook-guide.md) — tests anchored to notebook cells by name, and the student guide the editor reads
 
 ## Authoring and personalization
@@ -90,7 +93,7 @@ not exist.
 - [class-activities.md](class-activities.md) — shipped: leaderboards, bots, round robins, hills and brackets (#1508)
 - [class-composite.md](class-composite.md) — shipped: each student renders one slot of a shared image, composed live on the projector
 - [bug-hunt-code-map.md](bug-hunt-code-map.md) — shipped: a bug hunt's reference code on the projector, lit part by part as the class covers it
-- [lab-groups.md](lab-groups.md) — shipped: lab groups and in-lab sessions: a session per (activity, group), a join code for the room, every class activity run once per group
+- [lab-groups.md](lab-groups.md) — shipped: lab groups and in-lab sessions: a session per (activity, group), a join code for the room, every class activity run once per group, each lab's meeting times from UW's Schedule of Classes
 
 ## Achievements and avatars
 
@@ -105,6 +108,7 @@ not exist.
 ## MCP and AI
 
 - [admin-mcp.md](admin-mcp.md) — the read-only admin diagnostics MCP surface
+- [mcp-swift-sdk.md](mcp-swift-sdk.md) — why the server does not use the official Swift MCP SDK, how the SDK and the conformance suite test it instead, and when to decide again
 - [ai-assisted-feedback.md](ai-assisted-feedback.md) — an instructor's own AI agent drafts feedback on written reasoning through MCP, behind two opt-in gates and staff review
 - [assignment-review.md](assignment-review.md) — the `chickadee-review` Claude Code plugin: rule-based checks plus read-only reviewer agents for one assignment, and its pilot log (#2747)
 - [mcp-client-allowlist-brief.md](mcp-client-allowlist-brief.md) — the implementation brief for the MCP client allowlist

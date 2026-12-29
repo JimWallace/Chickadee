@@ -86,6 +86,31 @@ import Vapor
         }
     }
 
+    /// A generated test is owned by its pattern family. The refusal points at
+    /// the family, because delete_suite_item on the family is the one door
+    /// that removes the file and its manifest row together.
+    @Test func refusesAFileThatAPatternFamilyGenerates() async throws {
+        try await withTestApp { app in
+            let manifest = #"""
+                {"schemaVersion":1,"testSuites":[\#
+                {"tier":"public","script":"publictest_bmi_01.py","generatedBy":"bmi"}],"timeLimitSeconds":10}
+                """#
+            let assignment = try await fixture(
+                on: app, support: ["publictest_bmi_01.py": "print('ok')\n"], manifest: manifest)
+
+            let error = await #expect(throws: MCPToolError.self) {
+                try await run(app, assignment, "publictest_bmi_01.py")
+            }
+            guard case .invalidArguments(let detail) = error else {
+                Issue.record("Expected invalidArguments, got \(String(describing: error)).")
+                return
+            }
+            #expect(detail.contains("generated from pattern family \"bmi\""), "\(detail)")
+            #expect(detail.contains("delete_suite_item(familyID: \"bmi\")"), "\(detail)")
+            await #expect(entries(app).contains("publictest_bmi_01.py"), "the generated file must survive")
+        }
+    }
+
     @Test func refusesReservedSetupMembers() async throws {
         try await withTestApp { app in
             let assignment = try await fixture(

@@ -8,6 +8,7 @@
 import Core
 import Fluent
 import Foundation
+import Logging
 import Testing
 import Vapor
 import VaporTesting
@@ -20,7 +21,6 @@ import VaporTesting
     private let shape = CompositeContributionShape(width: 2, height: 1, frames: 1, format: .gray8)
     private let ownPixels = Data([10, 200]).base64EncodedString()
     private let sparePixels = Data([60, 60]).base64EncodedString()
-    private let referencePixels = Data([90, 90]).base64EncodedString()
 
     private func spec(emptySlots: CompositeEmptySlots = .blank) -> CompositeSpec {
         CompositeSpec(
@@ -120,7 +120,7 @@ import VaporTesting
     // MARK: - Holes
 
     @Test func aSlotNobodyHoldsComesBeforeAHeldSlotThatHasNotPassed() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("holes", on: app)
             try await student("h_a", slot: 0, f, on: app)
             try await student("h_b", slot: 1, passed: false, f, on: app)
@@ -132,7 +132,7 @@ import VaporTesting
     // MARK: - Requesting
 
     @Test func aRequestQueuesAJobOwnedByNobodyWithTheStudentsSeed() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("queue", on: app)
             let id = try await student("q_a", slot: 0, f, on: app)
             #expect(try await request(f, for: id, on: app) == 1)
@@ -151,7 +151,7 @@ import VaporTesting
     }
 
     @Test func aRequestIsRefusedWithoutAPassingTileWhileOneGradesOrWithNoHole() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("refuse", on: app)
             let failed = try await student("r_fail", slot: 0, passed: false, f, on: app)
             await #expect(throws: CompositeSpares.RequestError.noPassingTile) {
@@ -179,7 +179,7 @@ import VaporTesting
     }
 
     @Test func aFailedSpareLeavesAHoleForOthersAndTheStudentMovesOn() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("failed", on: app)
             let mine = try await student("f_a", slot: 0, f, on: app)
             let other = try await student("f_b", slot: 3, f, on: app)
@@ -191,6 +191,12 @@ import VaporTesting
             #expect(try await request(f, for: mine, on: app) == 1)
             let first = try await spare(f, slot: 1, on: app)
             try await finish(f, slot: 1, status: .fail, data: sparePixels, on: app)
+            // A failed spare keeps its valid render, so `data` alone does not
+            // make it pass. A mutation run (batch 14) changed the `&&` in
+            // `status` to `||` and no test saw it.
+            #expect(
+                try await CompositeSpares.status(assignmentID: f.assignmentID, userID: mine, on: app.db)
+                    == [CompositeSpares.Status(slot: 1, grading: false, passed: false)])
             #expect(try await CompositeSpares.holes(assignmentID: f.assignmentID, spec: spec(), on: app.db) == [1, 2])
 
             #expect(try await request(f, for: mine, on: app) == 2, "the same code fails slot 1 again")
@@ -201,7 +207,7 @@ import VaporTesting
     }
 
     @Test func aBadPayloadFinishesTheSpareWithNoCredit() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("badpayload", on: app)
             let id = try await student("b_a", slot: 0, f, on: app)
             let slot = try await request(f, for: id, on: app)
@@ -213,7 +219,7 @@ import VaporTesting
     }
 
     @Test func theHoldersOwnPassingTileTakesTheCreditBack() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("takeback", on: app)
             let filler = try await student("t_a", slot: 0, f, on: app)
             let holder = try await student("t_b", slot: 1, passed: false, f, on: app)
@@ -248,7 +254,7 @@ import VaporTesting
     // MARK: - Grading
 
     @Test func aSpareIsClaimedAfterStudentsAndBeforeTheCorpusRun() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("claim", on: app)
             let id = try await student("c_a", slot: 0, f, on: app)
             try await request(f, for: id, on: app)
@@ -269,7 +275,7 @@ import VaporTesting
     }
 
     @Test func aSpareJobGetsItsRowsSlot() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("inputs", on: app)
             let id = try await student("i_a", slot: 0, f, on: app)
             let slot = try await request(f, for: id, on: app)
@@ -282,8 +288,23 @@ import VaporTesting
         }
     }
 
+    /// A spare job whose row is gone (the spare was removed while the job
+    /// waited) gets no inputs, and the warning is the one sign of why. A
+    /// mutation run (batch 14) removed the warning and no test saw it.
+    @Test func aSpareJobWithNoRowGetsNoInputsAndAWarning() async throws {
+        try await withTestApp { app in
+            let f = try await fixture("norow", on: app)
+            let manifest = try #require(try await setup(f, on: app).decodedManifest())
+            let log = CapturedLog()
+            let inputs = await CompositeSpares.gradingInputs(
+                manifest: manifest, submissionID: "spare_gone", on: app.db.logging(to: log.logger))
+            #expect(inputs == nil)
+            #expect(log.contains(.warning, "composite: spare job spare_gone has no spare row"))
+        }
+    }
+
     @Test func aPassingSpareCoversItsSlotForTheStudent() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("cover", on: app)
             let id = try await student("v_a", slot: 0, f, on: app)
             let slot = try await request(f, for: id, on: app)
@@ -302,7 +323,7 @@ import VaporTesting
     // MARK: - The view
 
     @Test func aPassingSpareShowsInItsSlotButNotToAStudent() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("view", on: app)
             let id = try await student("w_a", slot: 0, f, on: app)
             let failedHolder = try await student("w_b", slot: 1, passed: false, f, on: app)
@@ -338,7 +359,7 @@ import VaporTesting
     // MARK: - The result page and the route
 
     @Test func theResultPageOffersAHoleAndTheRouteQueuesIt() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             let me = try await wrStudentUser(on: app)
             try await wrEnrollUser(me, on: app)
@@ -394,7 +415,7 @@ import VaporTesting
     }
 
     @Test func aClosedAssignmentRefusesTheRequest() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             let me = try await wrStudentUser(on: app)
             try await wrEnrollUser(me, on: app)
@@ -420,8 +441,28 @@ import VaporTesting
         #expect(unknown.success == nil && unknown.notice == nil && unknown.error == nil)
     }
 
+    /// Every code except "queued" is an error banner with its own sentence.
+    @Test(arguments: [
+        ("closed", "The class session is closed."),
+        ("noTile", "Your own tile must pass first."),
+        ("grading", "Your last spare tile is still grading."),
+        ("noHole", "Every slot is filled or is being filled."),
+        ("unavailable", "Your code could not be queued, so try again later."),
+    ])
+    func aRefusalCodeIsAnErrorBanner(code: String, sentence: String) {
+        let messages = SpareFlash.messages(for: code)
+        #expect(messages.error == sentence)
+        #expect(messages.success == nil)
+    }
+
+    @Test func theQueuedCodeIsASuccessBanner() {
+        let messages = SpareFlash.messages(for: "queued")
+        #expect(messages.success == "Your request to fill a hole is queued.")
+        #expect(messages.error == nil)
+    }
+
     @Test func deletingACourseRemovesTheSpares() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await loginAsAdmin("delete_spare_admin", on: app)
             let f = try await fixture("delete", on: app)
             let id = try await student("d_a", slot: 0, f, on: app)
@@ -449,7 +490,7 @@ import VaporTesting
     }
 
     @Test func aRequestForAnotherStudentsSubmissionReturnsToTheDashboard() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             let me = try await wrStudentUser(on: app)
             try await wrEnrollUser(me, on: app)
@@ -470,7 +511,7 @@ import VaporTesting
     }
 
     @Test func aStudentOutsideTheCourseIsRefused() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await wrLoginAsStudent(on: app)
             let f = try await fixture("outsider", on: app)
             let (csrf, boundCookie) = try await csrfFields(for: "/", cookie: cookie, on: app)
@@ -486,7 +527,7 @@ import VaporTesting
     }
 
     @Test func deletingAStudentRemovesTheirSpareJobs() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await loginAsAdmin("delete_spare_user_admin", on: app)
             let f = try await fixture("deluser", on: app)
             let id = try await student("u_a", slot: 0, f, on: app)

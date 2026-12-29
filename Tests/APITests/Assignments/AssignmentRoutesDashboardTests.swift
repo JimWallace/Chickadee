@@ -15,7 +15,7 @@ import VaporTesting
 @Suite struct AssignmentRoutesDashboardTests {
 
     @Test func closeExpiredAssignmentsClosesOnlyEligibleAssignments() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await arInsertSetup(id: "setup_deadline_close", on: app)
             let overdue = try await arInsertAssignment(
                 testSetupID: "setup_deadline_close",
@@ -61,8 +61,55 @@ import VaporTesting
         }
     }
 
+    /// `deadline_override_active` has no default, so a row can hold NULL. The
+    /// sweep query treats NULL as "no override", the same as `false`, and
+    /// closes such a row at its deadline.
+    @Test func closeExpiredAssignmentsClosesARowWithANullOverride() async throws {
+        try await withTestApp { app in
+            _ = try await arInsertSetup(id: "setup_deadline_null_override", on: app)
+            let overdue = try await arInsertAssignment(
+                testSetupID: "setup_deadline_null_override",
+                title: "Null override",
+                isOpen: true,
+                dueAt: Date().addingTimeInterval(-60), on: app
+            )
+            overdue.deadlineOverrideActive = nil
+            try await overdue.save(on: app.db)
+
+            let closedCount = try await closeExpiredAssignments(on: app.db, logger: app.logger)
+            #expect(closedCount == 1)
+            let reloaded = try #require(try await APIAssignment.find(overdue.id, on: app.db))
+            #expect(reloaded.deadlineOverrideActive == nil)
+            #expect(reloaded.isOpen == false)
+        }
+    }
+
+    /// The Lab 6 incident: a scheduled open that validation blocks used to be
+    /// silent. The sweep must log one warning that names the assignment, so
+    /// the blockage shows in the log buffer.
+    @Test func aScheduledOpenThatValidationBlocksLogsAWarning() async throws {
+        try await withTestApp { app in
+            _ = try await arInsertSetup(id: "setup_open_blocked_log", on: app)
+            let blocked = try await arInsertAssignment(
+                testSetupID: "setup_open_blocked_log", title: "Blocked open",
+                isOpen: false,
+                startsAt: Date().addingTimeInterval(-60),
+                validationStatus: "failed", on: app
+            )
+            let log = CapturedLog()
+
+            let opened = try await openScheduledAssignment(blocked, on: app.db, logger: log.logger)
+
+            #expect(opened == false)
+            let warnings = log.messages(at: .warning, containing: "Scheduled open blocked")
+            #expect(warnings.count == 1)
+            #expect(warnings.first?.contains(blocked.publicID) == true)
+            #expect(warnings.first?.contains("'failed'") == true)
+        }
+    }
+
     @Test func openScheduledAssignmentsOpensOnlyEligibleAssignments() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             // Open date already passed, validation passed, no/future due → opens.
             _ = try await arInsertSetup(id: "setup_open_due", on: app)
             let ready = try await arInsertAssignment(
@@ -143,7 +190,7 @@ import VaporTesting
     /// state lazily — the mirror of the lazy deadline close it has always done —
     /// so a student following a direct link gets in once the open date arrives.
     @Test func submissionGateLazilyOpensScheduledAssignment() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             _ = try await arInsertSetup(id: "setup_lazy_open", on: app)
             let assignment = try await arInsertAssignment(
@@ -172,7 +219,7 @@ import VaporTesting
     }
 
     @Test func openSweepDoesNotReopenAfterScheduleConsumed() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             // Mirrors the state after auto-open + a manual close: isOpen false,
             // startsAt already cleared.  The sweep must leave it closed.
             _ = try await arInsertSetup(id: "setup_open_consumed", on: app)
@@ -192,7 +239,7 @@ import VaporTesting
     }
 
     @Test func closeExpiredAssignmentsClosesAtDeadlineEvenWithActiveExtension() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await arInsertSetup(id: "setup_ext_close", on: app)
             let extended = try await arInsertAssignment(
                 testSetupID: "setup_ext_close",
@@ -245,7 +292,7 @@ import VaporTesting
     }
 
     @Test func instructorCanReopenPastDueAssignmentWithOverride() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await arInsertSetup(id: "setup_reopen_deadline", on: app)
             let assignment = try await arInsertAssignment(
                 testSetupID: "setup_reopen_deadline",
@@ -284,7 +331,7 @@ import VaporTesting
     // MARK: - GET /instructor
 
     @Test func studentCannotAccessAssignments() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             try await app.asyncTest(
                 .GET, "/instructor",
@@ -299,7 +346,7 @@ import VaporTesting
     }
 
     @Test func instructorCanAccessAssignments() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             try await app.asyncTest(
                 .GET, "/instructor",
@@ -316,7 +363,7 @@ import VaporTesting
     }
 
     @Test func assignmentsPageUsesDedicatedEnrollCSVPageLink() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
 
@@ -338,7 +385,7 @@ import VaporTesting
     }
 
     @Test func assignmentsPageDefaultsEnrolledStudentsToMostRecentLastSeenFirst() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
             let now = Date()
@@ -386,7 +433,7 @@ import VaporTesting
     /// this replaced duplicated the whole row — including a register-pending
     /// popover — in a second place that no template test could see.
     @Test func studentsDataFragmentRendersTheSameRowsPartial() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
             let student = try await arInsertStudent(
@@ -415,7 +462,7 @@ import VaporTesting
 
     /// The JSON representation stays for any other consumer.
     @Test func studentsDataStillServesJSONByDefault() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
 
@@ -441,7 +488,7 @@ import VaporTesting
     /// and asserts the badge for the assignment row reads "2 / 2" (not
     /// "4 / 4", which is what it showed pre-fix).
     @Test func instructorDashboardBadgeCountsStudentsOnly() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
 
@@ -531,7 +578,7 @@ import VaporTesting
     /// every delete failed.  This asserts each delete form embeds the hidden
     /// CSRF input across all three visibility states.
     @Test func deleteAssignmentFormsIncludeCSRFTokenInUngroupedTable() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
 
@@ -595,7 +642,7 @@ import VaporTesting
     /// row, rather than searching the whole document — a page-wide search
     /// passes as soon as any *one* row carries the action.
     @Test func ungroupedAssignmentRowsCarryEveryPublishedAction() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
 

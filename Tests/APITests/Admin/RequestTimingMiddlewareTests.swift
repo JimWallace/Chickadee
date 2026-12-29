@@ -138,4 +138,125 @@ import VaporTesting
             #expect(deleteRows == 1)
         }
     }
+
+    /// Reads the one `request_metrics` row for `path`.
+    private func onlyMetric(path: String) async throws -> APIRequestMetric {
+        let rows = try await APIRequestMetric.query(on: app.db)
+            .filter(\.$path == path)
+            .all()
+        #expect(rows.count == 1)
+        return try #require(rows.first)
+    }
+
+    /// The row names the request: its method, its status, the
+    /// `submissionID` route parameter and the `X-Worker-Id` header.
+    @Test func theRowCarriesTheMethodStatusSubmissionAndWorker() async throws {
+        try await withApp(app) { app in
+            // `submission_id` references `submissions`, so the row needs a real one.
+            let scenario = try await TestScenario.make(on: app, setupID: "timing_setup")
+            let userID = try await scenario.enroll("timing_student", on: app)
+            try await makeTestSubmission(on: app, id: "sub_probe", setupID: scenario.setupID, userID: userID)
+            app.put("api", "v1", "timing-probe", ":submissionID") { _ in HTTPStatus.accepted }
+            try await app.asyncTest(
+                .PUT, "/api/v1/timing-probe/sub_probe",
+                beforeRequest: { req in req.headers.add(name: "X-Worker-Id", value: "runner-probe") },
+                afterResponse: { res in #expect(res.status == .accepted) })
+
+            let row = try await onlyMetric(path: "/api/v1/timing-probe/sub_probe")
+            #expect(row.method == "PUT")
+            #expect(row.statusCode == 202)
+            #expect(row.requestKind == "api")
+            #expect(row.submissionID == "sub_probe")
+            #expect(row.workerID == "runner-probe")
+        }
+    }
+
+    /// The runner's dispatch and writeback paths have their own kinds, any
+    /// other `/api/` path is `api`, and a page path is `web`. A GET to these
+    /// paths fails, and a failed request is recorded, so each gives one row.
+    @Test(arguments: [
+        ("/api/v1/worker/request", "job_dispatch"),
+        ("/api/v1/worker/results", "result_writeback"),
+        ("/api/v1/timing-kind-probe", "api"),
+        ("/testsetups/timing-kind-probe", "web"),
+    ])
+    func eachPathGetsItsRequestKind(path: String, kind: String) async throws {
+        try await withApp(app) { _ in
+            try await app.asyncTest(.GET, path) { res in #expect(res.status != .ok) }
+            let row = try await onlyMetric(path: path)
+            #expect(row.requestKind == kind)
+        }
+    }
+
+    /// A handler that throws is still recorded. An `AbortError` keeps its
+    /// own status, and any other error is recorded as a 500.
+    @Test func aThrownErrorIsRecordedWithItsStatus() async throws {
+        try await withApp(app) { app in
+            app.get("api", "v1", "timing-forbidden") { _ -> HTTPStatus in
+                throw AppError.forbidden(action: "probe the timing middleware")
+            }
+            app.get("api", "v1", "timing-failure") { _ -> HTTPStatus in
+                throw TimingProbeFailure.failed
+            }
+            try await app.asyncTest(.GET, "/api/v1/timing-forbidden") { res in
+                #expect(res.status == .forbidden)
+            }
+            try await app.asyncTest(.GET, "/api/v1/timing-failure") { res in
+                #expect(res.status == .internalServerError)
+            }
+
+            #expect(try await onlyMetric(path: "/api/v1/timing-forbidden").statusCode == 403)
+            #expect(try await onlyMetric(path: "/api/v1/timing-failure").statusCode == 500)
+        }
+    }
+
+    /// A request of more than one second is timed in milliseconds, the
+    /// whole seconds and the fraction both. The start time is taken before
+    /// the handler runs.
+    @Test func aSlowRequestIsTimedInMilliseconds() async throws {
+        try await withApp(app) { app in
+            app.get("api", "v1", "timing-slow") { _ -> HTTPStatus in
+                try await Task.sleep(for: .milliseconds(1_100))
+                return .ok
+            }
+            try await app.asyncTest(.GET, "/api/v1/timing-slow") { res in #expect(res.status == .ok) }
+
+            let row = try await onlyMetric(path: "/api/v1/timing-slow")
+            #expect(row.durationMs >= 1_100)
+            #expect(row.durationMs < 10_000)
+            #expect(row.finishedAt.timeIntervalSince(row.startedAt) >= 1.1)
+        }
+    }
+
+    /// The time a request spent in a held poll is taken out of its duration,
+    /// when the handler returns and when it throws.
+    @Test func theHeldPollWaitIsTakenOutOfTheDuration() async throws {
+        try await withApp(app) { app in
+            app.get("api", "v1", "timing-held") { req -> HTTPStatus in
+                req.addHeldPollWait(.milliseconds(1_000))
+                try await Task.sleep(for: .milliseconds(1_100))
+                return .ok
+            }
+            app.get("api", "v1", "timing-held-failure") { req -> HTTPStatus in
+                req.addHeldPollWait(.milliseconds(1_000))
+                try await Task.sleep(for: .milliseconds(1_100))
+                throw TimingProbeFailure.failed
+            }
+            try await app.asyncTest(.GET, "/api/v1/timing-held") { res in #expect(res.status == .ok) }
+            try await app.asyncTest(.GET, "/api/v1/timing-held-failure") { res in
+                #expect(res.status == .internalServerError)
+            }
+
+            for path in ["/api/v1/timing-held", "/api/v1/timing-held-failure"] {
+                let row = try await onlyMetric(path: path)
+                #expect(row.durationMs >= 100, "\(path)")
+                #expect(row.durationMs < 1_000, "\(path)")
+            }
+        }
+    }
+}
+
+/// An error that is not an `AbortError`.
+private enum TimingProbeFailure: Error {
+    case failed
 }

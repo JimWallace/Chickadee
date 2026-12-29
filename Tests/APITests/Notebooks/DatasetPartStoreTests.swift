@@ -1,3 +1,4 @@
+import ChickadeeTestSupport
 import Core
 import Foundation
 import Testing
@@ -112,6 +113,26 @@ import Testing
         #expect(fm.fileExists(atPath: current))
     }
 
+    @Test("A superseded fingerprint stays while its mark is within retention")
+    func sweepKeepsFingerprintsMarkedWithinRetention() throws {
+        let fm = FileManager.default
+        let old = try ensure(spec(2))
+        _ = try ensure(spec(3))
+        // The publish of spec(3) marked spec(2) superseded just now.
+        #expect(fm.fileExists(atPath: old + DatasetPartStore.supersededMarkerName))
+        let keeping: Set<String> = [
+            try #require(DatasetPartStore.fingerprint(spec: spec(3), sourcePath: source))
+        ]
+
+        // A student still linked to the old part is relinked on their next
+        // visit; until retention ends, the part they link to must still be there.
+        let almostDue = Date().addingTimeInterval(DatasetPartStore.staleRetention - 60)
+        DatasetPartStore.sweep(setupDirectory: partsRoot + "setup/", keeping: keeping, now: almostDue)
+
+        #expect(fm.fileExists(atPath: old + DatasetPartStore.partFileName(0)))
+        #expect(fm.fileExists(atPath: old + DatasetPartStore.supersededMarkerName))
+    }
+
     @Test("A fingerprint that is current again loses its mark")
     func currentAgainClearsTheMark() throws {
         let fm = FileManager.default
@@ -123,6 +144,30 @@ import Testing
         DatasetPartStore.sweep(setupDirectory: partsRoot + "setup/", keeping: [twoFingerprint], now: Date())
 
         #expect(!fm.fileExists(atPath: two + DatasetPartStore.supersededMarkerName))
+    }
+
+    /// A directory at the target without a header is not a published
+    /// fingerprint: the publish cannot move over it, and the error names the
+    /// target. The staging directory is removed.
+    @Test("A target that holds no header is not taken for a published fingerprint")
+    func aTargetWithoutAHeaderFailsThePublish() throws {
+        let spec = spec(2)
+        let fingerprint = try #require(DatasetPartStore.fingerprint(spec: spec, sourcePath: source))
+        let target = DatasetPartStore.directory(root: partsRoot, setupID: "setup", fingerprint: fingerprint)
+        try FileManager.default.createDirectory(atPath: target, withIntermediateDirectories: true)
+        try "partial".write(toFile: target + "stray", atomically: true, encoding: .utf8)
+
+        let error = try #require(throws: DatasetPartStoreError.self) {
+            try DatasetPartStore.ensureParts(
+                spec: spec, sourcePath: source, root: partsRoot, setupID: "setup", fingerprint: fingerprint,
+                keeping: [])
+        }
+        guard case .writeFailed(let path, _) = error else {
+            throw IssueRecorded("expected writeFailed, got \(error)")
+        }
+        #expect(path == target)
+        let entries = try FileManager.default.contentsOfDirectory(atPath: partsRoot + "setup")
+        #expect(!entries.contains { $0.hasPrefix(".tmp-") })
     }
 
     @Test("A missing source has no fingerprint")

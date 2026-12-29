@@ -272,6 +272,7 @@ enum AuditAction: String, Sendable, CaseIterable {
     case ltiGradeTransportChanged = "lti.grade_transport_changed"
     case ltiGradesPushAll = "lti.grades_push_all"
     case ltiStudentsLinked = "lti.students_linked"
+    case ltiEnrolled = "lti.enrolled"
 
     // The GitHub App registration (docs/github-submissions.md)
     case githubAppRegistered = "github.app_registered"
@@ -292,6 +293,9 @@ enum AuditAction: String, Sendable, CaseIterable {
     case deployModeRequested = "deploy.mode_requested"
     case deployPauseRequested = "deploy.pause_requested"
     case deployResumeRequested = "deploy.resume_requested"
+    // The server saw a different database configuration (version, checksums,
+    // settings) from the one it last stored (DatabaseProfileService).
+    case databaseConfigurationChanged = "database.configuration_changed"
 
     /// Coarse grouping shown as the "Category" column / filter on /admin/audit.
     var category: AuditCategory {
@@ -341,13 +345,14 @@ enum AuditAction: String, Sendable, CaseIterable {
             return .mcp
         case .ltiPlatformRegistered, .ltiPlatformUpdated, .ltiPlatformDeleted, .ltiCourseBound,
             .ltiContentLinked, .ltiGradeTransportChanged, .ltiGradesPushAll,
-            .ltiStudentsLinked:
+            .ltiStudentsLinked, .ltiEnrolled:
             return .lti
         case .githubAppRegistered, .githubAppRemoved, .githubAccountLinked, .githubAccountUnlinked,
             .githubSubmissionToggled, .githubCourseBound, .githubCourseUnbound, .githubTemplateSet,
             .githubCourseRepositoryCreated, .githubCourseRepositoriesArchived:
             return .github
-        case .deployApproveRequested, .deployModeRequested, .deployPauseRequested, .deployResumeRequested:
+        case .deployApproveRequested, .deployModeRequested, .deployPauseRequested, .deployResumeRequested,
+            .databaseConfigurationChanged:
             return .deploy
         }
     }
@@ -391,10 +396,11 @@ enum AuditAction: String, Sendable, CaseIterable {
             .mcpCourseInstructionsUpdated, .adminMcpToolCalled,
             .ltiPlatformRegistered, .ltiPlatformUpdated, .ltiPlatformDeleted, .ltiCourseBound,
             .ltiContentLinked, .ltiGradeTransportChanged, .ltiGradesPushAll, .ltiStudentsLinked,
-            .githubAppRegistered, .githubAppRemoved, .githubAccountLinked, .githubAccountUnlinked,
+            .ltiEnrolled, .githubAppRegistered, .githubAppRemoved, .githubAccountLinked, .githubAccountUnlinked,
             .githubSubmissionToggled, .githubCourseBound, .githubCourseUnbound, .githubTemplateSet,
             .githubCourseRepositoryCreated, .githubCourseRepositoriesArchived,
-            .deployApproveRequested, .deployModeRequested, .deployPauseRequested, .deployResumeRequested:
+            .deployApproveRequested, .deployModeRequested, .deployPauseRequested, .deployResumeRequested,
+            .databaseConfigurationChanged:
             return .ok
         }
     }
@@ -501,6 +507,7 @@ enum AuditAction: String, Sendable, CaseIterable {
         case .ltiGradeTransportChanged: return "LMS grade transport changed"
         case .ltiGradesPushAll: return "All grades queued for the LMS"
         case .ltiStudentsLinked: return "Students linked to the LMS"
+        case .ltiEnrolled: return "Enrolled by an LMS launch"
         case .githubAppRegistered: return "GitHub App registered"
         case .githubAppRemoved: return "GitHub App removed"
         case .githubAccountLinked: return "GitHub account linked"
@@ -515,6 +522,7 @@ enum AuditAction: String, Sendable, CaseIterable {
         case .deployModeRequested: return "Deploy mode change requested"
         case .deployPauseRequested: return "Deploy pause requested"
         case .deployResumeRequested: return "Deploy resume requested"
+        case .databaseConfigurationChanged: return "Database configuration changed"
         }
     }
 }

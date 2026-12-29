@@ -25,17 +25,6 @@ private let solutionNotebook = #"""
     {"nbformat":4,"nbformat_minor":5,"metadata":{"kernelspec":{"name":"xpython","language":"python"},"language_info":{"name":"python"}},"cells":[{"cell_type":"code","metadata":{},"source":["def answer():\n","    return 42\n"]}]}
     """#
 
-/// Writes a setup zip holding one graded script and one support file.
-private func writeSetupZip(at zipPath: String) async throws {
-    let root = FileManager.default.temporaryDirectory
-        .appendingPathComponent("clone-content-zip-\(UUID().uuidString)")
-    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: root) }
-    try Data("exit 0\n".utf8).write(to: root.appendingPathComponent("test_a.sh"))
-    try Data("pulse,diet\n80,low fat\n".utf8).write(to: root.appendingPathComponent("data.csv"))
-    try await writeZipFixture(of: root, to: zipPath)
-}
-
 @Suite(.serialized, .timeLimit(.minutes(10))) final class CourseCloneContentTests {
 
     let app: Application
@@ -148,6 +137,105 @@ private func writeSetupZip(at zipPath: String) async throws {
                 .all()
             #expect(versions.count == 1)
             #expect(versions.first?.origin == AssignmentVersionOrigin.clone)
+        }
+    }
+
+    private func cloneDirectly(_ source: APICourse, code: String) async throws -> CourseCloneResult {
+        try await CourseCloneService.clone(
+            source: source,
+            target: CourseCloneTarget(
+                code: code, name: "Direct Target", term: AcademicTerm(year: 2027, season: .winter)),
+            directories: AuthoringDirectories(setups: app.testSetupsDirectory, submissions: app.submissionsDirectory),
+            contentFilesDirectory: app.contentFilesDirectory, on: app.db)
+    }
+
+    /// The service copies the fields of a content item and each section's
+    /// order. An assignment with no order takes its place in the source's
+    /// list, and the result counts the copied assignments.
+    @Test func cloneCopiesEachFieldOfASectionAndAContentItem() async throws {
+        try await withApp(app) { app in
+            let course = APICourse(
+                code: "CLC2", name: "Field Source", enrollmentMode: .closed,
+                term: AcademicTerm(year: 2026, season: .fall))
+            try await course.save(on: app.db)
+            let courseID = try course.requireID()
+            let readings = APICourseSection(name: "Readings", sortOrder: 7, courseID: courseID)
+            try await readings.save(on: app.db)
+            try await makeTestSetup(on: app, id: "setup_clc2_a", courseID: courseID)
+            try await makeTestSetup(on: app, id: "setup_clc2_b", courseID: courseID)
+            let ordered = try await makeTestAssignment(
+                on: app, testSetupID: "setup_clc2_a", courseID: courseID, title: "Lab 1")
+            ordered.sortOrder = 4
+            try await ordered.save(on: app.db)
+            // No order: Postgres sorts a null last, so it is at index 1.
+            try await makeTestAssignment(on: app, testSetupID: "setup_clc2_b", courseID: courseID, title: "Lab 2")
+            let link = ContentLink(label: "Slides", url: "https://example.com/week1.pdf")
+            let item = APICourseContentItem(
+                courseID: courseID, sectionID: try readings.requireID(), sortOrder: 9,
+                title: "Week 1 slides", kind: .slides, itemDescription: "Chapter 1 and 2.",
+                links: [link], updatedLabel: "Updated 5 January", isPublished: false)
+            try await item.save(on: app.db)
+
+            let result = try await cloneDirectly(course, code: "CLC2")
+            #expect(result.assignmentCount == 2)
+            let cloneID = try result.course.requireID()
+
+            let sections = try await APICourseSection.query(on: app.db).filter(\.$courseID == cloneID).all()
+            #expect(sections.map(\.name) == ["Readings"])
+            #expect(sections.map(\.sortOrder) == [7])
+
+            let assignments = try await APIAssignment.query(on: app.db)
+                .filter(\.$courseID == cloneID).sort(\.$title).all()
+            #expect(assignments.map(\.title) == ["Lab 1", "Lab 2"])
+            #expect(assignments.map(\.sortOrder) == [4, 1])
+
+            let copied = try #require(
+                try await APICourseContentItem.query(on: app.db).filter(\.$courseID == cloneID).first())
+            #expect(copied.id != item.id)
+            #expect(copied.sectionID == sections.first?.id)
+            #expect(copied.sortOrder == 9)
+            #expect(copied.title == "Week 1 slides")
+            #expect(copied.kind == .slides)
+            #expect(copied.itemDescription == "Chapter 1 and 2.")
+            #expect(copied.links == [link])
+            #expect(copied.updatedLabel == "Updated 5 January")
+            #expect(copied.isPublished == false)
+            #expect(copied.lectureTestSetupID == nil)
+            #expect(copied.assignmentID == nil)
+        }
+    }
+
+    /// A lecture notebook gets its own copy of its setup in the new course,
+    /// with the notebook file. The source item keeps its setup.
+    @Test func cloneCopiesALectureNotebookIntoANewSetup() async throws {
+        try await withApp(app) { app in
+            let course = APICourse(
+                code: "CLC3", name: "Lecture Source", enrollmentMode: .closed,
+                term: AcademicTerm(year: 2026, season: .fall))
+            try await course.save(on: app.db)
+            let courseID = try course.requireID()
+            let draft = try ContentItemDraft(
+                title: "Lecture 1", kind: ContentItemKind.notebook.rawValue, links: [], description: nil,
+                updatedLabel: nil, isPublished: true)
+            let lecture = try await LectureNotebookService.create(
+                draft, language: .python, notebookData: nil, in: (courseID, nil),
+                setupsDirectory: app.testSetupsDirectory, on: app.db)
+            let sourceSetupID = try #require(lecture.lectureTestSetupID)
+
+            let result = try await cloneDirectly(course, code: "CLC3")
+            let cloneID = try result.course.requireID()
+            #expect(result.assignmentCount == 0)
+
+            let copied = try #require(
+                try await APICourseContentItem.query(on: app.db).filter(\.$courseID == cloneID).first())
+            let copiedSetupID = try #require(copied.lectureTestSetupID)
+            #expect(copiedSetupID != sourceSetupID)
+            let copiedSetup = try #require(try await APITestSetup.find(copiedSetupID, on: app.db))
+            #expect(copiedSetup.courseID == cloneID)
+            let notebookPath = try #require(copiedSetup.notebookPath)
+            #expect(FileManager.default.fileExists(atPath: notebookPath))
+            let sourceAfter = try #require(try await APICourseContentItem.find(lecture.id, on: app.db))
+            #expect(sourceAfter.lectureTestSetupID == sourceSetupID)
         }
     }
 }

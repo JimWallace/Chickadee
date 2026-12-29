@@ -17,8 +17,11 @@ import VaporTesting
 /// A stand-in for the Fluent driver that counts what actually reaches it.
 private struct RecordingSessionDriver: SessionDriver {
     let stored: SessionData?
+    /// The id the write hands back, when it differs from the one it was given.
+    var updatedID: SessionID?
     let updateCount = NIOLockedValueBox(0)
     let createCount = NIOLockedValueBox(0)
+    let deleteCount = NIOLockedValueBox(0)
 
     func createSession(_ data: SessionData, for request: Request) -> EventLoopFuture<SessionID> {
         createCount.withLockedValue { $0 += 1 }
@@ -35,11 +38,12 @@ private struct RecordingSessionDriver: SessionDriver {
         for request: Request
     ) -> EventLoopFuture<SessionID> {
         updateCount.withLockedValue { $0 += 1 }
-        return request.eventLoop.makeSucceededFuture(sessionID)
+        return request.eventLoop.makeSucceededFuture(updatedID ?? sessionID)
     }
 
     func deleteSession(_ sessionID: SessionID, for request: Request) -> EventLoopFuture<Void> {
-        request.eventLoop.makeSucceededFuture(())
+        deleteCount.withLockedValue { $0 += 1 }
+        return request.eventLoop.makeSucceededFuture(())
     }
 }
 
@@ -141,6 +145,48 @@ private struct RecordingSessionDriver: SessionDriver {
             _ = try await driver.createSession(["user": "abc"], for: request).get()
             #expect(base.createCount.withLockedValue { $0 } == 1)
             #expect(base.updateCount.withLockedValue { $0 } == 0)
+        }
+    }
+
+    /// The middleware writes the id that `createSession` returns into the
+    /// cookie, so the wrapper must hand back the id the wrapped driver chose.
+    @Test func createReturnsTheIdTheWrappedDriverChose() async throws {
+        try await withApp(app) { _ in
+            let base = RecordingSessionDriver(stored: nil)
+            let driver = UnchangedSessionSkippingDriver(base: base)
+
+            let created = try await driver.createSession(["user": "abc"], for: makeRequest()).get()
+            #expect(created == SessionID(string: "created"))
+        }
+    }
+
+    /// A write that goes through returns the id from the wrapped driver, not
+    /// the id it was given.
+    @Test func aWriteReturnsTheIdTheWrappedDriverReturned() async throws {
+        try await withApp(app) { _ in
+            let base = RecordingSessionDriver(stored: ["user": "abc"], updatedID: SessionID(string: "renewed"))
+            let driver = UnchangedSessionSkippingDriver(base: base)
+            let request = makeRequest()
+            let sessionID = SessionID(string: "sid")
+
+            _ = try await driver.readSession(sessionID, for: request).get()
+            let returned = try await driver.updateSession(sessionID, to: ["user": "xyz"], for: request).get()
+            #expect(returned == SessionID(string: "renewed"))
+            #expect(base.updateCount.withLockedValue { $0 } == 1)
+        }
+    }
+
+    /// Logout deletes the session row. The wrapper must not skip that call.
+    @Test func deleteReachesTheWrappedDriver() async throws {
+        try await withApp(app) { _ in
+            let base = RecordingSessionDriver(stored: ["user": "abc"])
+            let driver = UnchangedSessionSkippingDriver(base: base)
+            let request = makeRequest()
+            let sessionID = SessionID(string: "sid")
+
+            _ = try await driver.readSession(sessionID, for: request).get()
+            try await driver.deleteSession(sessionID, for: request).get()
+            #expect(base.deleteCount.withLockedValue { $0 } == 1)
         }
     }
 }

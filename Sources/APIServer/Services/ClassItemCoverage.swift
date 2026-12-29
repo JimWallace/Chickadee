@@ -15,6 +15,7 @@
 import Core
 import Fluent
 import Foundation
+import SQLKit
 import Vapor
 
 /// Records every item this submission covered that no earlier submission had.
@@ -41,22 +42,8 @@ import Vapor
 /// to tell a bug hunt from an ordinary lab. Gating here means the mere
 /// EXISTENCE of coverage rows answers that question, so the view needs no
 /// second signal.
-func recordClassItemCoverage(
-    testSetupID: String,
-    userID: UUID,
-    submissionID: String,
-    outcomes: [TestOutcome],
-    declaredSlotCount: Int,
-    on db: any Database
-) async throws {
-    guard let setup = try await APITestSetup.find(testSetupID, on: db) else { return }
-    try await recordClassItemCoverage(
-        setup: setup, userID: userID, submissionID: submissionID, outcomes: outcomes,
-        declaredSlotCount: declaredSlotCount, on: db)
-}
-
-/// `recordClassItemCoverage(testSetupID:…)` for a caller that has already
-/// loaded the setup: the result path reads it once for every effect.
+///
+/// Takes the loaded setup: the result path reads it once for every effect.
 func recordClassItemCoverage(
     setup: APITestSetup,
     userID: UUID,
@@ -86,21 +73,47 @@ func recordClassItemCoverage(
         return
     }
 
-    // One query for the whole submission rather than one per item: a suite can
-    // carry dozens of variants and this runs on the result path.
-    let alreadyCovered = try await APIClassItemCoverage.query(on: db)
-        .filter(\.$testSetupID == testSetupID)
-        .filter(\.$item ~~ covered)
-        .all()
-    let seen = Set(alreadyCovered.map(\.item))
+    // One statement for the whole submission rather than one per item: a
+    // suite can carry dozens of variants and this runs on the result path.
+    // The first submission to cover an item keeps it: the unique
+    // `(test_setup_id, item)` turns every later insert into nothing.
+    guard let sql = db as? (any SQLDatabase) else {
+        throw AppError.internalFailure(reason: "The class coverage write needs a SQL database.")
+    }
+    try await CoverageInsert(
+        testSetupID: testSetupID, groupID: nil, items: covered, userID: userID, submissionID: submissionID
+    ).run(into: APIClassItemCoverage.schema, keyColumns: ["test_setup_id", "item"], on: sql)
+}
 
-    for item in covered where !seen.contains(item) {
-        let row = APIClassItemCoverage(
-            testSetupID: testSetupID, item: item,
-            userID: userID, submissionID: submissionID)
-        // Ignore the conflict: two submissions covering the same item at once,
-        // first insert wins. Same shape as `awardImmutableBadge`.
-        try await row.createIgnoringConflict(on: db)
+/// One submission's covered items, written as coverage rows. `groupID` is
+/// set only for the per-lab table.
+private struct CoverageInsert {
+    let testSetupID: String
+    let groupID: UUID?
+    let items: [String]
+    let userID: UUID
+    let submissionID: String
+
+    /// Inserts one row per distinct item in one statement, and skips the items
+    /// that a row already holds (`ON CONFLICT DO NOTHING` on `keyColumns`, the
+    /// table's unique key).
+    func run(into table: String, keyColumns: [String], on sql: any SQLDatabase) async throws {
+        var distinct: [String] = []
+        var seen: Set<String> = []
+        for item in items where seen.insert(item).inserted { distinct.append(item) }
+        guard !distinct.isEmpty else { return }
+
+        let now = Date()
+        var columns = ["id", "test_setup_id", "item", "user_id", "submission_id", "covered_at"]
+        if groupID != nil { columns.insert("group_id", at: 2) }
+        var insert = sql.insert(into: table).columns(columns)
+        for item in distinct {
+            var row: [any SQLExpression] = [SQLBind(UUID()), SQLBind(testSetupID)]
+            if let groupID { row.append(SQLBind(groupID)) }
+            row += [SQLBind(item), SQLBind(userID), SQLBind(submissionID), SQLBind(now)]
+            insert = insert.values(row)
+        }
+        try await insert.ignoringConflicts(with: keyColumns).run()
     }
 }
 
@@ -132,18 +145,12 @@ func recordLabItemCoverage(
     testSetupID: String, groupID: UUID, items: [String], userID: UUID, submissionID: String,
     on db: any Database
 ) async throws {
-    let seen = Set(
-        try await APIGroupClassItemCoverage.query(on: db)
-            .filter(\.$testSetupID == testSetupID)
-            .filter(\.$groupID == groupID)
-            .filter(\.$item ~~ items)
-            .all()
-            .map(\.item))
-    for item in items where !seen.contains(item) {
-        try await APIGroupClassItemCoverage(
-            testSetupID: testSetupID, groupID: groupID, item: item, userID: userID, submissionID: submissionID
-        ).createIgnoringConflict(on: db)
+    guard let sql = db as? (any SQLDatabase) else {
+        throw AppError.internalFailure(reason: "The lab coverage write needs a SQL database.")
     }
+    try await CoverageInsert(
+        testSetupID: testSetupID, groupID: groupID, items: items, userID: userID, submissionID: submissionID
+    ).run(into: APIGroupClassItemCoverage.schema, keyColumns: ["test_setup_id", "group_id", "item"], on: sql)
 }
 
 /// Every lab's coverage of one assignment, by lab.

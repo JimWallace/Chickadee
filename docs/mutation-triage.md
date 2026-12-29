@@ -37,6 +37,26 @@ applied faithfully — no mutation was recorded, the recorded original no longer
 appears in the file, or the mutated source did not build. Confirm by hand or
 skip; never approximate one.
 
+**A check by hand builds with the sweep's toolset.** The package turns
+warnings into errors. Many mutants delete a statement and make a warning: a
+deleted timing line leaves a value that is never used, and a deleted `merge`
+call leaves a `var` that is never mutated. With a plain `swift test`, that
+mutant does not compile, the build fails, and a red build looks like `KILLED`.
+In the triage of 2026-12-22, 7 of 14 survivors gave this false kill. The
+toolset `Tools/mutation/warnings-not-errors.json` changes warnings back to
+warnings, as the sweep does (`testArgs` in `Tools/mutation/config.json`). Run
+from the repository root, and give the same flag to each command:
+
+```
+swift build --toolset Tools/mutation/warnings-not-errors.json
+swift test --toolset Tools/mutation/warnings-not-errors.json --filter <Suite>
+```
+
+The verifier already does this: it reads `testArgs` from the config, which
+include the toolset. It also reports a build that fails as `UNVERIFIABLE`, not
+as `KILLED`. The trap is only in a check by hand. Before you accept a kill by
+hand, read the output for a failed test, not for `error: Build failed`.
+
 **A `KILLED` always names the suite that caught it.** If it says only
 `suite failed`, read that as a bug report against the verifier rather than a
 verdict — it is what a mis-applied mutation used to look like, and the reason
@@ -189,6 +209,23 @@ sent into the window at all. The ignore covers that window in a cold runner
 and the macOS kqueue path for as long as the source lives. It is pinned where
 it is observable: `terminateSource(draining:)` hands the source back before it
 is resumed, and the test reads the disposition there.
+
+**Muter does not mutate SQL text.** A query in a string literal holds the
+logic of many services (`StudentSubmissionAggregates`,
+`BestGradePercentByStudentAndSetup`, `GradePercentSQL`), and Muter makes few
+or no mutants in such a file: 1 in `StudentSubmissionAggregates` and 0 in
+`GradePercentSQL` (2026-12-14). A high score there says nothing. Apply hand
+mutants one at a time: remove one `WHERE` filter, change a comparison or a
+constant, swap `MAX` and `MIN`, swap two `CASE` branches. Confirm that each
+one survives the old tests before you write the test that kills it. In those
+two batches, 18 of 26 hand mutants survived the old tests.
+
+**Run one mutation run at a time against the local test Postgres.** On
+2026-12-14 two runs (Muter and hand mutants) shared `chickadee-postgres`. Its
+backends ran out of memory three times and it reached its 100-connection
+limit. A test that fails on a database error counts as a killed mutant, so
+one run reported 17 of 17 killed; a quiet re-run gave 16 real kills and one
+phantom. Read each kill's log for an assertion failure before you trust it.
 
 ## What a finished survivor looks like
 

@@ -86,8 +86,33 @@ import Testing
         #expect(result["protocolVersion"] == .string("2025-11-25"))
     }
 
+    /// A client that names neither itself nor a revision is logged as
+    /// `unknown` and `none`, and gets the latest legacy revision.
+    @Test func initializeLogsAClientThatSaysNothingAboutItself() throws {
+        let log = CapturedLog()
+        let surface = MCPInitializeSurface(
+            capabilities: .toolsOnly, serverInfo: MCPServerInfo(name: "Chickadee MCP", version: "test-1.2.3"),
+            instructions: "Read the docs.", logLabel: "MCP")
+        let response = mcpInitializeResponse(id: .number(1), params: nil, surface: surface, logger: log.logger)
+        #expect(response.result?.objectFields?["protocolVersion"] == .string("2025-11-25"))
+        #expect(
+            log.single(
+                message:
+                    "MCP initialize: client=unknown/unknown requestedProtocolVersion=none negotiated=2025-11-25")
+                != nil, "\(log.allText)")
+    }
+
     @Test func pingReturnsEmptyObject() async throws {
         let response = try #require(await dispatcher.dispatch(request("ping")))
+        #expect(response.result == .object([:]))
+        #expect(response.error == nil)
+    }
+
+    /// `notifications/initialized` is a notification; sent with an id, it is
+    /// acknowledged with an empty result, not refused.
+    @Test func initializedWithAnIdIsAcknowledged() async throws {
+        let response = try #require(await dispatcher.dispatch(request("notifications/initialized", id: .number(7))))
+        #expect(response.id == .number(7))
         #expect(response.result == .object([:]))
         #expect(response.error == nil)
     }

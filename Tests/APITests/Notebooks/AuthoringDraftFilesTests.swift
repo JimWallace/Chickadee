@@ -126,6 +126,28 @@ import Testing
         #expect(!sameDraftContent(stored, edited))
     }
 
+    /// JupyterLab also saves `language_info`, and it can add the kernel
+    /// metadata to a notebook that had no `metadata` object at all. A mutation
+    /// run (batch 132) found that the test above passed when `language_info`
+    /// was kept, and when an emptied `metadata` object stayed in place of an
+    /// absent one.
+    @Test func languageInfoAndAnAddedMetadataObjectAreNotEdits() {
+        let stored = Data(#"{"cells":[{"cell_type":"code","source":["x = 1"]}],"metadata":{},"nbformat":4}"#.utf8)
+        let resaved = Data(
+            #"{"cells":[{"cell_type":"code","source":["x = 1"]}],"metadata":{"language_info":{"name":"python","version":"3.11"}},"nbformat":4}"#
+                .utf8)
+        let noMetadata = Data(#"{"cells":[{"cell_type":"code","source":["x = 1"]}],"nbformat":4}"#.utf8)
+        let kernelAdded = Data(
+            #"{"cells":[{"cell_type":"code","source":["x = 1"]}],"metadata":{"kernelspec":{"name":"python"}},"nbformat":4}"#
+                .utf8)
+        let authored = Data(
+            #"{"cells":[{"cell_type":"code","source":["x = 1"]}],"metadata":{"kernelspec":{"name":"python"},"title":"Lab 1"},"nbformat":4}"#
+                .utf8)
+        #expect(sameDraftContent(stored, resaved))
+        #expect(sameDraftContent(noMetadata, kernelAdded))
+        #expect(!sameDraftContent(noMetadata, authored))
+    }
+
     @Test func aSecondBackupInTheSameMinuteGetsItsOwnName() throws {
         _ = try reconcile(seed: notebook("v1"))
         try write(notebook("edit one"), draftPath)
@@ -135,5 +157,26 @@ import Testing
         #expect(
             try Set(backups().map { try read(root + "/files/users/u/setup_a/" + $0) })
                 == [notebook("edit one"), notebook("edit two")])
+    }
+
+    /// The exact backup names, and the newest backup that the page links. A
+    /// mutation run (2026-12-05) found five survivors here: the counter's
+    /// ternary and its test flipped (so the first name carried " 1" or a
+    /// UUID), the age check flipped (so a backup newer than `since` was not
+    /// found), and the newest-first comparison flipped (so the oldest backup
+    /// was linked). The test above compares only the contents of the backups.
+    @Test func backupsTakeTheMinuteAndACounterAndTheNewestIsLinked() throws {
+        try write(notebook("edit"), draftPath)
+        let first = try #require(try AuthoringDraftFiles.backUp(draftPath: draftPath, now: now))
+        let second = try #require(try AuthoringDraftFiles.backUp(draftPath: draftPath, now: now))
+        #expect(first == "assignment (unsaved draft 2026-11-06 1620).ipynb")
+        #expect(second == "assignment (unsaved draft 2026-11-06 1620 2).ipynb")
+
+        let folder = root + "/files/users/u/setup_a/"
+        try FileManager.default.setAttributes(
+            [.modificationDate: now.addingTimeInterval(-60)], ofItemAtPath: folder + second)
+        try FileManager.default.setAttributes([.modificationDate: now], ofItemAtPath: folder + first)
+        #expect(AuthoringDraftFiles.newestBackup(draftPath: draftPath, since: now.addingTimeInterval(-3600)) == first)
+        #expect(AuthoringDraftFiles.newestBackup(draftPath: draftPath, since: now.addingTimeInterval(1)) == nil)
     }
 }

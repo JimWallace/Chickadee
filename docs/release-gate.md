@@ -62,6 +62,10 @@ Pull requests that re-vendor a kernel (`revendor-kernels.yml`) and the
 JupyterLab dependency updates no longer enable auto-merge. They are opened with
 the `minor-release` label and wait. The steward leaves them alone.
 
+A Dependabot bump is judged by the paths it changes. A build-only bump to the
+extension or vendor lockfile whose rebuild reproduces the committed bytes
+touches no contract path, so it merges as a patch (`docs/dependency-updates.md`).
+
 **At release time.** `auto-release.yml` compares the commits since the last
 release tag with `scripts/contract-paths.txt`, and asks GitHub for the pull
 request of each. When any of them changed a contract path, or came from a pull
@@ -100,7 +104,58 @@ the cut, because while one sits on `main` no release of any kind is cut:
 deploys, an approved release included. Pause on the admin page before a
 lecture so that no cutover lands during it, and resume afterwards.
 
-A major always waits, whatever the mode: the deployer's existing gate.
+A major always waits, whatever the mode: the deployer's existing gate. So
+does a release that upgrades the database (next section).
+
+## Database major upgrades
+
+A release declares the PostgreSQL major version it runs on in the checked-in
+file `deploy/db-target-major` (one number, for example `18`). It is a file in
+the release, not an environment variable, so the declaration travels with the
+code that needs it (#3149).
+
+When a release declares a higher major than the `db` service runs:
+
+- **It waits for approval in every mode, on both channels,** even as a patch.
+  The held card and the Coming next card say "This release upgrades
+  PostgreSQL from 16 to 18, and the app is down for a few minutes." They say
+  so from the release's notes, or from the status file's `dbTargetMajor` while
+  the notes are missing or stale. The approve form's note says that the
+  approval upgrades the database, then deploys.
+- **One approval covers the upgrade and the deploy.** After the approval the
+  daemon stages the image, restarts on the release's own scripts, then runs
+  `scripts/db-major-upgrade.sh --to <N> --yes --no-deployer-check` (#3148),
+  and only when that succeeds the blue-green deploy. The daemon is the caller,
+  so the script's "deployer paused" check does not apply. Without an approval
+  of that exact release the upgrade step refuses to run, whatever `is_gated`
+  said.
+- **A failed upgrade deploys nothing.** The script rolls back to the old volume
+  (which it never writes) and restarts the old app. The daemon records
+  `db-upgrade failed` in the history with the path of the run's log, spends the
+  approval, and holds the release again. Nothing retries until an admin
+  approves it again; that retry replaces the new volume the failed attempt
+  left (`--replace-target`).
+- **The lock file stops the daemon updating itself.** While
+  `.db-upgrade.lock` exists the app is down, and the daemon neither deploys nor
+  updates or restarts itself. A daemon that starts and finds the lock (it was
+  stopped mid-upgrade) runs `--recover`, which puts the old volume back. If
+  that fails the state is `db_upgrade_blocked` until an operator runs
+  `--recover` by hand.
+
+`status.json` reports `dbRunningMajor`, `dbTargetMajor` (what the deployed
+release declares) and `dbUpgradeState`: `none`, `pending` (the held, approved or
+offered release raises the major), `running`, `done`, `failed` or
+`rolled_back`, with `dbUpgradeDetail`. The notes files carry each release's
+`dbTargetMajor`. `failed` and `rolled_back` fire the `deployerUnhealthy` rule,
+even while paused, until the database runs the target. The admin page shows them as an
+alert on the held card, or above the running card when nothing is held, for
+example "The database upgrade to PostgreSQL 18 failed and was rolled back; the
+release was not deployed." The Database row on the running card keeps the
+detail and the log path. A release that declares
+a lower major, or none, changes nothing: the daemon never downgrades.
+
+The manual path in `deploy/README.md` ("PostgreSQL major upgrade") still works.
+Pause the daemon first, as the script requires.
 
 **Releases accumulate.** The deployer reads only the newest release, and each
 release is cumulative, so the release that waits is always the newest one. An
@@ -127,6 +182,8 @@ from what runs to what was approved. Rollback returns to what ran before.
   held one to `$STATE_DIR/pending-notes.json`, so the admin page can show what
   an approval ships without calling GitHub itself.
 - **`status.json`** gains `mode` and keeps `paused`.
+- **A database upgrade before a release that raises `deploy/db-target-major`**
+  (see "Database major upgrades").
 
 Host commands through `command.json` keep working, and keep `rollback` and
 `deploy` (a named version), which only the host can send.
@@ -134,8 +191,8 @@ Host commands through `command.json` keep working, and keep `rollback` and
 **How it reaches production.** The daemon brings its own scripts to the commit
 of each release it deploys and restarts on them. So the gate ships as an
 ordinary patch: the old daemon deploys it as usual, then restarts as the new
-one, in `gated-minors`. It must land before the 0.6.0 cut, so that 0.6.0 is the
-first minor the gate holds.
+one, in `gated-minors`. It landed before the 0.6.0 cut, so 0.6.0 was the first
+minor the gate held.
 
 ## Pre-release channel
 
@@ -184,7 +241,8 @@ when the tag push carries `RELEASE_TOKEN`, as for a stable release.
 The channel is **host-only**. It is set by a host command
 (`{"command":"channel","channel":"prereleases"}` in `command.json`) or by
 writing the file. The app's request channel refuses any request to change it,
-so the admin page can never point production at pre-releases. The page shows
+so the admin page can never point production at the pre-release channel; it
+can only approve one offered rc ("Approving a pre-release on production"). The page shows
 the channel read-only.
 
 Versions order with their rc suffix: `0.7.0-rc.3` > `0.6.12`,
@@ -206,6 +264,41 @@ order of a minor becomes:
 4. An admin approves it on production's admin page, at a time with no
    lecture running.
 
+## Approving a pre-release on production
+
+Added on 2026-11-18. Production's channel never deploys a pre-release on its
+own, in any mode, and no setting makes it. But an admin may choose to put a
+validated rc on production before the minor is cut, so the daemon offers one,
+for an explicit approval only:
+
+- **The offer.** On the `releases` channel, each poll the daemon also reads
+  the newest non-draft pre-release. When it is newer than production and than
+  the newest release, it records it in `status.json` (`prereleaseVersion`) and
+  writes its notes, in the shape of `pending-notes.json`, to
+  `prerelease-notes.json`. A cut minor, or the rc deploying, retires the offer.
+- **The card.** The admin page shows a "Coming next" card: the rc, a
+  Pre-release badge, "Runs on the dev server; deploys here only when approved.", its notes and the
+  `minor-release` pull requests it carries, and the same typed-version
+  approval form as a held release.
+- **The approval.** `{"request":"approve","version":"vX.Y.0-rc.N"}` is
+  accepted only for the offered rc. The daemon then deploys that exact
+  version, through the same staging, signature check and blue-green swap as
+  any release. A newer rc that appears before it acts needs its own approval.
+- **An rc with no image.** While the approved rc's image is built, the
+  approval waits, as a held release's does. The wait is bounded: if the image
+  is still not deployable after two hours (`WAIT_STUCK_AFTER_SECS`), the
+  daemon drops the approval, writes `approve expired` to the history, and
+  goes on to the release path, so a patch is not held behind an rc that will
+  never build. The rc stays offered; approve it again once its image exists.
+- **After it.** While production runs an approved rc, the release that
+  follows it in the same minor (the minor itself, or a later rc) counts as a
+  minor: in `gated-minors` and `manual` it waits for approval, because it
+  carries whatever merged after the approved rc. In `autonomous` it deploys,
+  as a minor would.
+
+The modes are unchanged: none of them has a setting that deploys a
+pre-release, and no request can change the channel.
+
 ## The admin page asks; the daemon decides
 
 The app reads the state folder through a read-only mount (`/deploy-state`), so
@@ -219,19 +312,20 @@ oldest first, deletes each, and accepts exactly these:
 
 | Request | Accepted when |
 |---|---|
-| `{"request":"approve","version":"vX.Y.Z"}` | `vX.Y.Z` is the release the daemon is holding |
+| `{"request":"approve","version":"vX.Y.Z"}` | `vX.Y.Z` is the release the daemon is holding, or the pre-release it offers (`prereleaseVersion`) |
 | `{"request":"mode","mode":"autonomous"}` (or `gated-minors`, `manual`) | always |
 | `{"request":"pause"}`, `{"request":"resume"}` | always |
 
 Anything else is refused and written to the history: an unknown request, a
-`rollback` or `deploy`, a change of channel, a version that is not the held one, a file over 4 KB.
+`rollback` or `deploy`, a change of channel, a version that is neither the held release nor the offered pre-release, a file over 4 KB.
 Each accepted or refused request is a line in `history.jsonl`, with the admin's
 username, which the app writes into the request.
 
 **What a compromised app can do through this channel:** deploy, sooner than
-planned, a release that CI built and the deployer would deploy anyway; change
-the mode; pause. It cannot run an image that is not a release, choose an older
-version, or roll back.
+planned, a release that CI built and the deployer would deploy anyway; deploy
+the newest pre-release, which CI built and signed and dev runs; change the
+mode; pause. It cannot run an image that is not a release, choose an older
+version or an earlier rc, or roll back.
 
 ## The admin page
 
@@ -241,9 +335,15 @@ A "Deployment" section on the admin panel, for admins only:
   paused or not, the daemon's
   state and its last update (`status.json`).
 - **What waits:** the held release, the release notes between the deployed
-  version and it (`pending-notes.json`), and a flag on every entry that came
-  from a `minor-release` pull request.
-- **Approve:** the admin types the held version to confirm. The page then says
+  version and it (`pending-notes.json`), a flag on every entry that came
+  from a `minor-release` pull request, and a warning when approving it
+  upgrades PostgreSQL.
+- **Database:** the running PostgreSQL major, and the state of the last
+  upgrade when there is one.
+- **Coming next:** on production, the newest pre-release, its notes and an
+  approval form (`prerelease-notes.json`); see "Approving a pre-release on
+  production".
+- **Approve:** the admin types the held version (or the offered rc) to confirm. The page then says
   "approved, deploys within 5 minutes" and follows `status.json`.
 - **Mode:** the three modes, changeable in both directions.
 - **Pause / Resume.**
@@ -253,8 +353,8 @@ Every action is a POST with CSRF, writes an audit-log entry
 (`AuditLogger`, category deploy), and writes one request file. The page never
 shows a button for rollback; it shows the host command, for reference.
 
-The admin diagnostics MCP stays read-only. `get_deploy_status` reports the mode
-and the held release.
+The admin diagnostics MCP stays read-only. `get_deploy_status` reports the mode,
+the held release and the offered pre-release.
 
 ## What changes in the docs
 

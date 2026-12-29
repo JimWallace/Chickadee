@@ -30,9 +30,13 @@ enum BrightSpaceCourseBinding {
 
     /// Why an org unit could not be bound.
     enum BindError: Error, Equatable {
-        /// The binder has no stored key. The org unit is verified with it,
-        /// and every push runs as it.
+        /// The binder has no stored key and the deployment has no service
+        /// account, so no key could verify the org unit or push to it.
         case binderNotConnected
+        /// The binder has no stored key, and the course's key (the service
+        /// account, unless an instructor is designated) did not confirm the
+        /// org unit. Nothing was saved. The associated value says why.
+        case notVerified(Verification)
     }
 
     /// Clears the course's org-unit binding. The sync identity is left alone.
@@ -42,9 +46,20 @@ enum BrightSpaceCourseBinding {
         try await course.save(on: db)
     }
 
-    /// Binds `orgUnitID` to the course, makes the binder the course's
-    /// grade-sync identity (the "binder = default" rule), and verifies the
-    /// org unit with that identity's key.
+    /// Binds `orgUnitID` to the course and verifies the org unit with the
+    /// course's resolved key.
+    ///
+    /// A binder with a stored key becomes the course's grade-sync identity
+    /// (the "binder = default" rule), and the binding is saved before
+    /// verification, whatever D2L says.
+    ///
+    /// A binder with none may bind only when the deployment has a service
+    /// account, as the LEARN tab offers the control in that case
+    /// (`BrightSpacePagePresenter.learnPageFacts`). The sync identity is left
+    /// as it is, and the binding is saved only when the course's key confirms
+    /// the org unit: otherwise any instructor could point a course at another
+    /// LEARN course that the service account can write to. A refusal throws
+    /// `BindError.notVerified` and leaves the course unchanged.
     static func bindOrgUnit(
         course: APICourse,
         orgUnitID: String,
@@ -52,17 +67,34 @@ enum BrightSpaceCourseBinding {
         on db: any Database,
         application: Application
     ) async throws -> Verification {
-        guard try await BrightSpaceCredentialStore.load(userID: binderUUID, on: db) != nil else {
-            throw BindError.binderNotConnected
+        let binderConnected = try await BrightSpaceCredentialStore.load(userID: binderUUID, on: db) != nil
+        if !binderConnected {
+            guard application.brightSpaceUsesServiceAccount else { throw BindError.binderNotConnected }
+            let verification = try await verify(orgUnitID: orgUnitID, course: course, application: application)
+            guard case .verified(let name) = verification else { throw BindError.notVerified(verification) }
+            course.brightspaceOrgUnitID = orgUnitID
+            course.brightspaceOrgUnitName = name
+            try await course.save(on: db)
+            return verification
         }
 
-        // The binder becomes the course's sync identity, then the org unit is
-        // verified using their (now course-resolved) key.
         course.brightspaceOrgUnitID = orgUnitID
         course.brightspaceSyncUserID = binderUUID
         course.brightspaceOrgUnitName = nil
         try await course.save(on: db)
 
+        let verification = try await verify(orgUnitID: orgUnitID, course: course, application: application)
+        if case .verified(let name) = verification {
+            course.brightspaceOrgUnitName = name
+            try await course.save(on: db)
+        }
+        return verification
+    }
+
+    /// Looks the org unit up with the course's resolved key. Writes nothing.
+    private static func verify(
+        orgUnitID: String, course: APICourse, application: Application
+    ) async throws -> Verification {
         guard let client = try await application.brightSpaceClient(forCourse: course) else {
             return .unverified
         }
@@ -70,8 +102,6 @@ enum BrightSpaceCourseBinding {
             guard let info = try await client.getOrgUnit(orgUnitID: orgUnitID, on: application) else {
                 return .notFound
             }
-            course.brightspaceOrgUnitName = info.name
-            try await course.save(on: db)
             return .verified(name: info.name)
         } catch {
             application.logger.warning("BrightSpace org-unit verification failed for \(orgUnitID): \(error)")

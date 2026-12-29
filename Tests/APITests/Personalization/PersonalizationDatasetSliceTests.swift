@@ -49,7 +49,8 @@ import Testing
                 datasets: [DatasetSpec(file: "cases.csv", sampleSize: 10)])
 
             let resolution = await PersonalizationSubstitution.resolve(
-                manifest: manifest, seedHex: seed, supportFilesDirectory: dir, language: .python)
+                manifest: manifest, seedHex: seed, courseSeedHex: nil, dealNumber: nil, supportFilesDirectory: dir,
+                language: .python)
 
             #expect(resolution.evaluationError == nil)
             // 10, not 100: the pool has 100 rows and would be the old answer.
@@ -72,13 +73,14 @@ import Testing
                 datasets: [spec])
 
             let resolution = await PersonalizationSubstitution.resolve(
-                manifest: manifest, seedHex: seed, supportFilesDirectory: dir, language: .python)
+                manifest: manifest, seedHex: seed, courseSeedHex: nil, dealNumber: nil, supportFilesDirectory: dir,
+                language: .python)
 
             // The delivered slice is what DatasetResolver hands the worker and
             // the editor; the expression must agree with it, not merely differ
             // from the pool.
             let delivered = DatasetMaterializer.materialize(
-                source: pool, spec: spec, seedHex: seed)
+                source: pool, spec: spec, seedHex: seed, dealNumber: nil)
             let firstDataRow = try #require(delivered.split(separator: "\n").dropFirst().first)
             #expect(resolution.substitutions["first"] == String(firstDataRow))
         }
@@ -94,7 +96,8 @@ import Testing
                 datasets: [DatasetSpec(file: "cases.csv", sampleSize: 5)])
 
             _ = await PersonalizationSubstitution.resolve(
-                manifest: manifest, seedHex: seed, supportFilesDirectory: dir, language: .python)
+                manifest: manifest, seedHex: seed, courseSeedHex: nil, dealNumber: nil, supportFilesDirectory: dir,
+                language: .python)
 
             // Every student's evaluation reads this directory. Materializing
             // into it would hand the next student the previous one's slice.
@@ -118,10 +121,10 @@ import Testing
 
             let a = await PersonalizationSubstitution.resolve(
                 manifest: manifest, seedHex: String(repeating: "1234", count: 16),
-                supportFilesDirectory: dir, language: .python)
+                courseSeedHex: nil, dealNumber: nil, supportFilesDirectory: dir, language: .python)
             let b = await PersonalizationSubstitution.resolve(
                 manifest: manifest, seedHex: String(repeating: "cdef", count: 16),
-                supportFilesDirectory: dir, language: .python)
+                courseSeedHex: nil, dealNumber: nil, supportFilesDirectory: dir, language: .python)
 
             #expect(a.substitutions["total"] != nil)
             #expect(a.substitutions["total"] != b.substitutions["total"])
@@ -141,7 +144,8 @@ import Testing
                 ])
 
             let resolution = await PersonalizationSubstitution.resolve(
-                manifest: manifest, seedHex: seed, supportFilesDirectory: dir, language: .python)
+                manifest: manifest, seedHex: seed, courseSeedHex: nil, dealNumber: nil, supportFilesDirectory: dir,
+                language: .python)
 
             #expect(resolution.substitutions["text"] == "'hello'")
         }
@@ -161,7 +165,8 @@ import Testing
                 datasets: [DatasetSpec(file: "cases.csv", sampleSize: 4)])
 
             let resolution = await PersonalizationSubstitution.resolve(
-                manifest: manifest, seedHex: seed, supportFilesDirectory: dir, language: .python)
+                manifest: manifest, seedHex: seed, courseSeedHex: nil, dealNumber: nil, supportFilesDirectory: dir,
+                language: .python)
 
             // The overlay replaces the dataset and symlinks the rest, so a
             // helper beside it must still be readable.
@@ -183,12 +188,89 @@ import Testing
                 datasets: [DatasetSpec(file: "cases.csv", sampleSize: 4)])
 
             let resolution = await PersonalizationSubstitution.resolve(
-                manifest: manifest, seedHex: seed, supportFilesDirectory: dir, language: .python)
+                manifest: manifest, seedHex: seed, courseSeedHex: nil, dealNumber: nil, supportFilesDirectory: dir,
+                language: .python)
 
             // The auto-loaded helper resolves via the language's path variable,
             // which must follow the overlay rather than stay on the pool.
             #expect(resolution.evaluationError == nil)
             #expect(resolution.substitutions["bumped"] == "42")
+        }
+    }
+
+    // MARK: - The overlay directory itself
+
+    /// A scratch folder for `DatasetOverlayDirectory.root`'s `tempDir`.
+    private func withTempDir(_ body: (URL) async throws -> Void) async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ds-overlay-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await body(dir)
+    }
+
+    @Test func withNoDatasetTheOverlayIsTheSharedDirectoryAndNothingIsStaged() async throws {
+        try await withSupportDir { dir in
+            try await withTempDir { temp in
+                let root = DatasetOverlayDirectory.root(over: dir, datasetFiles: [:], in: temp)
+                #expect(root.standardizedFileURL.path == URL(fileURLWithPath: dir).standardizedFileURL.path)
+                let staged = try FileManager.default.contentsOfDirectory(atPath: temp.path)
+                #expect(staged.isEmpty)
+            }
+        }
+    }
+
+    @Test func theOverlayLinksEachOtherFileAndWritesEachSlice() async throws {
+        try await withSupportDir { dir in
+            try indexedCSV(30).write(toFile: dir + "/cases.csv", atomically: true, encoding: .utf8)
+            try "ward-3B".write(toFile: dir + "/notes.txt", atomically: true, encoding: .utf8)
+            try await withTempDir { temp in
+                let root = DatasetOverlayDirectory.root(
+                    over: dir, datasetFiles: ["cases.csv": "id\n7\n", "extra.csv": "id\n1\n"], in: temp)
+                let fm = FileManager.default
+                #expect(root.path != URL(fileURLWithPath: dir).path)
+                #expect(root.deletingLastPathComponent().standardizedFileURL == temp.standardizedFileURL)
+                #expect(
+                    try fm.contentsOfDirectory(atPath: root.path).sorted() == ["cases.csv", "extra.csv", "notes.txt"])
+                // The other file is a link to the shared copy, not a copy.
+                let link = try fm.destinationOfSymbolicLink(atPath: root.appendingPathComponent("notes.txt").path)
+                #expect(
+                    URL(fileURLWithPath: link).standardizedFileURL.path
+                        == URL(fileURLWithPath: dir + "/notes.txt").standardizedFileURL.path)
+                // Each slice is its own file, also when the pool has no file
+                // of that name.
+                let slice = root.appendingPathComponent("cases.csv").path
+                #expect((try? fm.destinationOfSymbolicLink(atPath: slice)) == nil)
+                #expect(try String(contentsOfFile: slice, encoding: .utf8) == "id\n7\n")
+                #expect(
+                    try String(contentsOf: root.appendingPathComponent("extra.csv"), encoding: .utf8) == "id\n1\n")
+                #expect(try String(contentsOfFile: dir + "/cases.csv", encoding: .utf8) == indexedCSV(30))
+            }
+        }
+    }
+
+    @Test func aDatasetNameWithAPathIsNotWrittenOutsideTheOverlay() async throws {
+        try await withSupportDir { dir in
+            try await withTempDir { temp in
+                let root = DatasetOverlayDirectory.root(
+                    over: dir, datasetFiles: ["../escaped.csv": "id\n1\n", "cases.csv": "id\n2\n"], in: temp)
+                #expect(!FileManager.default.fileExists(atPath: temp.appendingPathComponent("escaped.csv").path))
+                let written = try FileManager.default.contentsOfDirectory(atPath: root.path)
+                #expect(written == ["cases.csv"])
+            }
+        }
+    }
+
+    @Test func anOverlayThatCannotBeMadeFallsBackToTheSharedDirectory() async throws {
+        try await withSupportDir { dir in
+            try await withTempDir { temp in
+                // A file where the overlay's parent folder should be.
+                let blocked = temp.appendingPathComponent("blocked")
+                try "".write(to: blocked, atomically: true, encoding: .utf8)
+                let root = DatasetOverlayDirectory.root(
+                    over: dir, datasetFiles: ["cases.csv": "id\n1\n"], in: blocked)
+                #expect(root.standardizedFileURL.path == URL(fileURLWithPath: dir).standardizedFileURL.path)
+            }
         }
     }
 }

@@ -36,6 +36,7 @@ import { request as pwRequest } from "playwright";
 import JSZip from "jszip";
 import fs from "node:fs/promises";
 import { seedInstructorAssignment } from "./seed.mjs";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 
 const baseURL = (process.argv[2] || process.env.BASE_URL || "http://127.0.0.1:8099").replace(/\/$/, "");
 const THROTTLE = parseFloat(process.env.FREEZE_THROTTLE || "3");
@@ -394,6 +395,7 @@ async function main() {
     } catch (_) { /* observability only */ }
   });
 
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
   context.on("page", (p) => { p.close().catch(() => {}); });
 
@@ -423,7 +425,10 @@ async function main() {
       if (idle) { idleAt = idle.at; break; }
       await page.waitForTimeout(500);
     }
-    if (idleAt == null) return fail("kernel never reached idle — cannot start the watch window");
+    if (idleAt == null) {
+      await kernelBoot.report(page);
+      return fail("kernel never reached idle — cannot start the watch window");
+    }
     console.log(`freeze-trace: kernel_idle at page t=${Math.round(idleAt)}ms; arming profiler + ${THROTTLE}x throttle`);
 
     const cdp = await context.newCDPSession(page);

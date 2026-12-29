@@ -81,6 +81,12 @@ private struct CourseContentItemRow: HTML {
                     }
                     ContentItemEditPopover(content: content, csrfToken: csrfToken, attachTargets: attachTargets)
                     RowMenu(for: content.title) {
+                        if let lectureEditURL = content.lectureEditURL {
+                            a(.class("row-menu-item"), .href(lectureEditURL), .role("menuitem")) {
+                                Icon("i-pencil")
+                                "Edit notebook"
+                            }
+                        }
                         form(
                             .method(.post), .action("/instructor/content-items/\(content.id)/delete"),
                             .data("confirm", value: "Delete this material?")
@@ -198,7 +204,7 @@ private struct ContentItemEditPopover: HTML {
                     label(.class("form-label")) {
                         "Add files"
                         input(
-                            .class("form-input editor-input"), .type(.file), .name("attachmentFiles"), .multiple)
+                            .class("form-input editor-input"), .type(.file), .name("attachmentFiles[]"), .multiple)
                     }
                     button(.class("btn btn-primary btn-compact"), .type(.submit)) { "Save changes" }
                 }
@@ -504,6 +510,7 @@ private struct CourseAssignmentItemRow: HTML {
                         .class("form-input js-publish-due-date editor-input"), .type(.datetimeLocal),
                         .name("dueAt"))
                 }
+                TimeZoneNote()
                 // Shown by Public/assignments.js when the date lands on a UW date.
                 div(.class("publish-uw-warning card-meta"), .custom(name: "style", value: "display:none")) {}
                 button(.class("btn btn-primary btn-compact"), .type(.submit)) { "Create draft" }

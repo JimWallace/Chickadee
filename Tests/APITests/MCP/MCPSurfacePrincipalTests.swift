@@ -32,6 +32,34 @@ import VaporTesting
         }
     }
 
+    @Test func eachSlotKeepsTheActingClientAndCanBeCleared() async throws {
+        try await withTestApp { app in
+            let req = makeTestRequest(on: app)
+            req.mcpPrincipal = MCPPrincipal(
+                subject: "content-agent", grantedScopes: [.read],
+                actingClientID: "client-c", actingClientName: "Content Agent")
+            req.adminMcpPrincipal = AdminMCPPrincipal(
+                subject: "admin-agent", grantedScopes: [.read],
+                actingClientID: "client-a", actingClientName: "Admin Agent")
+            #expect(req.mcpPrincipal?.actingClientID == "client-c")
+            #expect(req.mcpPrincipal?.actingClientName == "Content Agent")
+            #expect(req.adminMcpPrincipal?.actingClientID == "client-a")
+            #expect(req.adminMcpPrincipal?.actingClientName == "Admin Agent")
+
+            // A directly minted token names no client.
+            let direct = MCPPrincipal(subject: "service", grantedScopes: [.read])
+            #expect(direct.actingClientID == nil)
+            #expect(direct.actingClientName == nil)
+
+            // Setting a slot to nil clears it, and only it.
+            req.mcpPrincipal = nil
+            #expect(req.mcpPrincipal == nil)
+            #expect(req.adminMcpPrincipal?.actingClientID == "client-a")
+            req.adminMcpPrincipal = nil
+            #expect(req.adminMcpPrincipal == nil)
+        }
+    }
+
     @Test func theRegistryKeepsTheFirstToolOfAName() {
         let first = AnyDiagnosticTool(
             name: "dup", title: "First", description: "", inputSchema: .null, outputSchema: nil,

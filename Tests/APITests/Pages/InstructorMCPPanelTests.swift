@@ -26,7 +26,7 @@ import VaporTesting
     // MARK: - Access + rendering
 
     @Test func studentCannotAccessMCPTab() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsStudent(on: app)
             try await app.asyncTest(
                 .GET, "/instructor/mcp",
@@ -36,7 +36,7 @@ import VaporTesting
     }
 
     @Test func instructorSeesEditorSeededWithTheDefault() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             try await app.asyncTest(
                 .GET, "/instructor/mcp",
@@ -57,7 +57,7 @@ import VaporTesting
     }
 
     @Test func taSeesReadOnlyPanel() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await loginAsCourseTA("testta", on: app)
             try await app.asyncTest(
                 .GET, "/instructor/mcp",
@@ -77,10 +77,55 @@ import VaporTesting
         }
     }
 
+    /// Each redirect target that the save and attestation routes use shows
+    /// its own sentence on the panel.
+    @Test(arguments: [
+        ("saved=1", "Saved. Connected agents pick it up the next time they connect."),
+        ("saved=reset", "Reset to the Chickadee default."),
+        ("saved=attested", "Recorded."),
+        ("saved=withdrawn", "Withdrawn."),
+        ("error=length", "The guide is limited to \(InstructorDashboardRoutes.mcpGuidanceMaxLength) characters."),
+        ("error=course", "No active course."),
+        ("error=enrollment", "Only course staff enrolled in this course can record this."),
+    ])
+    func eachRedirectShowsItsSentence(query: String, sentence: String) async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await app.asyncTest(
+                .GET, "/instructor/mcp?\(query)",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    #expect(res.body.string.contains(sentence), "?\(query)")
+                })
+        }
+    }
+
+    /// A value that names no notice shows none of the sentences.
+    @Test func anUnknownRedirectValueShowsNoSentence() async throws {
+        try await withTestApp { app in
+            let cookie = try await arLoginAsInstructor(on: app)
+            try await app.asyncTest(
+                .GET, "/instructor/mcp?saved=other&error=other",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    let html = res.body.string
+                    #expect(!html.contains("Connected agents pick it up"))
+                    #expect(!html.contains("Reset to the Chickadee default."))
+                    #expect(!html.contains("Recorded."))
+                    #expect(!html.contains("Withdrawn."))
+                    #expect(!html.contains("No active course."))
+                    #expect(!html.contains("The guide is limited to"))
+                    #expect(!html.contains("Only course staff enrolled in this course can record this."))
+                })
+        }
+    }
+
     // MARK: - Save round-trip
 
     @Test func instructorCustomizesThenResetsTheVoice() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(
                 for: "/instructor/mcp", cookie: cookie, on: app)
@@ -139,7 +184,7 @@ import VaporTesting
         // Opening the panel and pressing Save without editing must not freeze a
         // verbatim copy of the default onto the course — it stays on the
         // default so later changes to the house guide still flow through.
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(
                 for: "/instructor/mcp", cookie: cookie, on: app)
@@ -164,7 +209,7 @@ import VaporTesting
     }
 
     @Test func emptyingTheBoxRestoresTheDefault() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let course = try await activeCourse(on: app)
             course.mcpInstructions = "Terse and technical."
@@ -187,7 +232,7 @@ import VaporTesting
     }
 
     @Test func oversizedGuidanceIsRejected() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(
                 for: "/instructor/mcp", cookie: cookie, on: app)
@@ -211,7 +256,7 @@ import VaporTesting
     }
 
     @Test func taCannotSaveGuidance() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await loginAsCourseTA("testta", on: app)
             let (csrf, sessionCookie) = try await csrfFields(
                 for: "/instructor/mcp", cookie: cookie, on: app)

@@ -243,15 +243,65 @@ If your key can't see the org unit, verification fails at bind time (a clear
 signal you're not enrolled / it's the wrong ID) rather than silently at
 grade-push time.
 
+**Service account (e.g. `sphs-dev`):** on a deployment with a service account,
+the same **"Change org unit"** form works for an instructor who has not
+connected a LEARN account. The course keeps its sync identity (the service
+account, unless an instructor is designated), and the org unit is verified
+with that key. On this path the link is saved **only when that key confirms
+the org unit**. This narrows, but does not close, a mistyped or wrong link:
+the service account can see every LEARN course it is enrolled in, and nothing
+checks that the instructor teaches the one they typed, so confirm the course
+name that the tab shows. The service account must be
+enrolled in the LEARN course, or the form reports that the org unit was not
+linked (HTTP 403).
+
+> **UW's API role cannot read the org structure.** The `sphs-dev` role reads
+> classlists, but `GET /d2l/api/lp/…/orgstructure/<id>` answers 403 even in a
+> course it is enrolled in. On that 403 the lookup asks for the key's own
+> enrollment instead (`…/enrollments/myenrollments/<id>`), which names the
+> course when the account has an enrollment there. A 403 from both means the
+> account is not enrolled in that course.
+
 **Admin override:** an admin can still set the org-unit ID on the Chickadee
-**course page** (verified with the deployment-wide identity), e.g. for the
-shared-service-account model.
+**course page** (verified with the deployment-wide identity).
 
 > **Disconnected sync identity.** If the instructor a course syncs as later
 > disconnects their LEARN account, the LEARN tab flags the course **"needs
 > reconnect"** and grades **defer** (results stay pending, nothing is lost) until
 > they reconnect — or another connected instructor takes it over with "Use my
 > account for this course".
+
+### Import the students from the classlist
+
+Once the course is linked, **"Import students"** on the LEARN tab's
+Class Roster panel enrols the classlist's students in one step
+(`POST /instructor/brightspace/import-students`). The Students tab's **+ Add**
+menu links to it ("Import students"). It is an instructor action, at the same floor as the other
+LEARN actions, and it is recorded in the audit log (`enrollment.bulk_added`,
+`source: learn_classlist`, counts only).
+
+- **Students only.** The classlist lists everyone in the org unit whom the
+  course's key may see, staff included. The import keeps only members whose
+  `ClasslistRoleDisplayName` is "Student". An instructor, a TA, and a hidden
+  role such as the `sphs-dev` API role (D2L sends an empty role name for a role
+  the classlist does not display) are never imported. The rule fails closed:
+  a LEARN that names its student role differently imports nobody, and the flash
+  says so.
+- **The same path as the CSV enrolment.** The usernames go through
+  `enrollUsernamesInCourse`: an existing account is enrolled at once, and any
+  other username becomes a pending pre-enrolment, resolved at first sign-in.
+  LEARN test accounts and the `#` export prefix are handled as in a CSV.
+- **Adds only.** Nobody is removed or unenrolled, and an existing enrolment keeps
+  its role, so a TA who is also on the classlist stays a TA. Running it again
+  adds only students who are new on LEARN. Use "Reconcile now" and the Students
+  tab to deal with students who have dropped.
+- **Refuses an empty read.** An empty classlist, or one with no student, imports
+  nothing and shows an error: it is far more likely a LEARN fault, or a key
+  without classlist permission, than an empty class.
+
+The flash reports how many were added (and how many of those wait for their
+first sign-in), already enrolled, skipped for having no username, and left out
+for not having the student role.
 
 ## Step 5 — Map each assignment to a grade item
 

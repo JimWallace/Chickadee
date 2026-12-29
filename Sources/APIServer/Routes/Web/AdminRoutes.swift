@@ -120,13 +120,17 @@ struct AdminRoutes: RouteCollection {
         // first paint; the client swaps windows / polls via GET /admin/activity.
         let activityChart = try await UserActivityChartService.chartData(
             window: .day, on: req.db)
+        // Cached for a minute; never throws, so the page renders whatever
+        // the database answers (DatabaseProfileService).
+        let database = await DatabaseProfileService.snapshot(app: req.application)
 
         return HTMLResponse {
             AdminPage(
                 page: PageRequestContext(request: req),
                 workers: workerRows.map(AdminRunnerRow.init),
                 courses: courseRows,
-                activityChart: activityChart
+                activityChart: activityChart,
+                database: database
             )
         }
     }
@@ -594,11 +598,9 @@ func adminNoticeRedirect(_ path: String, ok: String? = nil, error: String? = nil
 
 func assignmentCountsByCourse(on db: any Database) async throws -> [UUID: Int] {
     // DB-side grouped COUNT rather than loading every assignment row into
-    // memory and tallying in Swift. Falls back to the in-memory tally on the
-    // (currently nonexistent) non-SQL driver.
+    // memory and tallying in Swift.
     guard let sql = db as? (any SQLDatabase) else {
-        let assignments = try await APIAssignment.query(on: db).all()
-        return assignments.reduce(into: [:]) { $0[$1.courseID, default: 0] += 1 }
+        throw AppError.internalFailure(reason: "The assignment counts need a SQL database.")
     }
 
     let rows = try await sql.select()

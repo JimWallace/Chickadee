@@ -9,6 +9,7 @@
 import Core
 import Fluent
 import Foundation
+import Logging
 import Testing
 import Vapor
 import VaporTesting
@@ -105,7 +106,7 @@ import VaporTesting
     // MARK: - Preparing
 
     @Test func prepareQueuesOneJobForEachSlotOwnedByNobody() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("prep", on: app)
             let queued = try await CompositeReferences.prepare(
                 assignment: f.assignment, setup: try await setup(f, on: app), app: app, on: app.db)
@@ -122,7 +123,7 @@ import VaporTesting
     }
 
     @Test func aSecondPrepareReplacesTheEarlierRender() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("again", on: app)
             try await render(f, data: referencePixels, on: app)
             let first = Set(try await references(f, on: app).map(\.submissionID))
@@ -139,7 +140,7 @@ import VaporTesting
     }
 
     @Test func prepareRefusesAnotherKindOrNoSolution() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let leaderboard = try await fixture(
                 "kind", activity: ClassActivity(kind: .bestMetric), on: app)
             await #expect(throws: CompositeReferences.PrepareError.notComposite) {
@@ -159,7 +160,7 @@ import VaporTesting
     // MARK: - Grading
 
     @Test func aReferenceJobIsClaimedAfterAStudentJob() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("claim", on: app)
             try await CompositeReferences.prepare(
                 assignment: f.assignment, setup: try await setup(f, on: app), app: app, on: app.db)
@@ -173,8 +174,24 @@ import VaporTesting
         }
     }
 
+    /// A reference job whose row is gone (a second prepare replaced the
+    /// render while the job waited) gets no inputs, and the warning is the
+    /// one sign of why. A mutation run (batch 14) removed the warning and no
+    /// test saw it.
+    @Test func aReferenceJobWithNoRowGetsNoInputsAndAWarning() async throws {
+        try await withTestApp { app in
+            let f = try await fixture("norow", on: app)
+            let manifest = try #require(try await setup(f, on: app).decodedManifest())
+            let log = CapturedLog()
+            let inputs = await CompositeReferences.gradingInputs(
+                manifest: manifest, submissionID: "reference_gone", on: app.db.logging(to: log.logger))
+            #expect(inputs == nil)
+            #expect(log.contains(.warning, "composite: reference job reference_gone has no reference row"))
+        }
+    }
+
     @Test func aReferenceJobGetsItsRowsSlot() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("inputs", on: app)
             try await CompositeReferences.prepare(
                 assignment: f.assignment, setup: try await setup(f, on: app), app: app, on: app.db)
@@ -191,7 +208,7 @@ import VaporTesting
     }
 
     @Test func aResultFillsTheRowAndABadPayloadClearsIt() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("record", on: app)
             try await render(f, data: referencePixels, on: app)
             #expect(try await references(f, on: app).allSatisfy { $0.passed && $0.data == referencePixels })
@@ -210,13 +227,28 @@ import VaporTesting
                 try await CompositeReferences.progress(assignmentID: f.assignmentID, on: app.db))
             #expect(progress.ready == 3)
             #expect(progress.total == 4)
+
+            // A render that fails keeps its valid payload, and it is not
+            // ready. A mutation run (batch 14) changed the `&&` in `progress`
+            // to `||` and no test saw it: every row that did not pass also
+            // had no data.
+            let second = try #require(try await references(f, on: app).dropFirst().first)
+            let secondJob = try #require(try await APISubmission.find(second.submissionID, on: app.db))
+            try await CompositeReferences.record(
+                submission: secondJob,
+                collection: collection(second.submissionID, setupID: f.setupID, status: .fail, data: referencePixels),
+                on: app.db)
+            let failed = try #require(try await references(f, on: app).dropFirst().first)
+            #expect(failed.data == referencePixels)
+            #expect(!failed.passed)
+            #expect(try await CompositeReferences.progress(assignmentID: f.assignmentID, on: app.db)?.ready == 2)
         }
     }
 
     // MARK: - The view
 
     @Test func aRenderShowsOnlyInAnEmptySlotAndNeverToAStudent() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("view", on: app)
             try await render(f, data: referencePixels, on: app)
             let user = try await makeTestStudent(on: app, username: "ref_view")
@@ -256,7 +288,7 @@ import VaporTesting
     // MARK: - The edit page and the route
 
     @Test func theEditPageShowsTheRenderAndTheButtonPrepares() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let instructorCookie = try await wrLoginAsInstructor(on: app)
             let instructor = try #require(
                 try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first())
@@ -297,7 +329,7 @@ import VaporTesting
     // MARK: - Review cases
 
     @Test func aHeldJobSurvivesASecondPrepareAndRecordsNothing() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("held", on: app)
             try await CompositeReferences.prepare(
                 assignment: f.assignment, setup: try await setup(f, on: app), app: app, on: app.db)
@@ -326,7 +358,7 @@ import VaporTesting
     }
 
     @Test func theCorpusRunIsClaimedBeforeReferenceJobs() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("corpus", on: app)
             try await CompositeReferences.prepare(
                 assignment: f.assignment, setup: try await setup(f, on: app), app: app, on: app.db)
@@ -343,7 +375,7 @@ import VaporTesting
     }
 
     @Test func aSlotThatLosesItsContributionGetsTheRenderAgain() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("lost", on: app)
             try await render(f, data: referencePixels, on: app)
             let user = try await makeTestStudent(on: app, username: "ref_lost")
@@ -375,7 +407,7 @@ import VaporTesting
     }
 
     @Test func aRenderOfAnotherLengthIsNotShown() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let f = try await fixture("length", on: app)
             try await render(f, data: referencePixels, on: app)
             let row = try #require(try await references(f, on: app).first)
@@ -389,7 +421,7 @@ import VaporTesting
     }
 
     @Test func theRouteRefusesWithoutASolution() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let instructorCookie = try await wrLoginAsInstructor(on: app)
             let instructor = try #require(
                 try await APIUser.query(on: app.db).filter(\.$username == "instructor1").first())
@@ -412,7 +444,7 @@ import VaporTesting
     }
 
     @Test func deletingACourseRemovesTheRenders() async throws {
-        try await withWebRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await loginAsAdmin("delete_reference_admin", on: app)
             let f = try await fixture("delete", on: app)
             try await render(f, data: referencePixels, on: app)

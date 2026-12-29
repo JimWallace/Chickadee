@@ -34,6 +34,7 @@
 
 import { chromium, webkit, firefox } from "playwright";
 import { request as pwRequest } from "playwright";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 
 const BROWSERS = { chromium, webkit, firefox };
 const browserName = process.env.SMOKE_BROWSER || "chromium";
@@ -315,7 +316,8 @@ function optOutCookie() {
 }
 
 /// A browser context for the seeded student, with the control run's opt-out cookie and the
-/// kernel-diag listener, and a log of console lines and contents-API calls.
+/// kernel-diag listener, a log of console lines and contents-API calls, and the
+/// kernel-boot report for a kernel-wait timeout.
 async function newStudentContext(browser, storageState) {
   const context = await browser.newContext({ storageState });
   if (!SERVER_DRIVE) await context.addCookies([optOutCookie()]);
@@ -328,6 +330,7 @@ async function newStudentContext(browser, storageState) {
       });
     } catch (_) { /* ignore */ }
   });
+  const kernelBoot = await recordKernelBoot(context);
   const log = { console: [], contents: [] };
   context.on("console", (msg) => log.console.push(msg.text()));
   context.on("response", (res) => {
@@ -336,7 +339,7 @@ async function newStudentContext(browser, storageState) {
       log.contents.push(`${res.request().method()} ${res.status()} ${decodeURIComponent(u.pathname)}`);
     }
   });
-  return { context, log };
+  return { context, log, kernelBoot };
 }
 
 async function bootEditor(page, notebookURL, mustContain) {
@@ -399,7 +402,10 @@ async function main() {
   try {
     // ---- Step 1: boot with the server drive -----------------------------
     let jlFrame = await bootEditor(page, notebookURL, STARTER_MARKER);
-    if (!(await waitForKernelIdle(page))) return fail("kernel never reported idle", dump());
+    if (!(await waitForKernelIdle(page))) {
+      await a.kernelBoot.report(page);
+      return fail("kernel never reported idle", dump());
+    }
     const active = a.log.console.some((l) => l.includes("[chickadee] server drive active"));
     if (!active) return fail("the server drive did not activate (no '[chickadee] server drive active' log)", dump());
     console.log("step 1 ok: server drive active, starter rendered, kernel idle");

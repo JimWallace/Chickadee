@@ -8,7 +8,6 @@
 // the submit, before any download. GitHub is faked throughout.
 
 import ChickadeeTestSupport
-import Core
 import Fluent
 import Foundation
 import NIOConcurrencyHelpers
@@ -16,6 +15,7 @@ import Testing
 import VaporTesting
 
 @testable import APIServer
+@testable import Core
 
 @Suite struct GitHubRepositoryNameTests {
     @Test(arguments: [
@@ -25,6 +25,10 @@ import VaporTesting
         ("https://github.com/cs101/lab1/", "cs101/lab1"),
         ("https://github.com/cs101/lab1.git", "cs101/lab1"),
         ("github.com/cs101/lab_1.v2", "cs101/lab_1.v2"),
+        ("http://github.com/cs101/lab1", "cs101/lab1"),
+        ("HTTPS://GitHub.com/cs101/lab1", "cs101/lab1"),
+        ("https://github.com/cs101/lab1.GIT", "cs101/lab1"),
+        ("cs101/" + String(repeating: "a", count: 100), "cs101/" + String(repeating: "a", count: 100)),
     ])
     func acceptsANameOrAURL(raw: String, expected: String) {
         #expect(GitHubRepositoryName(raw)?.value == expected)
@@ -33,9 +37,17 @@ import VaporTesting
     @Test(arguments: [
         "", "cs101", "cs101/", "/lab1", "cs101/lab1/tree/main", "-cs101/lab1", "cs101/..", "cs101/.",
         "cs101/lab 1", "https://gitlab.com/cs101/lab1", "cs101/lab1?x=1",
+        "https://github.com/github.com/cs101/lab1", "cs101//lab1", "cs101//", "cs101/.git", "cs101/l\u{E4}b1",
+        "cs101/" + String(repeating: "a", count: 101),
     ])
     func refusesAnythingElse(raw: String) {
         #expect(GitHubRepositoryName(raw) == nil)
+    }
+
+    /// The owner is stored as `GitHubOrganizationName` reads it, not as typed.
+    @Test func theOwnerIsStoredAsTheOrganizationNameReadsIt() throws {
+        let name = try #require(GitHubRepositoryName("cs101 /lab1"))
+        #expect(name.value == "cs101/lab1")
     }
 
     @Test func theURLIsTheRepositoryPage() throws {
@@ -50,7 +62,7 @@ import VaporTesting
             TestProperties.self,
             from: Data(#"{"schemaVersion":1,"githubSubmission":true,"githubStarterRepository":"cs101/lab1"}"#.utf8))
         #expect(decoded.githubStarterRepository == "cs101/lab1")
-        #expect(decoded.runnerSanitized().githubStarterRepository == nil)
+        #expect(decoded.runnerManifest().testProperties.githubStarterRepository == nil)
         let bytes = try ManifestCodec.stableEncoder.encode(decoded)
         #expect(try ManifestCodec.decoder.decode(TestProperties.self, from: bytes) == decoded)
         let unset = try #require(
@@ -77,6 +89,10 @@ import VaporTesting
     static let open = GitHubRepository(
         id: 102, fullName: "octo-student/public-lab1", ownerID: githubUserID, defaultBranch: "main",
         isPrivate: false, templateFullName: "cs101/lab1-starter")
+    /// GitHub keeps the case in which the template was named.
+    static let upperCaseCopy = GitHubRepository(
+        id: 103, fullName: "octo-student/lab1-again", ownerID: githubUserID, defaultBranch: "main",
+        isPrivate: true, templateFullName: "CS101/Lab1-Starter")
     static let manifest = """
         {"schemaVersion":1,"githubSubmission":true,"githubStarterRepository":"cs101/lab1-starter",\
         "submissionMode":"uploadOnly","testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10}
@@ -90,7 +106,7 @@ import VaporTesting
         app = try await makeTestApp(prefix: "chickadee-github-starter")
         directory = try GitHubTestApp.useSecretsDirectory(on: app, prefix: "chickadee-github-starter")
         let tarballRequests = tarballRequests
-        let all = [Self.copy, Self.other, Self.open]
+        let all = [Self.copy, Self.other, Self.open, Self.upperCaseCopy]
         // As GitHub does: the list carries no template, and a read by ID does.
         let listed = all.map { repository in
             var bare = repository
@@ -204,6 +220,28 @@ import VaporTesting
         try await withApp(app) { _ in
             try await registerApp()
             let body = try await page("?repo=\(Self.copy.id)", cookie: try await student())
+            #expect(body.contains("Submit commit 0123abc"))
+            #expect(!body.contains("not made from the starter"))
+        }
+    }
+
+    /// GitHub names are not case sensitive, so a copy of the starter named in
+    /// another case has no note.
+    @Test func aCopyNamedInAnotherCaseHasNoNote() async throws {
+        try await withApp(app) { _ in
+            try await registerApp()
+            let body = try await page("?repo=\(Self.upperCaseCopy.id)", cookie: try await student())
+            #expect(body.contains("Submit commit 0123abc"))
+            #expect(!body.contains("not made from the starter"))
+        }
+    }
+
+    /// The same holds when the instructor named the starter in another case.
+    @Test func aStarterNamedInAnotherCaseMatchesItsCopy() async throws {
+        try await withApp(app) { _ in
+            try await registerApp()
+            let manifest = Self.manifest.replacingOccurrences(of: "cs101/lab1-starter", with: "CS101/Lab1-Starter")
+            let body = try await page("?repo=\(Self.copy.id)", cookie: try await student(manifest: manifest))
             #expect(body.contains("Submit commit 0123abc"))
             #expect(!body.contains("not made from the starter"))
         }

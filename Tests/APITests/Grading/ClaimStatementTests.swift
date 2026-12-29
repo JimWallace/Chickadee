@@ -3,8 +3,9 @@
 // The one-statement claim and the paged fresh scan, end to end: a job past
 // the first page is claimed when every first-page job is held for another
 // runner, the claimed submission decodes as a stored row, rows with no
-// submission time still reach the second page, and a validation group still
-// refuses a missing setup after its setups are read in one query.
+// submission time still reach the second page, a validation group still
+// refuses a missing setup after its setups are read in one query, and a walk
+// that claims nothing reports its blocked job only when the caller asks.
 
 import Fluent
 import Foundation
@@ -110,11 +111,16 @@ import VaporTesting
         }
     }
 
-    @Test func aValidationRunWithAMissingSetupStillFails() async throws {
+    /// Both validation groups, the solution run and the starter run: an
+    /// instructor waits on each, so a missing setup is an error, not a skip.
+    @Test(arguments: [
+        (APISubmission.Kind.validation, ClaimCandidateGroup.solutionValidation),
+        (APISubmission.Kind.starterValidation, ClaimCandidateGroup.starterValidation),
+    ])
+    func aValidationRunWithAMissingSetupStillFails(kind: String, group: ClaimCandidateGroup) async throws {
         try await withApp(app) { app in
             try await setup("setup_stmt_gone", on: app)
-            try await pending(
-                "sub_validation", setupID: "setup_stmt_gone", kind: APISubmission.Kind.validation, on: app)
+            try await pending("sub_validation", setupID: "setup_stmt_gone", kind: kind, on: app)
             // The setup is gone under the submission, as a deletion race would
             // leave it: delete the setup without its cascade.
             try await app.db.transaction { tx in
@@ -125,7 +131,37 @@ import VaporTesting
 
             var loader = ClaimCandidateLoader(db: app.db)
             await #expect(throws: WorkerJobError.self) {
-                _ = try await loader.load(.solutionValidation)
+                _ = try await loader.load(group)
+            }
+        }
+    }
+
+    /// A held poll's later walks pass `reportsNoCompatibleRunner: false`, so
+    /// a job that no runner can grade is reported once, not once per wake.
+    @Test func aBlockedJobIsReportedOnlyWhenTheWalkAsks() async throws {
+        try await withApp(app) { app in
+            let manifest = """
+                {"schemaVersion":1,"gradingMode":"worker","language":"octave","languageDeclared":true,\
+                "requiredFiles":[],"testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10}
+                """
+            try await APITestSetup(
+                id: "setup_stmt_octave", manifest: manifest,
+                zipPath: app.testSetupsDirectory + "setup_stmt_octave.zip", courseID: try await app.testCourseID()
+            ).save(on: app.db)
+            try await pending("sub_octave", setupID: "setup_stmt_octave", on: app)
+            let pythonOnly = RunnerCapabilityProfile(
+                platform: "linux", architecture: "x86_64",
+                languageVersions: [LanguageVersion(language: "python", version: "1.0")], capabilities: [])
+            let counters = app.diagnostics.compatibilityCounters
+            let before = await counters.snapshot().jobsBlockedNoCompatibleRunner
+
+            for reports in [false, true] {
+                let claimed = try await WorkerJobClaim.claimNextEligibleJob(
+                    body: body("python-only"), runnerProfile: pythonOnly, reportsNoCompatibleRunner: reports,
+                    db: app.db, application: app, logger: app.logger)
+                #expect(claimed == nil)
+                let blocked = await counters.snapshot().jobsBlockedNoCompatibleRunner
+                #expect(blocked == before + (reports ? 1 : 0))
             }
         }
     }

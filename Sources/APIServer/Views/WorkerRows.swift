@@ -59,7 +59,9 @@ struct WorkerRow: HTML {
                 }
             }
             td(.class("col-hide-phone"), .data("iso", value: worker.lastActive)) {
-                span(.class("js-relative-time"), .data("iso", value: worker.lastActive)) { worker.lastActive }
+                span(.class("js-relative-time"), .data("iso", value: worker.lastActive)) {
+                    waterlooDateTimeText(iso: worker.lastActive)
+                }
                 div(.class("item-details")) { "last active" }
             }
             td(.class("item-actions-td")) {

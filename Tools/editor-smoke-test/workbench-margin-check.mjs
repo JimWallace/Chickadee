@@ -27,6 +27,7 @@ import { chromium, webkit, firefox } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { seedInstructorAssignment } from "./seed.mjs";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 
 const BROWSERS = { chromium, webkit, firefox };
 const browserName = process.env.SMOKE_BROWSER || "chromium";
@@ -104,6 +105,7 @@ async function main() {
       if (d && typeof d.ck === "string" && d.ck.startsWith("ck:")) window.__ck.push(d);
     });
   });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
   context.on("page", (p) => p.close().catch(() => {}));
   const finish = async (exitCode) => { await browser.close(); process.exit(exitCode); };
@@ -134,7 +136,7 @@ async function main() {
     await page.goto(`${baseURL}/instructor/${seeded.assignmentID}/workbench?file=assignment&view=personalized`, {
       waitUntil: "domcontentloaded",
     });
-    await waitFor("ck:kernel idle", async () => (await events("ck:kernel")).some((d) => d.status === "idle"), KERNEL_BOOT_MS);
+    await kernelBoot.guard(page, waitFor("ck:kernel idle", async () => (await events("ck:kernel")).some((d) => d.status === "idle"), KERNEL_BOOT_MS));
 
     // (1) The cards beside their cells.
     await waitFor("cards beside count_to", async () => (await cardIDs(1)).length === 2);

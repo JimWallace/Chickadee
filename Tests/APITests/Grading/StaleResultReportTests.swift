@@ -228,4 +228,85 @@ import VaporTesting
             #expect(try await reload("stale_f").status == SubmissionStatus.pending.rawValue)
         }
     }
+
+    // MARK: - The decision alone
+
+    /// One row and one report, for `ResultClaimCheck.staleReason`.
+    struct ClaimCase: Sendable, CustomTestStringConvertible {
+        let name: String
+        let status: SubmissionStatus
+        let holder: String?
+        let assigned: Bool
+        let reportingRunner: String?
+        /// The token of the row's own claim, a wrong token, or none.
+        let token: TokenKind
+        let expected: StaleClaimReason?
+
+        enum TokenKind: Sendable { case none, current, wrong }
+
+        var testDescription: String { name }
+    }
+
+    static let claimCases: [ClaimCase] = [
+        ClaimCase(
+            name: "a pending row is not claimed", status: .pending, holder: nil, assigned: false,
+            reportingRunner: "runner-a", token: .none, expected: .notClaimed),
+        ClaimCase(
+            name: "a pending row with a claim time and a runner is not claimed", status: .pending,
+            holder: "runner-a", assigned: true, reportingRunner: "runner-a", token: .current,
+            expected: .notClaimed),
+        ClaimCase(
+            name: "an assigned row with no claim time is not claimed", status: .assigned, holder: "runner-a",
+            assigned: false, reportingRunner: "runner-a", token: .none, expected: .notClaimed),
+        ClaimCase(
+            name: "an assigned row with no runner is not claimed by a named runner", status: .assigned,
+            holder: nil, assigned: true, reportingRunner: "runner-a", token: .current, expected: .notClaimed),
+        ClaimCase(
+            name: "another runner holds the claim", status: .assigned, holder: "runner-b", assigned: true,
+            reportingRunner: "runner-a", token: .current, expected: .otherRunner),
+        ClaimCase(
+            name: "the holder with a wrong token reports an earlier claim", status: .assigned,
+            holder: "runner-a", assigned: true, reportingRunner: "runner-a", token: .wrong,
+            expected: .earlierClaim),
+        ClaimCase(
+            name: "no runner id and no token name no claim", status: .assigned, holder: "runner-a",
+            assigned: true, reportingRunner: nil, token: .none, expected: .missingWorkerID),
+        ClaimCase(
+            name: "an empty runner id and no token name no claim", status: .assigned, holder: "runner-a",
+            assigned: true, reportingRunner: "", token: .none, expected: .missingWorkerID),
+        ClaimCase(
+            name: "an empty runner id is checked by the token alone", status: .assigned, holder: "runner-a",
+            assigned: true, reportingRunner: "", token: .current, expected: nil),
+        ClaimCase(
+            name: "the holder without a token is accepted", status: .assigned, holder: "runner-a",
+            assigned: true, reportingRunner: "runner-a", token: .none, expected: nil),
+        ClaimCase(
+            name: "a replay on the completed row is accepted", status: .complete, holder: "runner-a",
+            assigned: true, reportingRunner: "runner-a", token: .current, expected: nil),
+    ]
+
+    /// Each reason is the one the row and the report give. The route logs
+    /// the reason, so a wrong reason misleads the operator who reads it.
+    @Test(arguments: claimCases) func eachReportGetsItsReason(_ claimCase: ClaimCase) async throws {
+        // The suite's app is shut down here; this check reads no database.
+        try await withApp(app) { _ in Self.expectReason(claimCase) }
+    }
+
+    private static func expectReason(_ claimCase: ClaimCase) {
+        let assignedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let row = APISubmission(
+            id: "reason_row", testSetupID: "setup_reason", zipPath: "", attemptNumber: 1,
+            status: claimCase.status.rawValue)
+        row.workerID = claimCase.holder
+        row.assignedAt = claimCase.assigned ? assignedAt : nil
+        let token: String? =
+            switch claimCase.token {
+            case .none: nil
+            case .current: WorkerClaimToken.token(assignedAt: assignedAt)
+            case .wrong: WorkerClaimToken.token(assignedAt: assignedAt.addingTimeInterval(-1))
+            }
+        #expect(
+            ResultClaimCheck.staleReason(
+                submission: row, workerID: claimCase.reportingRunner, claimToken: token) == claimCase.expected)
+    }
 }

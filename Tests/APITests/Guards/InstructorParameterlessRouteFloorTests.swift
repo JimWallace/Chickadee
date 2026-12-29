@@ -46,6 +46,7 @@ import VaporTesting
         // MARK: Assignment content and grading — `.ta`
         "POST /instructor/content-items": .ta,
         "POST /instructor/content-items/reorder": .ta,
+        "POST /instructor/content-items/lecture": .ta,
         // Every reorder kind floors at `SortOrderRenumbering.roleFloor`.
         "POST /instructor/section-items/reorder": .ta,
         "POST /instructor/reorder": .ta,
@@ -57,6 +58,8 @@ import VaporTesting
         "POST /instructor/datasets/delete": .ta,
         "POST /instructor/datasets/dictionary": .ta,
         "POST /instructor/datasets/metadata": .ta,
+        // Reads public lab times; it changes no membership (docs/lab-groups.md).
+        "POST /instructor/groups/lab-times": .ta,
         "POST /instructor/datasets/publish": .ta,
         "POST /instructor/datasets/versions": .ta,
         "POST /instructor/mcp/attestation": .ta,
@@ -75,6 +78,7 @@ import VaporTesting
         "POST /instructor/brightspace/auto-map": .instructor,
         "POST /instructor/brightspace/sync-now": .instructor,
         "POST /instructor/brightspace/reconcile-now": .instructor,
+        "POST /instructor/brightspace/import-students": .instructor,
         "POST /instructor/lti-grades/transport": .instructor,
         "POST /instructor/lti-grades/link-students": .instructor,
 

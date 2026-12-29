@@ -59,10 +59,20 @@ let package = Package(
         // event loop. Vapor 5 removes event loops and stops re-exporting NIO
         // (docs/vapor-5-migration.md).
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.104.0"),
+        // Already in the resolved graph via AsyncHTTPClient; declared
+        // explicitly so the Schedule of Classes fetcher can add one bundled
+        // intermediate certificate to its trust roots (docs/lab-groups.md,
+        // "Lab times").
+        .package(url: "https://github.com/apple/swift-nio-ssl.git", from: "2.37.8"),
         // Configuration reads go through its `ConfigReader`, the type Vapor 5's
         // `Application` takes (docs/vapor-5-migration.md). The default traits
         // are kept off: only the environment-variable provider is used.
         .package(url: "https://github.com/apple/swift-configuration.git", from: "1.2.2", traits: []),
+        // Test-only: the official MCP SDK's client drives our hand-written MCP
+        // server in APITests, as a second implementation to check it against.
+        // The server does not use it (docs/mcp-swift-sdk.md says why, and when
+        // to decide again).
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
         // SwiftLint via SimplyDanny's plugin distribution: ships a pre-built
         // binary so CI / fresh checkouts don't pay a SwiftLint-from-source build.
         // Invoked on demand via `scripts/swiftlint.sh`; no `plugins:` entry on
@@ -135,6 +145,7 @@ let package = Package(
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOFoundationCompat", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
                 .product(name: "Configuration", package: "swift-configuration"),
                 // The server's own interpreter spawn (PersonalizationEvaluator)
                 // runs from the multithreaded Vapor process — the shape
@@ -269,6 +280,10 @@ let package = Package(
                 .product(name: "FluentPostgresDriver", package: "fluent-postgres-driver"),
                 .product(name: "Elementary", package: "elementary"),
                 .product(name: "AsyncHTTPClient", package: "async-http-client"),
+                .product(name: "MCP", package: "swift-sdk"),
+                // LiveMCPServer asks the kernel for a free loopback port before
+                // the app is built, because the MCP host allowlist names it.
+                .product(name: "NIOPosix", package: "swift-nio"),
             ],
             path: "Tests/APITests",
             swiftSettings: sourceSettings

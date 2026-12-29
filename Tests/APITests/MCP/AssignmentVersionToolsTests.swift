@@ -290,6 +290,65 @@ import Vapor
         }
     }
 
+    /// A file that is not UTF-8 can be restored but not read: the tool says so
+    /// instead of returning garbled text.
+    @Test func aBinaryFileIsRefusedAsNotText() async throws {
+        try await withApp(app) { app in
+            let (assignment, setup) = try await fixture(on: app)
+            try await writeZipFixture(
+                at: setup.zipPath,
+                dataEntries: [
+                    (".placeholder", Data("x".utf8)), ("test_a.sh", Data("exit 0\n".utf8)),
+                    ("logo.png", Data([0x89, 0x50, 0x4E, 0x47, 0xFF, 0xFE, 0x00, 0xC3])),
+                ])
+            try await record(app, setup, origin: AssignmentVersionOrigin.baseline)
+
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await GetAssignmentVersionTool().execute(
+                    GetAssignmentVersionTool.Input(
+                        assignmentPublicID: assignment.publicID, version: 1, path: "logo.png",
+                        maxBytes: nil),
+                    mcpContext(app, subject: "vt_inst"))
+            }
+            guard case .invalidArguments(let detail) = error else {
+                Issue.record("expected invalidArguments, got \(String(describing: error))")
+                return
+            }
+            #expect(detail.contains("\"logo.png\" is not UTF-8 text (8 bytes)"))
+        }
+    }
+
+    /// A version row that names a blob the store no longer holds is lost
+    /// bytes, not an empty file: the tool reports it as a failure.
+    @Test func aMissingBlobIsReportedAsLostNotEmpty() async throws {
+        try await withApp(app) { app in
+            let (assignment, setup) = try await fixture(on: app)
+            try await record(app, setup, origin: AssignmentVersionOrigin.baseline)
+
+            let row = try #require(
+                try await APIAssignmentVersion.query(on: app.db)
+                    .filter(\.$testSetupID == setup.id ?? "")
+                    .filter(\.$versionNumber == 1)
+                    .first())
+            let hash = try #require(row.decodedFileMap()["test_a.sh"])
+            let blobs = AssignmentVersionBlobStore(testSetupsDirectory: app.testSetupsDirectory)
+            try FileManager.default.removeItem(atPath: try blobs.path(for: hash))
+
+            let error = await #expect(throws: MCPToolError.self) {
+                _ = try await GetAssignmentVersionTool().execute(
+                    GetAssignmentVersionTool.Input(
+                        assignmentPublicID: assignment.publicID, version: 1, path: "test_a.sh",
+                        maxBytes: nil),
+                    mcpContext(app, subject: "vt_inst"))
+            }
+            guard case .executionFailed(let detail) = error else {
+                Issue.record("expected executionFailed, got \(String(describing: error))")
+                return
+            }
+            #expect(detail.contains("\"test_a.sh\" is missing from the version blob store"))
+        }
+    }
+
     @Test func anUnknownPathListsWhatTheVersionHolds() async throws {
         try await withApp(app) { app in
             let (assignment, setup) = try await fixture(on: app)

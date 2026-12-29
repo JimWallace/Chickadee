@@ -62,7 +62,7 @@ import VaporTesting
     // MARK: - The pages that write
 
     @Test func theStudentsOwnResultPageStoresTheBadgeItShows() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_page", on: app)
 
             let html = try await getHTML("/submissions/\(seeded.submissionID)", cookie: seeded.cookie, on: app)
@@ -82,7 +82,7 @@ import VaporTesting
     }
 
     @Test func twoLoadsStoreTheBadgeOnce() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_twice", on: app)
 
             _ = try await getHTML("/submissions/\(seeded.submissionID)", cookie: seeded.cookie, on: app)
@@ -94,7 +94,7 @@ import VaporTesting
     }
 
     @Test func theStudentsDashboardStoresTheBadgeItShows() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_dash", on: app)
 
             let html = try await getHTML("/", cookie: seeded.cookie, on: app)
@@ -107,7 +107,7 @@ import VaporTesting
     }
 
     @Test func aRegradeDoesNotTakeAStoredBadgeBack() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_regrade", on: app)
             _ = try await getHTML("/submissions/\(seeded.submissionID)", cookie: seeded.cookie, on: app)
 
@@ -127,7 +127,7 @@ import VaporTesting
     }
 
     @Test func aStaffViewStoresNothing() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_staff", on: app)
             let instructorCookie = try await arLoginAsInstructor(on: app)
 
@@ -139,7 +139,7 @@ import VaporTesting
     }
 
     @Test func theInstructorsOwnDashboardStoresNothing() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_staff_dash", on: app)
             let instructorCookie = try await arLoginAsInstructor(on: app)
             let instructor = try #require(
@@ -161,7 +161,7 @@ import VaporTesting
     }
 
     @Test func aValidationRunViewedByItsOwnerStoresNothing() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_validation", on: app)
             let validation = APISubmission(
                 id: "ledger_validation_run", testSetupID: "ledger_validation",
@@ -181,7 +181,7 @@ import VaporTesting
     }
 
     @Test func anotherStudentsSubmissionIsRefusedAndStoresNothing() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_other", on: app)
             let otherCookie = try await loginUser(
                 username: "otherstudent", password: "testpassword", role: "student", on: app)
@@ -196,7 +196,7 @@ import VaporTesting
     }
 
     @Test func anAwardStoredAlreadyLeavesThePageWorking() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_stored", on: app)
             try await APIAchievementAward(
                 userID: seeded.student.requireID(), level: .assignment, ownerID: "ledger_stored",
@@ -213,7 +213,7 @@ import VaporTesting
     }
 
     @Test func theUniqueIndexRefusesASecondRowForOneAward() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_race", on: app)
             let userID = try seeded.student.requireID()
             // Two requests that both read before either writes would both try
@@ -242,7 +242,7 @@ import VaporTesting
     }
 
     @Test func deletingTheAccountDeletesItsAwards() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_account", on: app)
             _ = try await getHTML("/submissions/\(seeded.submissionID)", cookie: seeded.cookie, on: app)
             let studentID = try seeded.student.requireID()
@@ -267,7 +267,7 @@ import VaporTesting
     // MARK: - Where the rows go
 
     @Test func deletingTheAssignmentDeletesItsAwards() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_delete", on: app)
             _ = try await getHTML("/submissions/\(seeded.submissionID)", cookie: seeded.cookie, on: app)
             #expect(try await storedAwards(for: seeded.student, on: app).count == 1)
@@ -322,7 +322,7 @@ import VaporTesting
     }
 
     @Test func theExportCarriesTheAwards() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_export", on: app)
             _ = try await getHTML("/submissions/\(seeded.submissionID)", cookie: seeded.cookie, on: app)
 
@@ -342,7 +342,7 @@ import VaporTesting
     // MARK: - The store
 
     @Test func theStoreKeepsTheFirstSubmissionAndCaption() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_store", on: app)
             let userID = try seeded.student.requireID()
             let first = AchievementBadge(id: "halfway", label: "First caption", tooltip: "First tooltip")
@@ -368,7 +368,7 @@ import VaporTesting
     }
 
     @Test func theSameBadgeOnTwoAssignmentsIsTwoAwards() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let seeded = try await seedHalfPassingSubmission(setupID: "ledger_two_a", on: app)
             let userID = try seeded.student.requireID()
             let badge = AchievementBadge(id: "halfway", label: Self.badgeLabel, tooltip: Self.badgeDetail)
@@ -383,6 +383,117 @@ import VaporTesting
 
             try await AchievementAwardStore.deleteAwards(forTestSetups: ["ledger_two_a"], on: app.db)
             #expect(try await storedAwards(for: seeded.student, on: app).map(\.ownerID) == ["ledger_two_b"])
+        }
+    }
+
+    @Test func awardsReadsOnlyTheUsersOwnRowsOldestFirst() async throws {
+        try await withTestApp { app in
+            let seeded = try await seedHalfPassingSubmission(setupID: "ledger_order", on: app)
+            let userID = try seeded.student.requireID()
+            let other = try await makeTestUser(on: app, username: "ledger_order_other")
+            let first = AchievementBadge(id: "first", label: "First", tooltip: "First tooltip")
+            let second = AchievementBadge(id: "second", label: "Second", tooltip: "Second tooltip")
+
+            try await AchievementAwardStore.record(
+                [.init(testSetupID: "ledger_order", submissionID: "sub_a", badges: [first])], earnedBy: userID,
+                on: app.db)
+            try await AchievementAwardStore.record(
+                [.init(testSetupID: "ledger_order", submissionID: "sub_b", badges: [second])], earnedBy: userID,
+                on: app.db)
+            try await AchievementAwardStore.record(
+                [.init(testSetupID: "ledger_order", submissionID: "sub_c", badges: [first])],
+                earnedBy: other.requireID(), on: app.db)
+
+            #expect(try await storedAwards(for: seeded.student, on: app).map(\.achievementID) == ["first", "second"])
+
+            // The order is the earned time, not the order of the writes.
+            let firstRow = try #require(
+                try await storedAwards(for: seeded.student, on: app).first { $0.achievementID == "first" })
+            firstRow.earnedAt = Date().addingTimeInterval(3600)
+            try await firstRow.save(on: app.db)
+            #expect(try await storedAwards(for: seeded.student, on: app).map(\.achievementID) == ["second", "first"])
+            #expect(try await storedAwards(for: other, on: app).map(\.submissionID) == ["sub_c"])
+        }
+    }
+
+    @Test func anAwardOfAnotherUserOrAnotherLevelDoesNotStopTheWrite() async throws {
+        try await withTestApp { app in
+            let seeded = try await seedHalfPassingSubmission(setupID: "ledger_scope", on: app)
+            let userID = try seeded.student.requireID()
+            let other = try await makeTestUser(on: app, username: "ledger_scope_other")
+            // The same owner and achievement IDs, but another user, and a
+            // course-level row of this user. Neither is this award.
+            try await APIAchievementAward(
+                userID: other.requireID(), level: .assignment, ownerID: "ledger_scope", achievementID: "halfway",
+                submissionID: "other_run", label: Self.badgeLabel, detail: nil
+            ).create(on: app.db)
+            try await APIAchievementAward(
+                userID: userID, level: .course, ownerID: "ledger_scope", achievementID: "halfway",
+                submissionID: nil, label: "Course caption", detail: nil
+            ).create(on: app.db)
+
+            let badge = AchievementBadge(id: "halfway", label: Self.badgeLabel, tooltip: Self.badgeDetail)
+            let written = try await AchievementAwardStore.record(
+                [.init(testSetupID: "ledger_scope", submissionID: "this_run", badges: [badge])],
+                earnedBy: userID, on: app.db)
+            #expect(written.map(\.submissionID) == ["this_run"])
+            #expect(written.first?.achievementLevel == .assignment)
+        }
+    }
+
+    @Test func deleteAwardsKeepsOtherLevelsAndAnEmptyListDeletesNothing() async throws {
+        try await withTestApp { app in
+            let seeded = try await seedHalfPassingSubmission(setupID: "ledger_levels", on: app)
+            let userID = try seeded.student.requireID()
+            try await APIAchievementAward(
+                userID: userID, level: .course, ownerID: "ledger_levels", achievementID: "halfway",
+                submissionID: nil, label: "Course caption", detail: nil
+            ).create(on: app.db)
+            let badge = AchievementBadge(id: "halfway", label: Self.badgeLabel, tooltip: Self.badgeDetail)
+            try await AchievementAwardStore.record(
+                [.init(testSetupID: "ledger_levels", submissionID: "sub_a", badges: [badge])], earnedBy: userID,
+                on: app.db)
+
+            try await AchievementAwardStore.deleteAwards(forTestSetups: [], on: app.db)
+            #expect(try await storedAwards(for: seeded.student, on: app).count == 2)
+
+            try await AchievementAwardStore.deleteAwards(forTestSetups: ["ledger_levels"], on: app.db)
+            let left = try await storedAwards(for: seeded.student, on: app)
+            #expect(left.map(\.achievementLevel) == [.course])
+        }
+    }
+
+    /// A NUL character in a text value is a database error that is not a
+    /// constraint failure, so the store must not treat it as a lost race.
+    private static let unstorableBadge = AchievementBadge(id: "nul", label: "Bad\u{0}label", tooltip: "Tooltip")
+
+    @Test func aWriteErrorThatIsNotAConflictIsThrown() async throws {
+        try await withTestApp { app in
+            let seeded = try await seedHalfPassingSubmission(setupID: "ledger_error", on: app)
+            await #expect(throws: (any Error).self) {
+                try await AchievementAwardStore.record(
+                    [.init(testSetupID: "ledger_error", submissionID: "sub_a", badges: [Self.unstorableBadge])],
+                    earnedBy: seeded.student.requireID(), on: app.db)
+            }
+        }
+    }
+
+    @Test func recordOrLogLogsAFailedWriteWithTheTestSetups() async throws {
+        try await withTestApp { app in
+            let seeded = try await seedHalfPassingSubmission(setupID: "ledger_log", on: app)
+            let log = CapturedLog()
+            let plainBadge = AchievementBadge(id: "plain", label: "Plain", tooltip: "Plain")
+            await AchievementAwardStore.recordOrLog(
+                [
+                    .init(testSetupID: "ledger_log", submissionID: "sub_a", badges: [Self.unstorableBadge]),
+                    .init(testSetupID: "ledger_log_b", submissionID: "sub_b", badges: [plainBadge]),
+                ],
+                earnedBy: try seeded.student.requireID(), on: app.db, logger: log.logger)
+
+            let line = try #require(log.single(message: "achievement award write failed"))
+            #expect(line.level == .warning)
+            #expect(line.metadata["test_setup_ids"] == "ledger_log,ledger_log_b")
+            #expect(line.error?.isEmpty == false)
         }
     }
 }

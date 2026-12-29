@@ -47,19 +47,21 @@ import Vapor
 @Suite struct PatternFamilyIdentifierGrammarTests {
 
     private func family(
+        id: String = "fam",
+        caseKey: String = "01",
         function: String = "f",
         paramNames: [String] = ["x"],
         variables: [FamilyVariable] = []
     ) -> PatternFamily {
         PatternFamily(
-            id: "fam",
+            id: id,
             name: "Family",
             kind: .boundaryEquality,
             functionName: function,
             paramNames: paramNames,
             cases: [
                 PatternCase(
-                    key: "01", label: "A case",
+                    key: caseKey, label: "A case",
                     args: [.double(1)], expected: .string("ok"))
             ],
             variables: variables
@@ -112,6 +114,32 @@ import Vapor
         } catch let error as AuthoringValidationError {
             #expect(error.reason.contains("Racket"))
             #expect(!error.reason.contains("Python"))
+        }
+    }
+
+    /// A Python name may start with an underscore, and may not start with a
+    /// digit.
+    @Test func pythonParameterMayStartWithAnUnderscoreButNotADigit() throws {
+        try validate(family(paramNames: ["_weight"]), .python)
+        #expect(
+            throws: AuthoringValidationError.patternParameterNameInvalid(
+                familyID: "fam", name: "2nd_weight", identifierKind: identifierKindName(.python))
+        ) {
+            try validate(family(paramNames: ["2nd_weight"]), .python)
+        }
+    }
+
+    // MARK: - Family ids and case keys
+
+    /// A family id and a case key become part of a generated script's file
+    /// name, so each takes letters, digits and underscores, and nothing else.
+    @Test func familyIDAndCaseKeyTakeUnderscoresButNoOtherPunctuation() throws {
+        try validate(family(id: "bmi_family", caseKey: "case_01"), .python)
+        #expect(throws: AuthoringValidationError.patternFamilyIDInvalid(familyID: "bmi-family")) {
+            try validate(family(id: "bmi-family"), .python)
+        }
+        #expect(throws: AuthoringValidationError.patternCaseKeyInvalid(familyID: "fam", caseKey: "case-01")) {
+            try validate(family(caseKey: "case-01"), .python)
         }
     }
 

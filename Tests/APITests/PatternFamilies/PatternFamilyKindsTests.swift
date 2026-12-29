@@ -6,7 +6,6 @@
 // helpers (makeFixture, writeEmptyZip, etc.).
 
 import Core
-import Crypto
 import Fluent
 import Foundation
 import Testing
@@ -114,6 +113,32 @@ import Vapor
         for script in rendered {
             try await pfAssertValidPythonSyntax(script.source, label: script.filename)
         }
+    }
+
+    /// Validation refuses a case without a string variable name, but the
+    /// renderer does not trust that: a case that reaches it with no name gets
+    /// a fixed placeholder name, not an empty one, in each language that reads
+    /// the name from `args[0]`.
+    @Test(arguments: [AssignmentLanguage.python, .r, .lua, .octave])
+    func variableEqualityWithoutANameRendersThePlaceholder(language: AssignmentLanguage) throws {
+        let family = PatternFamily(
+            id: "noname", name: "No name", kind: .variableEquality,
+            functionName: "", paramNames: [],
+            cases: [PatternCase(key: "01", label: "missing", args: [], expected: .int(1))])
+        let src = try #require(renderPatternFamily(family, language: language).first).source
+        #expect(src.contains("<unset>"), "\(language): \(src)")
+    }
+
+    /// The variable name sits in a Python string literal, so it is escaped.
+    /// Validation allows only identifiers, so this guards the renderer alone.
+    @Test func variableEqualityEscapesTheNameInThePythonLiteral() async throws {
+        let family = PatternFamily(
+            id: "quoted", name: "Quoted", kind: .variableEquality,
+            functionName: "", paramNames: [],
+            cases: [PatternCase(key: "01", label: "q", args: [.string("a\"b")], expected: .int(1))])
+        let src = try #require(renderPatternFamily(family, language: .python).first).source
+        #expect(src.contains(#"variable_name = "a\"b""#), "\(src)")
+        try await pfAssertValidPythonSyntax(src, label: "quoted_01")
     }
 
     @Test func variableEqualityValidation_acceptsGoodFamily() throws {

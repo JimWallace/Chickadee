@@ -19,8 +19,8 @@ import VaporTesting
 ///
 /// It is also where APITests arms `WedgeWatchdog`. This is the target's one
 /// universal test-body scope — 249 of its 539 files call it directly, about
-/// two-thirds of the target's tests, and `withWebRoutesApp` /
-/// `withAssignmentRoutesApp` funnel into it — so wrapping it means every test
+/// two-thirds of the target's tests, and `withTestApp` /
+/// `withTestApp` funnel into it — so wrapping it means every test
 /// that starts or finishes resets the stall clock, and the watchdog stays
 /// armed exactly while test bodies are in flight. `.timeLimit`, which 77
 /// APITests files carry, cannot do this job: the trait needs a
@@ -196,6 +196,13 @@ func makeTestApp(
         // collide with each other or with the dev .worker-secret on disk.
         app.workerSecretFilePath = tmpDir + ".worker-secret"
         app.localRunnerAutoStartFilePath = tmpDir + ".local-runner-autostart"
+        // The same for every other file the server keeps in its working
+        // directory. Unset, each falls back to the process working directory
+        // (the checkout), so a test that saves the alert webhook, the LTI tool
+        // key or the GitHub App secrets wrote that file into the repository.
+        app.alertWebhookURLFilePath = tmpDir + ".alert-webhook-url"
+        app.ltiToolKeyFilePath = tmpDir + ".lti-tool-key"
+        app.githubAppSecretsFilePath = tmpDir + ".github-app-secrets"
         app.storage[TestDataDirectoryKey.self] = tmpDir
 
         app.sessions.use(.memory)
@@ -234,7 +241,7 @@ func makeTestApp(
 
 /// Builds the standard test app (`makeTestApp`), runs `body` against it, and
 /// tears it down however the body ends (`withApp`). The one scope a test body
-/// needs; `withWebRoutesApp` and `withAssignmentRoutesApp` are older names for
+/// needs; `withTestApp` and `withTestApp` are older names for
 /// it.
 func withTestApp(
     prefix: String = "chickadee-test",

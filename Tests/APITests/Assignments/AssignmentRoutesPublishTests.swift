@@ -15,7 +15,7 @@ import VaporTesting
 @Suite struct AssignmentRoutesPublishTests {
 
     @Test func publishCreatesDraftAssignment() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "setup_pub1", on: app)
@@ -51,7 +51,7 @@ import VaporTesting
     }
 
     @Test func publishUnknownSetupReturnsBadRequest() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
 
@@ -72,7 +72,7 @@ import VaporTesting
     }
 
     @Test func publishDuplicateSetupRedirects() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor", cookie: cookie, on: app)
             try await arInsertSetup(id: "setup_dup", on: app)
@@ -102,7 +102,7 @@ import VaporTesting
     }
 
     @Test func saveNewAssignmentAllowsMissingTestSuites() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor/new", cookie: cookie, on: app)
@@ -149,8 +149,41 @@ import VaporTesting
         }
     }
 
+    /// A name that is only whitespace goes back to the new-assignment form
+    /// with the reason and an empty name field, and creates no assignment.
+    @Test func saveNewAssignmentRefusesABlankName() async throws {
+        try await withTestApp { app in
+            _ = try await app.testCourseID(enrollmentMode: .auto)
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor/new", cookie: cookie, on: app)
+            let boundary = "Boundary-New-BlankName"
+            let notebook = #"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[]}"#
+
+            try await app.asyncTest(
+                .POST, "/instructor/new/save",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    req.headers.contentType = HTTPMediaType(
+                        type: "multipart", subType: "form-data", parameters: ["boundary": boundary])
+                    req.body = .init(
+                        buffer: arMultipartAssignmentBody(
+                            boundary: boundary, csrf: csrf, assignmentName: "   ",
+                            assignmentNotebook: notebook, solutionNotebook: notebook))
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    let location = res.headers.first(name: .location) ?? ""
+                    #expect(location.hasPrefix("/instructor/new?"), "got: \(location)")
+                    #expect(location.contains("assignmentName=&"), "the blank name comes back empty; got: \(location)")
+                    #expect(location.removingPercentEncoding?.contains("error=Assignment name is required") == true)
+                })
+
+            #expect(try await APIAssignment.query(on: app.db).count() == 0)
+        }
+    }
+
     @Test func saveNewAssignmentPreservesMultipleUploadedSuiteFiles() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateRunnerProfiles())
             app.migrations.add(CreateAssignmentRequirements())
@@ -234,12 +267,12 @@ import VaporTesting
     // mutated live via `PUT /instructor/:id/suite`, not via the Save &
     // Validate form POST.  The two tests below exercise that flow.
     @Test func putSuitePersistsDisplayNameForExistingSuiteFile() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
             let setupID = "setup_edit_display"
             let zipPath = app.testSetupsDirectory + "\(setupID).zip"
-            try await arMakeZip(at: zipPath, entries: [("test_q1.py", "print('q1')")])
+            try await writeZipFixture(at: zipPath, entries: [("test_q1.py", "print('q1')")])
             let manifest = """
                 {"schemaVersion":1,"gradingMode":"browser","requiredFiles":[],"testSuites":[{"tier":"public","script":"test_q1.py"}],"timeLimitSeconds":10,"makefile":null}
                 """
@@ -248,7 +281,7 @@ import VaporTesting
                 notebookPath: app.testSetupsDirectory + "notebooks/\(setupID)/assignment.ipynb", courseID: courseID)
             try await setup.save(on: app.db)
             let assignment = APIAssignment(
-                publicID: "ABC123", testSetupID: setupID, title: "Practice Lab", dueAt: nil, isOpen: false,
+                publicID: "ABC123", testSetupID: setupID, title: "Practice Lab", dueAt: nil, visibility: .closed,
                 courseID: courseID)
             try await assignment.save(on: app.db)
 
@@ -283,12 +316,12 @@ import VaporTesting
     }
 
     @Test func putSuiteDisplayNameVisibleOnSubsequentEditPageLoad() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
             let setupID = "setup_edit_display_reload"
             let zipPath = app.testSetupsDirectory + "\(setupID).zip"
-            try await arMakeZip(at: zipPath, entries: [("test_q1.py", "print('q1')")])
+            try await writeZipFixture(at: zipPath, entries: [("test_q1.py", "print('q1')")])
             let manifest = """
                 {"schemaVersion":1,"gradingMode":"browser","requiredFiles":[],"testSuites":[{"tier":"public","script":"test_q1.py"}],"timeLimitSeconds":10,"makefile":null}
                 """
@@ -297,7 +330,7 @@ import VaporTesting
                 notebookPath: app.testSetupsDirectory + "notebooks/\(setupID)/assignment.ipynb", courseID: courseID)
             try await setup.save(on: app.db)
             let assignment = APIAssignment(
-                publicID: "GHI789", testSetupID: setupID, title: "Practice Lab", dueAt: nil, isOpen: false,
+                publicID: "GHI789", testSetupID: setupID, title: "Practice Lab", dueAt: nil, visibility: .closed,
                 courseID: courseID)
             try await assignment.save(on: app.db)
 
@@ -336,7 +369,7 @@ import VaporTesting
     }
 
     @Test func newAssignmentPageWiresSuiteTableJS() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             // Updated v0.4.132 (#435 / parity PR 1): the create page no
             // longer bundles suite changes through `chickadee:before-
             // multipart-submit` + `syncConfig()` + the legacy `suite-list.js`
@@ -368,7 +401,7 @@ import VaporTesting
     }
 
     @Test func newAssignmentPageOmitsLegacyTestColumn() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
 
@@ -392,7 +425,7 @@ import VaporTesting
     }
 
     @Test func updateNewAssignmentDraftCreatesBlankNotebookAndRendersDraftState() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor/new", cookie: cookie, on: app)
@@ -460,7 +493,7 @@ import VaporTesting
     }
 
     @Test func saveNewAssignmentFinalizesDraftAndPersistsRequirements() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateAssignmentRequirements())
             try await app.autoMigrate()
@@ -535,7 +568,7 @@ import VaporTesting
 
     // swiftlint:disable:next function_body_length
     @Test func saveNewAssignmentFinalizesDraftWithGeneratedSuiteFilesVisibleOnEdit() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateRunnerProfiles())
             app.migrations.add(CreateAssignmentRequirements())
@@ -654,7 +687,7 @@ import VaporTesting
     }
 
     @Test func saveNewAssignmentRequiresCompatibleRunnerForValidation() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateRunnerProfiles())
             app.migrations.add(CreateAssignmentRequirements())
@@ -749,7 +782,7 @@ import VaporTesting
     /// server must ignore. Files must land in the zip, the manifest must list them correctly, and
     /// a validation job must be queued when at least one test suite entry is present.
     @Test func saveNewAssignmentWithBrowserFormatSuiteFilesAndFieldName() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateRunnerProfiles())
             app.migrations.add(CreateAssignmentRequirements())
@@ -857,7 +890,7 @@ import VaporTesting
     /// `suiteFiles[]` array. The parser reads both names (#2149), so one bare
     /// part lands in the zip and in the manifest like the array shape does.
     @Test func saveNewAssignmentWithOneBareSuiteFilePart() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateRunnerProfiles())
             app.migrations.add(CreateAssignmentRequirements())
@@ -924,7 +957,7 @@ import VaporTesting
     }
 
     @Test func editPageShowsUploadedSolutionNotebookFilenameAfterCreate() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             app.migrations.add(CreateRunnerProfiles())
             try await app.autoMigrate()
@@ -1030,7 +1063,7 @@ import VaporTesting
     /// CodeMirror script editor can stream new scripts straight onto
     /// the suite editor without a multipart bundle.
     @Test func newAssignmentPageWiresGeneratedScriptsThroughSuiteTable() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
             let (csrf, sessionCookie) = try await csrfFields(for: "/instructor/new", cookie: cookie, on: app)
@@ -1101,12 +1134,12 @@ import VaporTesting
     /// in the page's inline script, which the inline-script conversion
     /// removed.)
     @Test func editAssignmentPageContainsEditButtonForUploadedSuiteItems() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             let courseID = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
             let setupID = "setup_edit_upload_btn_reg"
             let zipPath = app.testSetupsDirectory + "\(setupID).zip"
-            try await arMakeZip(at: zipPath, entries: [("test_q1.py", "print('q1')")])
+            try await writeZipFixture(at: zipPath, entries: [("test_q1.py", "print('q1')")])
             let manifest = """
                 {"schemaVersion":1,"gradingMode":"browser","requiredFiles":[],"testSuites":[{"tier":"public","script":"test_q1.py"}],"timeLimitSeconds":10,"makefile":null}
                 """
@@ -1118,7 +1151,7 @@ import VaporTesting
             try await setup.save(on: app.db)
             let assignment = APIAssignment(
                 publicID: "RGRN01", testSetupID: setupID, title: "Edit Btn Regression",
-                dueAt: nil, isOpen: false, courseID: courseID
+                dueAt: nil, visibility: .closed, courseID: courseID
             )
             try await assignment.save(on: app.db)
 
@@ -1145,7 +1178,7 @@ import VaporTesting
     /// with keys for both Python and shell template types. The edit page's fetchTemplates()
     /// now calls this endpoint (was previously broken, returning null).
     @Test func scriptTemplatesEndpointReturnsTemplatesForAllTypes() async throws {
-        try await withAssignmentRoutesApp { app in
+        try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)
             let cookie = try await arLoginAsInstructor(on: app)
 

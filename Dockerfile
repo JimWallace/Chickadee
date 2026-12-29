@@ -37,7 +37,7 @@ ARG BINARIES=compile
 ARG RUNNER_BINARIES=compile-runner
 
 # ── Compile from source ─────────────────────────────────────
-FROM swift:6.4-resolute@sha256:0384f00cf80f81064a907c249a0ad56a1648906f65075a95b1827e88de666e21 AS compile-runner
+FROM swift:6.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e AS compile-runner
 
 WORKDIR /build
 
@@ -91,7 +91,7 @@ RUN strip --strip-debug -o /out/chickadee-server .build/release/chickadee-server
 # ── Prebuilt binaries from the build context ────────────────
 # Only built when BINARIES=prebuilt; its COPY paths are not evaluated
 # otherwise.  CI downloads the `build-release` artifact into ./artifacts/.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS prebuilt
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS prebuilt
 
 WORKDIR /out
 COPY artifacts/chickadee-server artifacts/chickadee-runner /out/
@@ -109,7 +109,7 @@ RUN ls -lh /out/chickadee-server /out/chickadee-runner
 # Only built for `--target runner`. BuildKit builds only the stages a target
 # reaches, so the server image never evaluates these, and the runner image
 # never compiles or copies the server.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS prebuilt-runner
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS prebuilt-runner
 
 WORKDIR /out
 COPY artifacts/chickadee-runner /out/
@@ -125,7 +125,7 @@ RUN ls -lh /out/chickadee-runner
 # ~95 s for one 27 MB file, against ~5 s. Each copy keeps its original's mtime,
 # which CI set from the last commit, so its ETag changes only with the file.
 # The kernel_packages tarballs are gzip already and are excluded.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS kernel-assets
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS kernel-assets
 
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \
@@ -153,9 +153,17 @@ RUN cd /src \
 # default target, adds everything else. Keep it last: production and
 # `docker build .` build the default target.
 # ============================================================
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS runtime-base
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS runtime-base
 
 ENV DEBIAN_FRONTEND=noninteractive
+
+# The resolute base image carries Canonical's pebble service manager as a loose
+# binary (/usr/bin/pebble, owned by no package, so no apt upgrade touches it).
+# Nothing here runs it: the base has no entrypoint, and ours are the server
+# binary and deploy/runner-entrypoint.sh. Its Go stdlib tripped the image gate
+# (CVE-2026-97054, #3077), so it goes, with its empty state directory. A stage
+# that ever needs pebble installs the `pebble` package instead.
+RUN rm -f /usr/bin/pebble && rm -rf /var/lib/pebble
 
 # Non-root user for the application processes.
 #
@@ -277,6 +285,18 @@ RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-reco
 # ft_text_renderer — either way every figureCount notebook check errors at
 # validation. Measured, not assumed; the wasm kernel side needs nothing (its
 # plotly toolkit is built in).
+
+# matplotlib's font cache, built once here, after every font package above is
+# installed. The sandbox gives each test script an empty HOME, so without this
+# matplotlib parsed every font on the image again in every Python test whose
+# submission imports pyplot, inside the test's time limit. The worker's Python
+# bootstrap copies this `fontlist-*.json` into the fresh HOME
+# (`matplotlibFontCacheSource` in Sources/Worker/ScriptInvocation.swift, which
+# names this path). A cache that does not match matplotlib is rebuilt by
+# matplotlib, so a stale one costs only the old rebuild.
+RUN MPLCONFIGDIR=/usr/local/share/chickadee/matplotlib python3 -c "import matplotlib.font_manager" \
+    && ls /usr/local/share/chickadee/matplotlib/fontlist-*.json \
+    && chmod -R a+rX /usr/local/share/chickadee
 
 WORKDIR /app
 

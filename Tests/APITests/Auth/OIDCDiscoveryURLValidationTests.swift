@@ -133,6 +133,49 @@ import Testing
         )
     }
 
+    /// The other loopback and unspecified forms: a `.localhost` subdomain,
+    /// the IPv4 any-address and the IPv6 loopback literal.
+    @Test(arguments: [
+        "https://idp.localhost/.well-known/openid-configuration",
+        "https://0.0.0.0/.well-known/openid-configuration",
+        "https://[::1]/.well-known/openid-configuration",
+    ])
+    func rejects_otherLoopbackForms(_ url: String) {
+        #expect {
+            try validateOIDCDiscoveryURL(url, allowInsecure: false)
+        } throws: { isPrivateHost($0) }
+    }
+
+    /// An IPv6 unique-local literal (fc00::/7) is a private address.
+    @Test(arguments: [
+        "https://[fd12:3456::1]/.well-known/openid-configuration",
+        "https://[fc00::5]/.well-known/openid-configuration",
+    ])
+    func rejects_ipv6UniqueLocal(_ url: String) {
+        #expect {
+            try validateOIDCDiscoveryURL(url, allowInsecure: false)
+        } throws: { isPrivateHost($0) }
+    }
+
+    /// The unique-local test reads an IPv6 literal, not a name prefix: a
+    /// public host name that starts with "fc" or "fd" has no colon and passes.
+    @Test(arguments: [
+        "https://fdsso.example.com/.well-known/openid-configuration",
+        "https://fc-idp.example.org/.well-known/openid-configuration",
+    ])
+    func accepts_publicNameStartingWithFcOrFd(_ url: String) throws {
+        try validateOIDCDiscoveryURL(url, allowInsecure: false)
+    }
+
+    /// A dotted name of four labels is an IPv4 literal only when every label
+    /// is a number, so a host name such as this one is not read as 10/8.
+    @Test func accepts_fourLabelHostNameThatIsNotAnAddress() throws {
+        try validateOIDCDiscoveryURL(
+            "https://10.idp.example.com/.well-known/openid-configuration",
+            allowInsecure: false
+        )
+    }
+
     // MARK: - Malformed input
 
     @Test func rejects_malformedURL() {

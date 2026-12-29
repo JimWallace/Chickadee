@@ -58,6 +58,21 @@ import Vapor
         }
     }
 
+    /// The student set of a course leaves out the students of another
+    /// course. A query without the course filter would return both.
+    @Test func studentSetHoldsOnlyThisCourse() async throws {
+        try await withTestApp { app in
+            let courseID = try await makeTestCourse(on: app, code: "CS136").requireID()
+            let otherID = try await makeTestCourse(on: app, code: "CS246").requireID()
+            let pupil = try await enroll("pupil", roleRaw: CourseRole.student.rawValue, in: courseID, on: app)
+            _ = try await enroll("outsider", roleRaw: CourseRole.student.rawValue, in: otherID, on: app)
+
+            #expect(try await CourseRoster.studentIDs(in: courseID, on: app.db) == [pupil])
+            let rows = try await CourseRoster.studentEnrollments(in: courseID, on: app.db)
+            #expect(rows.map(\.userID) == [pupil])
+        }
+    }
+
     @Test func studentRuleMatchesTheRoleAccessor() async throws {
         try await withTestApp { app in
             let courseID = try await makeTestCourse(on: app, code: "CS136").requireID()
@@ -90,6 +105,21 @@ import Vapor
             #expect(byCourse[staffOnlyID] == nil)
             #expect(byCourse[emptyID] == nil)
             #expect(try await CourseRoster.studentIDsByCourse([], on: app.db).isEmpty)
+        }
+    }
+
+    /// The batched read holds only the courses it was asked for. A query
+    /// without the course filter would also return the students of every other
+    /// course, under their own keys.
+    @Test func batchedStudentSetHoldsOnlyTheAskedCourses() async throws {
+        try await withTestApp { app in
+            let courseID = try await makeTestCourse(on: app, code: "CS136").requireID()
+            let otherID = try await makeTestCourse(on: app, code: "CS246").requireID()
+            let pupil = try await enroll("pupil", roleRaw: CourseRole.student.rawValue, in: courseID, on: app)
+            _ = try await enroll("outsider", roleRaw: CourseRole.student.rawValue, in: otherID, on: app)
+
+            let byCourse = try await CourseRoster.studentIDsByCourse([courseID], on: app.db)
+            #expect(byCourse == [courseID: [pupil]])
         }
     }
 

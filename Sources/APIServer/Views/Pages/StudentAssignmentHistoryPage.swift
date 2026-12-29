@@ -54,7 +54,7 @@ struct StudentAssignmentHistoryPage: HTML {
                             th { "Status" }
                             th { "Grade" }
                             th { "Details" }
-                            th { "Action" }
+                            th { "Actions" }
                         }
                     }
                     tbody {

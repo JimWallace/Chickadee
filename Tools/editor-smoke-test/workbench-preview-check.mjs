@@ -26,6 +26,7 @@ import { chromium, webkit, firefox } from "playwright";
 import fs from "node:fs";
 import path from "node:path";
 import { registerStudent, seedInstructorAssignment } from "./seed.mjs";
+import { recordKernelBoot } from "./kernel-boot-diagnostics.mjs";
 
 const BROWSERS = { chromium, webkit, firefox };
 const browserName = process.env.SMOKE_BROWSER || "chromium";
@@ -89,6 +90,7 @@ async function main() {
       if (d && typeof d.ck === "string" && d.ck.startsWith("ck:")) window.__ck.push(d);
     });
   });
+  const kernelBoot = await recordKernelBoot(context);
   const page = await context.newPage();
   const saves = [];
   page.on("request", (r) => { if (r.url().includes("/notebook/save")) saves.push(r.url()); });
@@ -119,7 +121,7 @@ async function main() {
     await page.goto(`${baseURL}/instructor/${seeded.assignmentID}/workbench?file=assignment&view=template`, {
       waitUntil: "domcontentloaded",
     });
-    await waitFor("first kernel idle", async () => (await idleCount()) > 0, KERNEL_BOOT_MS);
+    await kernelBoot.guard(page, waitFor("first kernel idle", async () => (await idleCount()) > 0, KERNEL_BOOT_MS));
     await waitFor("the template", async () => (await editorText()).includes("{{greeting}}"));
 
     // (1) The menu lists the student.
@@ -131,7 +133,7 @@ async function main() {
     // (2) Picking the student swaps in their starter, read-only.
     const before = await idleCount();
     await item.click();
-    await waitFor("the preview kernel idle", async () => (await idleCount()) > before, KERNEL_BOOT_MS);
+    await kernelBoot.guard(page, waitFor("the preview kernel idle", async () => (await idleCount()) > before, KERNEL_BOOT_MS));
     await waitFor("the student's value", async () => (await editorText()).includes("bonjour"));
     if ((await editorText()).includes("{{greeting}}")) return fail("the preview still shows the placeholder");
     if ((await readOnly()) !== "true") return fail("the preview is not read-only");
@@ -159,7 +161,7 @@ async function main() {
     // (5) Starter swaps back.
     const beforeBack = await idleCount();
     await page.locator('.wb-view[data-wb-target-file="assignment"]:not([data-wb-target-view])').click();
-    await waitFor("the starter kernel idle", async () => (await idleCount()) > beforeBack, KERNEL_BOOT_MS);
+    await kernelBoot.guard(page, waitFor("the starter kernel idle", async () => (await idleCount()) > beforeBack, KERNEL_BOOT_MS));
     await waitFor("the template again", async () => (await editorText()).includes("{{greeting}}"));
     if ((await readOnly()) !== "false") return fail("the starter is read-only after the preview");
     if (((await summary.textContent()) || "") !== "Preview as student") return fail("the menu button still names the student");
@@ -169,7 +171,7 @@ async function main() {
     // (6) After a swap to Solution, the save names the solution.
     const beforeSolution = await idleCount();
     await page.locator('.wb-view[data-wb-target-file="solution"]').click();
-    await waitFor("the solution kernel idle", async () => (await idleCount()) > beforeSolution, KERNEL_BOOT_MS);
+    await kernelBoot.guard(page, waitFor("the solution kernel idle", async () => (await idleCount()) > beforeSolution, KERNEL_BOOT_MS));
     await page.locator("#wb-save").click();
     await waitFor("a notebook save", async () => saves.length > 0);
     console.log(`save after the swap: ${saves[0].replace(baseURL, "")}`);
