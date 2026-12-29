@@ -17,14 +17,21 @@ import VaporTesting
         }
     }
 
-    private func makeApp(configuration: MCPRoutes.Configuration = .init()) async throws -> Application {
+    private func makeApp(
+        configuration: MCPRoutes.Configuration = .init(),
+        principal: AdminMCPPrincipal? = AdminMCPPrincipal(
+            subject: "tester", grantedScopes: Set(DiagnosticScope.allCases))
+    ) async throws -> Application {
         try await makeTestingApplication { app in
             let dispatcher = AdminMCPDispatcher(
                 serverInfo: MCPServerInfo(name: "Chickadee Admin MCP", version: "test"),
                 tools: AdminMCPToolCatalog.live)
-            let principal = AdminMCPPrincipal(subject: "tester", grantedScopes: Set(DiagnosticScope.allCases))
-            try app.grouped(StubPrincipalMiddleware(principal: principal))
-                .register(collection: AdminMCPRoutes(dispatcher: dispatcher, configuration: configuration))
+            let routes = AdminMCPRoutes(dispatcher: dispatcher, configuration: configuration)
+            if let principal {
+                try app.grouped(StubPrincipalMiddleware(principal: principal)).register(collection: routes)
+            } else {
+                try app.register(collection: routes)
+            }
         }
     }
 
@@ -71,6 +78,51 @@ import VaporTesting
         try await withApp(try await makeApp()) { app in
             try await app.asyncTest(.GET, "/admin-mcp") { res async in
                 #expect(res.status == .methodNotAllowed)
+            }
+        }
+    }
+
+    @Test func deleteReturns405() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.DELETE, "/admin-mcp") { res async in
+                #expect(res.status == .methodNotAllowed)
+            }
+        }
+    }
+
+    /// A request that reaches the transport with no principal is refused.
+    /// It is not dispatched with a principal made up for it.
+    @Test func postWithoutAPrincipalReturns401() async throws {
+        try await withApp(try await makeApp(principal: nil)) { app in
+            let body = #"{"jsonrpc":"2.0","id":1,"method":"ping"}"#
+            try await app.asyncTest(
+                .POST, "/admin-mcp", headers: jsonHeaders, body: ByteBuffer(string: body)
+            ) { res async in
+                #expect(res.status == .unauthorized)
+                #expect(!String(buffer: res.body).contains("jsonrpc"))
+            }
+        }
+    }
+
+    /// The dispatcher sees the principal's own scopes: with none granted,
+    /// `tools/list` lists no tool. With every scope, it lists them.
+    @Test func toolsListUsesThePrincipalScopes() async throws {
+        let body = #"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#
+        let unscoped = AdminMCPPrincipal(subject: "tester", grantedScopes: [])
+        try await withApp(try await makeApp(principal: unscoped)) { app in
+            try await app.asyncTest(
+                .POST, "/admin-mcp", headers: jsonHeaders, body: ByteBuffer(string: body)
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(!String(buffer: res.body).contains("get_deployment_info"))
+            }
+        }
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(
+                .POST, "/admin-mcp", headers: jsonHeaders, body: ByteBuffer(string: body)
+            ) { res async in
+                #expect(res.status == .ok)
+                #expect(String(buffer: res.body).contains("get_deployment_info"))
             }
         }
     }

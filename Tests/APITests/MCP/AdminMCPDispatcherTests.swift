@@ -77,6 +77,39 @@ import VaporTesting
         let response = await dispatcher.dispatch(request("initialized", id: nil))
         #expect(response == nil)
     }
+
+    @Test func initializedWithAnIDGetsAnEmptyResult() async throws {
+        let response = try #require(await dispatcher.dispatch(request("notifications/initialized", id: .number(7))))
+        #expect(response.error == nil)
+        #expect(response.result == .object([:]))
+    }
+
+    @Test func initializeEchoesASupportedLegacyVersionAndNamesThisServer() async throws {
+        let params: JSONValue = .object(["protocolVersion": .string("2025-06-18")])
+        let response = try #require(await dispatcher.dispatch(request("initialize", params: params)))
+        let result = try #require(response.result?.objectFields)
+        #expect(result["protocolVersion"] == .string("2025-06-18"))
+        let info = try #require(result["serverInfo"]?.objectFields)
+        #expect(info["version"] == .string("test-9.9.9"))
+    }
+
+    @Test func discoverAdvertisesToolsOnlyAndTheAdminInstructions() async throws {
+        let response = try #require(await dispatcher.dispatch(request("server/discover"), era: .modern))
+        let result = try #require(response.result?.objectFields)
+        let caps = try #require(result["capabilities"]?.objectFields)
+        #expect(caps["tools"] == .object(["listChanged": .bool(false)]))
+        #expect(caps["resources"] == nil)
+        #expect(result["instructions"] == .string(AdminMCPServerInstructions.text))
+        #expect(result["supportedVersions"]?.arrayValue?.isEmpty == false)
+    }
+
+    @Test(arguments: [
+        "initialize", "server/discover", "ping", "notifications/initialized", "tools/list", "resources/list",
+    ])
+    func everyAnswerCarriesTheRequestID(_ method: String) async throws {
+        let response = try #require(await dispatcher.dispatch(request(method, id: .string("req-42"))))
+        #expect(response.id == .string("req-42"))
+    }
 }
 
 // MARK: - Tool execution + admin gate (app-backed)
@@ -139,6 +172,26 @@ import VaporTesting
                     context: context([])))
             let tools = try #require(response.result?.objectFields?["tools"]?.arrayValue)
             #expect(tools.isEmpty)
+        }
+    }
+
+    @Test func initializeLogsTheAdminLabelAndClientOnTheRequestLogger() async throws {
+        try await withApp(app) { _ in
+            let log = CapturedLog()
+            let adminContext = context([.read])
+            adminContext.request.logger = log.logger
+            let params: JSONValue = .object([
+                "protocolVersion": .string("2025-06-18"),
+                "clientInfo": .object(["name": .string("probe"), "version": .string("1.2")]),
+            ])
+            _ = await dispatcher.dispatch(
+                JSONRPCRequest(jsonrpc: "2.0", id: .number(1), method: "initialize", params: params),
+                context: adminContext)
+            #expect(
+                log.single(
+                    message:
+                        "Admin MCP initialize: client=probe/1.2 requestedProtocolVersion=2025-06-18 negotiated=2025-06-18"
+                ) != nil, "\(log.allText)")
         }
     }
 

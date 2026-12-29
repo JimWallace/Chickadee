@@ -107,4 +107,42 @@ import VaporTesting
             #expect(try await ReapableSession.find(id, on: app.db) == nil)
         }
     }
+
+    // MARK: - Mutation survivors
+
+    /// The default window is eight days: a row seven and a half days old
+    /// stays, and a row eight and a half days old goes.
+    @Test func theDefaultWindowIsEightDays() async throws {
+        try await withApp(app) { _ in
+            let day: TimeInterval = 24 * 60 * 60
+            let now = Date()
+            let insideID = try await makeSession(
+                key: "reaper-window-inside", createdAt: now.addingTimeInterval(-7.5 * day))
+            let outsideID = try await makeSession(
+                key: "reaper-window-outside", createdAt: now.addingTimeInterval(-8.5 * day))
+
+            try await reapStaleSessions(on: app.db, logger: app.logger, now: now)
+
+            #expect(try await ReapableSession.find(insideID, on: app.db) != nil)
+            #expect(try await ReapableSession.find(outsideID, on: app.db) == nil)
+        }
+    }
+
+    /// The sweep uses the given `maxAge` and `now`, and a row exactly at the
+    /// cutoff is kept: only a row older than the cutoff goes.
+    @Test func aSessionExactlyAtTheCutoffIsKept() async throws {
+        try await withApp(app) { _ in
+            let now = Date(timeIntervalSince1970: 1_790_000_000)
+            let maxAge: TimeInterval = 3600
+            let atCutoffID = try await makeSession(
+                key: "reaper-at-cutoff", createdAt: now.addingTimeInterval(-maxAge))
+            let pastCutoffID = try await makeSession(
+                key: "reaper-past-cutoff", createdAt: now.addingTimeInterval(-maxAge - 1))
+
+            try await reapStaleSessions(on: app.db, logger: app.logger, maxAge: maxAge, now: now)
+
+            #expect(try await ReapableSession.find(atCutoffID, on: app.db) != nil)
+            #expect(try await ReapableSession.find(pastCutoffID, on: app.db) == nil)
+        }
+    }
 }

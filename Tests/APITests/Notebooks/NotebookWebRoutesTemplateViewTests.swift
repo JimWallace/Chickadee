@@ -441,6 +441,60 @@ import VaporTesting
             #expect(backups.count == 1)
             let backup = try String(contentsOfFile: folder + (backups.first ?? ""), encoding: .utf8)
             #expect(backup.contains("My unpublished edit"))
+
+            // The next page load still links the backup, so a reload does not
+            // lose the only pointer to it. A mutation run (batch 132) found
+            // that no test failed when the page linked no earlier backup.
+            try await app.asyncTest(
+                .GET, "/testsetups/\(setupID)/notebook?edit=1",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in
+                    #expect(res.status == .ok)
+                    #expect(res.body.string.contains(#"id="nb-draft-backup-notice""#))
+                    #expect(res.body.string.contains(#"download="\#(backups.first ?? "")""#))
+                })
+        }
+    }
+
+    /// A staff draft on the server drive opens beside the assignment's
+    /// support files and datasets, as a student's working copy does, so the
+    /// author can run the notebook. A mutation run (batch 132) found that no
+    /// test failed when the draft got neither.
+    @Test func aStaffDraftHasTheSupportFilesAndDatasetsBesideIt() async throws {
+        try await withApp(app) { _ in
+            let username = "notebook_staff_draft_files"
+            let cookie = try await staffCookie(username: username)
+            let setupID = "setup_nb_staff_draft_files"
+            let manifest = """
+                {"schemaVersion":1,"gradingMode":"browser","requiredFiles":[],"testSuites":[{"tier":"public","script":"test.sh"}],"timeLimitSeconds":10,"makefile":null,"datasets":[{"file":"whole.csv"}]}
+                """
+            let starter = notebookJSON(markdown: "Draft with files")
+            _ = try await insertSetup(
+                id: setupID, notebookJSON: starter, manifest: manifest,
+                zipEntries: [
+                    ("assignment.ipynb", starter),
+                    ("test.sh", "#!/bin/sh\nexit 0\n"),
+                    ("bmi.py", "def bmi():\n    return 22\n"),
+                ])
+            _ = try await insertAssignment(testSetupID: setupID, title: "Draft Files Lab", isOpen: false)
+            let sharedDir = tmpDir + "testsetups/shared/\(setupID)/"
+            try FileManager.default.createDirectory(atPath: sharedDir, withIntermediateDirectories: true)
+            try Data("def bmi():\n    return 22\n".utf8).write(to: URL(fileURLWithPath: sharedDir + "bmi.py"))
+            try Data("id,v\n1,a\n".utf8).write(to: URL(fileURLWithPath: sharedDir + "whole.csv"))
+
+            try await app.asyncTest(
+                .GET, "/testsetups/\(setupID)/notebook?edit=1",
+                beforeRequest: { req in req.headers.add(name: .cookie, value: cookie) },
+                afterResponse: { res in #expect(res.status == .ok) })
+
+            let staff = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == username).first())
+            let draftDir =
+                URL(fileURLWithPath: workingCopyPath(setupID: setupID, userID: try staff.requireID()))
+                .deletingLastPathComponent().path + "/"
+            #expect(
+                try FileManager.default.destinationOfSymbolicLink(atPath: draftDir + "bmi.py") == sharedDir + "bmi.py")
+            #expect(try String(contentsOfFile: draftDir + "whole.csv", encoding: .utf8) == "id,v\n1,a\n")
         }
     }
 

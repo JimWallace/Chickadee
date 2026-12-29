@@ -1,0 +1,3 @@
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 63).** New tests check the in-memory hot-path request counts and the per-course authoring voice of the content MCP server. A status of 400 is an error and 399 is not. The window is the 60 minutes that end at the minute of `now`, a minute starts on its whole minute, a late request outside the window counts only since start, and a new minute removes only the minutes outside the window. The composed `initialize` instructions are the house text, the header and each customized course in order; a course with a term is named by its URL key; and an unknown account gets no guidance when other accounts have some. No behaviour changes.

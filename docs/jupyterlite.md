@@ -27,7 +27,7 @@ updating kernel versions or config.
 file by URL and sha256. `scripts/build-jupyterlite.sh` never solves: it installs
 each environment from its lock (`scripts/create-kernel-prefix.py`) at the fixed
 path `/tmp/chickadee-xeus/envs/<name>`, so a rebuild changes a package only when
-a lock changes. Three things used to make every build differ, and each is fixed:
+a lock changes. Four things used to make every build differ, and each is fixed:
 
 - the install path, which conda writes into each kernel binary, was a random
   temporary directory (the "16 bytes" of `xpython.wasm`); it is now fixed;
@@ -35,7 +35,12 @@ a lock changes. Three things used to make every build differ, and each is fixed:
   `scripts/prune-kernel-packages.py` now writes every archive with neither;
 - the build's task database (`.jupyterlite.doit.db`) was kept between builds
   and, once the paths were fixed, made a second build skip tasks; the build now
-  runs where that database is new each time.
+  runs where that database is new each time;
+- since the runner image `ubuntu26/20261214.36`, the upstream build writes the
+  `packages` array of each `empack_env_meta.json` and the `resources` (logo)
+  map of each `kernel.json` in an order that changes from run to run (#3594). The
+  loader does not depend on either order, so `scripts/normalize-kernel-meta.py`
+  now sorts both after every other step that writes them.
 
 The JupyterLite toolchain is locked the same way: `Tools/jupyterlite/requirements.in`
 holds the pins people write, `requirements.txt` is compiled from it with a hash

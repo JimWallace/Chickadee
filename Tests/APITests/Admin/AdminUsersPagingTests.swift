@@ -50,6 +50,46 @@ import VaporTesting
         }
     }
 
+    /// Two names that differ only in case keep the order of the username
+    /// column, so both pairs below come out the same way round, whatever
+    /// order they were created in. Which way round depends on the database
+    /// collation, so the test does not name it. The order without case holds
+    /// in every collation, but it pins `lower(username)` only on a byte-order
+    /// (C) collation: en_US.utf8 already puts `alpha` before `Zulu`.
+    @Test func usernamesSortWithoutCaseAndThenByTheUsernameColumn() async throws {
+        try await withApp(app) { _ in
+            try await user("sortcase_Zulu", seen: nil)
+            try await user("sortcase_alpha", seen: nil)
+            try await user("sortcase_tie_a", seen: nil)
+            try await user("SORTCASE_TIE_A", seen: nil)
+            try await user("SORTCASE_TIE_B", seen: nil)
+            try await user("sortcase_tie_b", seen: nil)
+
+            let names = try await AdminUserDirectory.page(1, search: "sortcase_", on: app.db).users.map(\.username)
+            #expect(
+                names.map { $0.lowercased() } == [
+                    "sortcase_alpha", "sortcase_tie_a", "sortcase_tie_a", "sortcase_tie_b", "sortcase_tie_b",
+                    "sortcase_zulu",
+                ])
+            try #require(names.count == 6)
+            #expect((names[1] == "sortcase_tie_a") == (names[3] == "sortcase_tie_b"))
+        }
+    }
+
+    @Test func aSearchThatMatchesNobodyIsOneEmptyPage() async throws {
+        try await withApp(app) { _ in
+            try await makeUsers(3, prefix: "nomatch_")
+
+            let directory = try await AdminUserDirectory.page(1, search: "no-such-account", pageSize: 2, on: app.db)
+            #expect(directory.users.isEmpty)
+            #expect(directory.matchCount == 0)
+            #expect(directory.page == 1)
+            #expect(directory.pageCount == 1)
+            #expect(directory.firstShown == 0)
+            #expect(directory.lastShown == 0)
+        }
+    }
+
     @Test func aPageIsBoundedAndClampedToThePagesThatExist() async throws {
         try await withApp(app) { _ in
             try await makeUsers(5, prefix: "clamp_")
@@ -140,6 +180,7 @@ import VaporTesting
             try await user("wild_100%_sure", seen: nil)
             try await user("wild_100x_sure", seen: nil)
             _ = try await makeTestUser(on: app, username: "role_search_admin", role: "admin")
+            _ = try await makeTestUser(on: app, username: "role_only_person", role: "admin")
 
             let byName = try await AdminUserDirectory.page(1, search: "quilla", on: app.db)
             #expect(byName.users.map(\.username) == ["plain_zz"])
@@ -150,6 +191,14 @@ import VaporTesting
             let percent = try await AdminUserDirectory.page(1, search: "100%", on: app.db)
             #expect(percent.users.map(\.username) == ["wild_100%_sure"])
 
+            // A backslash is text too, not the LIKE escape character.
+            try await user("wild_back\\slash", seen: nil)
+            try await user("wild_backslash", seen: nil)
+            let backslash = try await AdminUserDirectory.page(1, search: "k\\s", on: app.db)
+            #expect(backslash.users.map(\.username) == ["wild_back\\slash"])
+            let trailing = try await AdminUserDirectory.page(1, search: "back\\", on: app.db)
+            #expect(trailing.users.map(\.username) == ["wild_back\\slash"])
+
             // The role column matches too: every admin is found, and no
             // other user whose name lacks "admin".
             let admins = try await AdminUserDirectory.page(1, search: "ADMIN", on: app.db)
@@ -158,6 +207,7 @@ import VaporTesting
                 .map(\.username)
             #expect(Set(admins.users.map(\.username)) == Set(expected))
             #expect(admins.users.contains { $0.username == "role_search_admin" })
+            #expect(admins.users.contains { $0.username == "role_only_person" })
             #expect(!admins.users.contains { $0.username == "plain_zz" })
         }
     }
@@ -175,6 +225,8 @@ import VaporTesting
             let past = try await AdminUserDirectory.page(9, search: "span_match", pageSize: 2, on: app.db)
             #expect(past.page == 3)
             #expect(past.users.count == 1)
+            #expect(past.firstShown == 5)
+            #expect(past.lastShown == 5)
 
             var seen: [String] = []
             for page in 1...3 {

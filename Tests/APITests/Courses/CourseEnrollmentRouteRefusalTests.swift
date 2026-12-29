@@ -5,7 +5,8 @@
 // each route's status floor; this suite checks what a refusal leaves behind:
 // a TA of the course and an instructor of a different course both get 403,
 // and the roster stays as it was. It also covers the malformed ids, the
-// missing rows, and the role change that the instructor Students tab sends.
+// missing rows, the role change that the instructor Students tab sends, and
+// the removal of one roster row with its audit entry.
 
 import Core
 import Fluent
@@ -184,6 +185,89 @@ import VaporTesting
                 .filter(\.$targetID == studentID.uuidString)
                 .count()
             #expect(audited == 1)
+            // The entry names the course and the new role, so the course
+            // activity view can show the change.
+            let entry = try #require(
+                try await APIAuditLogEntry.query(on: app.db)
+                    .filter(\.$action == AuditAction.enrollmentRoleChanged.rawValue)
+                    .filter(\.$targetID == studentID.uuidString)
+                    .first())
+            #expect(entry.courseID == courseA)
+            #expect(entry.metadataDictionary["role"] == "ta")
+            #expect(entry.metadataDictionary["subject_user_id"] == studentID.uuidString)
+        }
+    }
+
+    /// Choosing "instructor" again for the only instructor is not a demotion,
+    /// so the last-instructor guard must not refuse it. A guard that read only
+    /// the current role would refuse this no-op with 409.
+    @Test func theLastInstructorMayChooseTheInstructorRoleAgain() async throws {
+        try await withApp(app) { _ in
+            let courseA = try await course("ROLESAME101")
+            let cookie = try await signIn("same_instructor", as: .instructor, in: courseA)
+            let selfID = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "same_instructor").first()?.id)
+
+            let reply = try await post(
+                "/courses/\(courseA.uuidString)/role/\(selfID.uuidString)", fields: ["role": "instructor"],
+                cookie: cookie)
+
+            #expect(reply.status == .seeOther)
+            #expect(try await role(of: selfID, in: courseA) == .instructor)
+        }
+    }
+
+    // MARK: - The removal
+
+    /// The removal deletes exactly one row: the named student's row in this
+    /// course. A query without the user filter would remove another student,
+    /// and one without the course filter would remove a row in another
+    /// course. The audit entry names the student and the course.
+    @Test func anInstructorRemovesOneStudentFromThisCourseOnly() async throws {
+        try await withApp(app) { _ in
+            let courseA = try await course("UNENROK101")
+            let courseB = try await course("UNENROK102")
+            let cookie = try await signIn("unenrol_instructor", as: .instructor, in: courseA)
+            let classmateID = try await enrolled("unenrol_classmate", as: .student, in: courseA)
+            let studentID = try await enrolled("unenrol_student", as: .student, in: courseB)
+            try await APICourseEnrollment(userID: studentID, courseID: courseA, role: .student).save(on: app.db)
+
+            let reply = try await post(
+                "/courses/\(courseA.uuidString)/unenroll/\(studentID.uuidString)", cookie: cookie)
+
+            #expect(reply.status == .seeOther)
+            #expect(reply.location == "/instructor")
+            #expect(try await role(of: studentID, in: courseA) == nil)
+            #expect(try await role(of: studentID, in: courseB) == .student)
+            #expect(try await role(of: classmateID, in: courseA) == .student)
+            let entry = try #require(
+                try await APIAuditLogEntry.query(on: app.db)
+                    .filter(\.$action == AuditAction.enrollmentRemoved.rawValue)
+                    .first())
+            #expect(entry.targetID == studentID.uuidString)
+            #expect(entry.courseID == courseA)
+            #expect(entry.metadataDictionary["course_id"] == courseA.uuidString)
+            #expect(entry.metadataDictionary["subject_user_id"] == studentID.uuidString)
+
+            // A removal from course A of someone enrolled only in course B
+            // leaves their row in B.
+            let outsiderID = try await enrolled("unenrol_outsider", as: .student, in: courseB)
+            _ = try await post("/courses/\(courseA.uuidString)/unenroll/\(outsiderID.uuidString)", cookie: cookie)
+            #expect(try await role(of: outsiderID, in: courseB) == .student)
+        }
+    }
+
+    @Test func theLastInstructorCannotRemoveThemself() async throws {
+        try await withApp(app) { _ in
+            let courseA = try await course("UNENRLAST101")
+            let cookie = try await signIn("unenrol_last", as: .instructor, in: courseA)
+            let selfID = try #require(
+                try await APIUser.query(on: app.db).filter(\.$username == "unenrol_last").first()?.id)
+
+            let reply = try await post("/courses/\(courseA.uuidString)/unenroll/\(selfID.uuidString)", cookie: cookie)
+
+            #expect(reply.status == .conflict)
+            #expect(try await role(of: selfID, in: courseA) == .instructor)
         }
     }
 

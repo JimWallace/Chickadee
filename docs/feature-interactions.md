@@ -2167,6 +2167,27 @@ coordination, and each must see every edit.
     `RequestTimingMiddleware` (into `request_metrics`) record paths, so a
     secret in a path reaches the admin diagnostics surface.
 
+### The MCP transport gate: `MCPTransport.admit`, `mcpModernTransportRejection`
+
+- **Writers:** none. It decides per request, before any dispatcher runs.
+- **Readers:** both MCP endpoints, through `MCPTransport.serve`: the content
+  `/mcp` (`MCPRoutes`) and the admin `/admin-mcp` (`AdminMCPRoutes`). A rule
+  added here changes both.
+- **Parallel paths.** `mcpResponseStatus` maps an error code to the HTTP
+  status for both the transport's own rejections and every dispatcher answer.
+  A new protocol-defined code needs a status there too.
+- **Rules** (`Sources/APIServer/MCP/CLAUDE.md`, #1218):
+  - The era is resolved per request: modern `_meta`, or a modern
+    `MCP-Protocol-Version` header, makes a request modern. Nothing else does.
+  - At the modern revision, a version header that differs from the `_meta`
+    version is a HeaderMismatch (-32020). That check runs before the
+    supported-version check (-32022).
+  - A method the modern revision removed (`MCPMethod.removedInModernRevision`:
+    `initialize`, `ping`) is a 404 with -32601 for a modern request. A legacy
+    request still reaches it. Refuse it here, not in each dispatcher, so the
+    two endpoints cannot drift.
+  - The official MCP conformance suite checks these rules at both revisions.
+
 ### The avatar handle: `users.avatar_handle`
 
 - **Writers:** `AvatarStore.ensureHandle` and `redrawHandle`.

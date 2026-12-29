@@ -9,6 +9,7 @@ import Elementary
 import Fluent
 import Foundation
 import Testing
+import Vapor
 import VaporTesting
 
 @testable import APIServer
@@ -48,6 +49,28 @@ import VaporTesting
         #expect(errorPageTitle(for: .notFound) == "Page not found")
         #expect(errorPageTitle(for: .unprocessableEntity) == "Request not understood")
         #expect(errorPageTitle(for: .internalServerError) == "Something went wrong")
+    }
+
+    /// Mutation batch 107: every status that `errorPageTitle` names has its
+    /// own plain title. Another 5xx status reads "Something went wrong", and
+    /// another 4xx status keeps its reason phrase.
+    @Test(arguments: [
+        (HTTPStatus.badRequest, "Request not understood"),
+        (.unauthorized, "Sign in required"),
+        (.forbidden, "No access"),
+        (.gone, "Page not found"),
+        (.methodNotAllowed, "Action not allowed"),
+        (.conflict, "Already changed"),
+        (.payloadTooLarge, "Upload too large"),
+        (.tooManyRequests, "Too many requests"),
+        (.badGateway, "Temporarily unavailable"),
+        (.serviceUnavailable, "Temporarily unavailable"),
+        (.gatewayTimeout, "Temporarily unavailable"),
+        (.notImplemented, "Something went wrong"),
+        (.imATeapot, "I'm a teapot"),
+    ])
+    func eachNamedStatusHasItsOwnErrorTitle(status: HTTPStatus, title: String) {
+        #expect(errorPageTitle(for: status) == title)
     }
 }
 

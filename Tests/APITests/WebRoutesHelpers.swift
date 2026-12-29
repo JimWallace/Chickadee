@@ -152,13 +152,14 @@ func wrMakeOutcome(
 func wrMakeCollection(
     submissionID: String,
     outcomes: [TestOutcome] = [],
-    warnings: [String] = []
+    warnings: [String] = [],
+    buildStatus: BuildStatus = .passed
 ) -> TestOutcomeCollection {
     TestOutcomeCollection(
         submissionID: submissionID,
         testSetupID: "setup_001",
         attemptNumber: 1,
-        buildStatus: .passed,
+        buildStatus: buildStatus,
         compilerOutput: nil,
         outcomes: outcomes,
         totalTests: outcomes.count,
@@ -179,9 +180,11 @@ func wrInsertResult(
     outcomes: [TestOutcome] = [],
     warnings: [String] = [],
     source: String = "worker",
+    buildStatus: BuildStatus = .passed,
     on app: Application
 ) async throws -> APIResult {
-    let collection = wrMakeCollection(submissionID: submissionID, outcomes: outcomes, warnings: warnings)
+    let collection = wrMakeCollection(
+        submissionID: submissionID, outcomes: outcomes, warnings: warnings, buildStatus: buildStatus)
     let encoder = JSONEncoder()
     encoder.dateEncodingStrategy = .iso8601
     let json = try String(data: encoder.encode(collection), encoding: .utf8) ?? ""

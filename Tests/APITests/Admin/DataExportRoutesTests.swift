@@ -237,6 +237,58 @@ import VaporTesting
         }
     }
 
+    /// A second request while the first is still pending reports progress,
+    /// not an error, and does not reset the pending row.
+    @Test func requestExport_whilePending_reportsInProgress() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await wrLoginAsStudent(on: app)
+            let studentID = try await wrStudentUser(on: app).requireID()
+            let requestedAt = Date().addingTimeInterval(-60)
+            let pending = APIDataExport(userID: studentID, requestedAt: requestedAt)
+            pending.setStatus(.pending)
+            try await pending.save(on: app.db)
+
+            let location = try #require(try await requestExport(cookie: cookie))
+            #expect(location == "/account?exportNotice=in_progress")
+            let rows = try await APIDataExport.query(on: app.db).filter(\.$userID == studentID).all()
+            #expect(rows.count == 1)
+            #expect(rows.first?.statusValue == .pending)
+            #expect(
+                abs((rows.first?.requestedAt ?? .distantPast).timeIntervalSince(requestedAt)) < 1,
+                "the pending request keeps its time")
+            #expect(try await auditCount(action: .userDataExportRequested, actorUserID: studentID) == 0)
+
+            let page = try await getHTML(location, cookie: cookie, on: app)
+            #expect(page.contains("Your data export is already being prepared."))
+        }
+    }
+
+    /// A new request after a failed export removes the old archive before it
+    /// starts, so the stale zip cannot be downloaded while the new one
+    /// generates.
+    @Test func requestExport_afterAFailure_removesTheOldArchive() async throws {
+        try await withApp(app) { _ in
+            let cookie = try await wrLoginAsStudent(on: app)
+            let studentID = try await wrStudentUser(on: app).requireID()
+            let staleZip = app.dataExportsDirectory + "stale-\(UUID().uuidString).zip"
+            try Data("stale archive".utf8).write(to: URL(fileURLWithPath: staleZip))
+            let failed = APIDataExport(userID: studentID, requestedAt: Date().addingTimeInterval(-60))
+            failed.setStatus(.failed)
+            failed.failureReason = "disk full"
+            failed.zipPath = staleZip
+            try await failed.save(on: app.db)
+
+            let location = try await requestExport(cookie: cookie)
+            #expect(location == "/account?exportNotice=started")
+            #expect(!FileManager.default.fileExists(atPath: staleZip))
+
+            let row = try await waitForTerminalExport(userID: studentID)
+            #expect(row.statusValue == .complete)
+            #expect(row.failureReason == nil)
+            #expect(row.zipPath != staleZip)
+        }
+    }
+
     // MARK: - Download gating
 
     @Test func download_withNoExport_redirectsNotReady() async throws {
