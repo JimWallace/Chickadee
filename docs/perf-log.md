@@ -34,6 +34,104 @@ A number that could not be read says `not read:` and the reason.
 
 <!-- New sections go below this line. -->
 
+## Week of 2026-12-27 (v0.6.93)
+
+Measured on the same Mac as last week (Apple silicon, Postgres 16 in
+Docker). Docker Desktop and the benchmark database were already running.
+Production runs 0.6.93. #3467 (`minor-needed`) is open, so a merge makes a
+pre-release (`v0.7.0-rc.125` is the newest), not a patch. There is no
+section for the week of 2026-12-20: that run did not write one.
+
+### Flagged
+- None. Every page statement and row count is the same as last week. The
+  count of foreign keys with no leading index is 49 (last week 49). No time
+  moved more than 25%, so no re-run was needed.
+- Improvement (week 4, views and JupyterLite): no code change. The kernel
+  boot funnel has no data for 7 days (the term is over), so the only number
+  in this layer is page weight. The heaviest page is the instructor
+  submissions page: 905,317 bytes for 300 students. The server does not
+  compress HTML, on purpose (BREACH), so each load sends all of it. Three
+  per-row parts are 52% of it: the grade-override panel (278 KB), the
+  hidden CSRF inputs (902 copies of one token, 112 KB) and the
+  `data-confirm` text (600 copies of two strings, 81 KB). Each fix changes
+  the page design, so it is an issue: #3596.
+- Budget to check (carried over): `StatementBudgetTests`
+  `.studentDashboard` (20) against the measured 21 statements.
+
+### Production
+| Number | Value | Last read (2026-12-06) |
+|---|---|---|
+| Running version | 0.6.93 | 0.6.48 |
+| Runner poll p50 / p95 / p99 (last 60 min) | 10 / 25 / 25 ms (2,998 requests, peak 51/min) | 10 / 25 / 25 ms (3,020 requests) |
+| Status poll p50 / p95 / p99 | no requests since the process started | no requests |
+| Queue wait p50 / p95 (24 h) | not read: no jobs in 24 h | not read: no jobs |
+| Execution p50 / p95 (24 h) | not read: no jobs in 24 h | not read: no jobs |
+| Max queue depth (24 h) | 0 | 0 |
+| Peak utilization (24 h) | 0% | 0% |
+| Timeouts (24 h) | 0 of 0 jobs | 0 of 0 jobs |
+| Runners (id, version, max jobs, active) | Sparrow 0.6.93 6/0; Starling 0.6.93 6/0; Swift 0.6.93 4/0; Chickadee 0.6.93 1/0 | all four at 0.6.48, same max jobs |
+| Cache hit rate (recent jobs) | Sparrow 0% (2 samples), Starling 50% (2), Swift 0% (1), Chickadee no samples | 45%, 37%, 43%, 29% |
+| Kernel boot funnel (7 days) | no events | 2 → 2 → 2 → 2 |
+| Health alerts firing | none | none |
+| Free disk | 62.2 GB of 99.1 GB (63%) | 66.3 GB of 99.1 GB (67%) |
+
+The cache hit rates come from 0 to 2 jobs each, so they say nothing this
+week.
+
+### Benchmark (Tools/perf-bench/weekly.sh)
+| Page or scenario | Statements | Rows | Time | Last week |
+|---|---|---|---|---|
+| Student dashboard | 21 | 155 | 29 ms | 21 / 155, 30 ms |
+| Student submission | 22 | 28 | 22 ms | 22 / 28, 22 ms |
+| Student history | 9 | 19 | 10 ms | 9 / 19, 10 ms |
+| Status poll | 3 | 3 | 3 ms | 3 / 3, 3 ms |
+| Staff view of a submission | 18 | 15 | 15 ms | 18 / 15, 14 ms |
+| Instructor assignment submissions | 19 | 4,510 | 67 ms, 905,317 bytes | 19 / 4,510, 65 ms |
+| Grades CSV export | 12 | 4,232 | 62 ms | 12 / 4,232, 57 ms |
+| Instructor assignment list | 14 | 652 | 50 ms | 14 / 652, 39 ms |
+| Admin dashboard | 11 | 354 | 24 ms | 11 / 354, 23 ms |
+| Claims: twelve assignments, 100 runners | 96.9/s | p50 56 ms, p99 155 ms | CPU 114% | 97.0/s, p50 64 ms |
+| Claims: one assignment, 50 runners | 48.7/s | p50 36 ms, p99 105 ms | CPU 52% | 48.4/s, p50 42 ms |
+| Claims: one assignment, 100 runners | 96.7/s | p50 55 ms, p99 228 ms | CPU 89% | 98.4/s, p50 49 ms |
+| Claims: one assignment, 200 runners | 193.7/s | p50 54 ms, p99 220 ms | CPU 153% | 193.8/s, p50 67 ms |
+| Foreign keys with no leading index | 49 | | | 49 |
+
+Claim numbers are one run each. The instructor list is 50 ms (last week
+39 ms, +28% against last week but inside the 49–57 ms that the week of
+2026-12-06 measured on this machine for older code). Its baseline in
+`docs/database-performance.md` is the reference, and the same 14
+statements and 652 rows show no code change; the machine has been up 44
+days.
+
+### Top statements by total time
+Since the statistics reset on 2026-12-14 16:12 UTC (about 13 days).
+
+| Calls | Mean ms | Statement (first 80 characters) |
+|---|---|---|
+| 198,384 | 0.42 | UPDATE "runner_profiles" SET "last_seen_at" = $1, "updated_at" = $2 WHERE "runne |
+| 990,581 | 0.07 | INSERT INTO "worker_nonces" ("nonce_key", "expires_at") VALUES ($1, $2) RETURNIN |
+| 1,981,111 | 0.02 | SELECT "id" FROM "submissions" WHERE "status" = $1 ORDER BY "kind" ASC LIMIT $2 |
+| 1,166,163 | 0.03 | SELECT count(*) AS pending FROM ( SELECT $3 FROM submissions WHERE status = $1 O |
+| 990,585 | 0.03 | SELECT "runner_profiles"."id" AS "runner_profiles_id", "runner_profiles"."runner |
+| 117,181 | 0.17 | INSERT INTO "runner_snapshots" ("id", "runner_id", "recorded_at", "active_jobs", |
+| 280,575 | 0.03 | UPDATE "course_enrollments" SET "brightspace_sync_status" = $1, "brightspace_che |
+| 19,532 | 0.37 | WITH RECURSIVE runners(runner_id) AS ( (SELECT runner_id FROM runner_snapshots O |
+| 148,567 | 0.05 | UPDATE "sweep_leases" SET "holder" = $1, "expires_at" = $2 WHERE "sweep_leases". |
+| 1,819 | 2.08 | INSERT INTO "pending_group_placements" ("id", "pre_enrollment_id", "set_id", "gr |
+
+The same runner-poll statements lead as on 2026-12-06, with the same mean
+times. The `bucket_index` activity aggregate (121 ms mean) is no longer in
+the top 10.
+
+### Open items for the maintainer
+- Issue #3596: the instructor submissions page weight, with three
+  possible fixes. Each needs a design decision.
+- Budget to check (carried over): `.studentDashboard` in
+  `StatementBudgetTests`.
+- Production setting (carried over from 2026-12-06): the `Chickadee`
+  runner has `--max-jobs 1`. It had no jobs this week, so there is no new
+  number.
+
 ## Week of 2026-12-13 (v0.6.92 on `main`)
 
 Measured on the same Mac as last week (Apple silicon, Postgres 16 in

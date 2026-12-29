@@ -199,6 +199,40 @@ import VaporTesting
         #expect(!GitHubWebhookSignature.isValid(body: body, header: good, secret: ""))
     }
 
+    /// The example in the GitHub documentation "Validating webhook deliveries".
+    @Test func theHeaderMatchesTheDocumentedExample() {
+        let body = Data("Hello, World!".utf8)
+        let secret = "It's a Secret to Everybody"
+        let expected = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+        #expect(GitHubWebhookSignature.header(body: body, secret: secret) == expected)
+        #expect(GitHubWebhookSignature.isValid(body: body, header: expected, secret: secret))
+    }
+
+    @Test func anEmptySecretRefusesEvenItsOwnMAC() {
+        let body = Data("{}".utf8)
+        let header = GitHubWebhookSignature.header(body: body, secret: "")
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: header, secret: ""))
+    }
+
+    @Test func onlyTheExactSha256PrefixIsAccepted() {
+        let body = Data("{}".utf8)
+        let hex = String(GitHubWebhookSignature.header(body: body, secret: "s").dropFirst("sha256=".count))
+        #expect(GitHubWebhookSignature.isValid(body: body, header: "sha256=" + hex, secret: "s"))
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: "sha512=" + hex, secret: "s"))
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: "SHA256=" + hex, secret: "s"))
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: hex, secret: "s"))
+    }
+
+    @Test func aShortLongOddOrNonHexMACIsRefused() {
+        let body = Data("{}".utf8)
+        let good = GitHubWebhookSignature.header(body: body, secret: "s")
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: String(good.dropLast(2)), secret: "s"))
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: good + "00", secret: "s"))
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: good + "zz", secret: "s"))
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: good + "0", secret: "s"))
+        #expect(!GitHubWebhookSignature.isValid(body: body, header: String(good.dropLast()), secret: "s"))
+    }
+
     @Test func pushEventsAreOptIn() throws {
         let base = URL(string: "https://courses.example.edu")
         let plain = try #require(GitHubAppManifest(publicBaseURL: base, organization: nil))

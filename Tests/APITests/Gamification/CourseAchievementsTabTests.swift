@@ -135,6 +135,13 @@ import VaporTesting
             let html = try await getHTML("/instructor/achievements", cookie: cookie, on: app)
             #expect(html.contains("Tab Student"))
             #expect(html.contains("1 of "))
+
+            // The redirect's notice draws the success flash; a notice the page
+            // does not know draws none.
+            let noticed = try await getHTML("/instructor/achievements?notice=recomputed", cookie: cookie, on: app)
+            #expect(noticed.contains("Recomputed the course achievements of every student."))
+            let unknown = try await getHTML("/instructor/achievements?notice=other", cookie: cookie, on: app)
+            #expect(!unknown.contains("Recomputed the course achievements"))
         }
     }
 }

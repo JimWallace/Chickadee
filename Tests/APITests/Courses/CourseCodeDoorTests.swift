@@ -283,6 +283,18 @@ import VaporTesting
         #expect(!CourseCodeSyntax.isURLSafe(code))
     }
 
+    /// Every door shows the message for a code that fails the rule, so it
+    /// names each refused character and both codes that a browser removes.
+    /// A batch 84 mutation run left a message without "%" alive, because no
+    /// test read the message.
+    @Test func theMessageNamesEveryRefusedCharacterAndBothDotCodes() {
+        let message = CourseCodeSyntax.message
+        for character in CourseCodeSyntax.refusedCharacters {
+            #expect(message.contains(character), "the message does not name \(character)")
+        }
+        #expect(message.contains(#"cannot be "." or "..""#))
+    }
+
     /// The summary names one course in the singular and several in the
     /// plural. A batch 11 mutation run left the swapped `course` / `courses`
     /// ternary alive, because no test read the summary text.

@@ -24,13 +24,6 @@ import VaporTesting
 
 @testable import APIServer
 
-/// Trivial tail of a middleware chain for unit-testing a single middleware.
-private struct PassthroughResponder: AsyncResponder {
-    func respond(to request: Request) async throws -> Response {
-        Response(status: .ok)
-    }
-}
-
 @Suite(.serialized) final class AdminRoutesTests: AdminRouteFixtures {
 
     let app: Application

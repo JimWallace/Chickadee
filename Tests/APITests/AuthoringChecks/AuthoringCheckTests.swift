@@ -32,6 +32,20 @@ import Testing
         #expect(findings.first?.message == uploadModeGradingConflictMessage)
     }
 
+    @Test func coherenceCheckReportsEveryViolationInOrderWithTheDeclaredTypeRules() throws {
+        let manifest = suite(
+            #"{"tier":"public","script":"a.py"}"#,
+            extra: #","gradingMode":"browser","submissionMode":"uploadOnly""#)
+        var snapshot = try self.snapshot(manifest)
+        snapshot.assignmentType = .classActivity
+        let findings = ManifestCoherenceCheck().findings(in: snapshot)
+        #expect(
+            findings.map(\.message) == [
+                uploadModeGradingConflictMessage, ManifestCoherence.classActivityRequiresActivityMessage,
+            ])
+        #expect(findings.allSatisfy { $0.location == .assignment && $0.checkID == "manifest.incoherent" })
+    }
+
     @Test func coherenceCheckIsQuietOnACoherentManifest() throws {
         #expect(ManifestCoherenceCheck().findings(in: try snapshot(suite(""))).isEmpty)
     }
@@ -55,6 +69,14 @@ import Testing
         #expect(NoPublicTestCheck().findings(in: try snapshot(suite(""))).isEmpty)
     }
 
+    @Test func noPublicTestIsAnAssignmentFindingThatStatesTheConsequence() throws {
+        let manifest = suite(#"{"tier":"secret","script":"a.py"}"#)
+        let finding = try #require(NoPublicTestCheck().findings(in: try snapshot(manifest)).first)
+        #expect(finding.location == .assignment)
+        #expect(finding.message.hasPrefix("No test is in the public tier."))
+        #expect(finding.message.hasSuffix("so students may see no test output while they work."))
+    }
+
     // MARK: - points.zeroPoints
 
     @Test func zeroPointsNamesEachZeroPointEntry() throws {
@@ -67,6 +89,34 @@ import Testing
         #expect(findings.allSatisfy { $0.severity == .info && $0.source == .check })
         #expect(findings.first?.message.hasPrefix("Diagnostics ") == true)
         #expect(findings.last?.message.hasPrefix("c.py ") == true)
+    }
+
+    @Test func zeroPointsSaysTheTestDoesNotCountAndSuggestsAFix() throws {
+        let manifest = suite(#"{"tier":"public","script":"a.py","points":0}"#)
+        let finding = try #require(ZeroPointsCheck().findings(in: try snapshot(manifest)).first)
+        #expect(finding.checkID == "points.zeroPoints")
+        #expect(finding.message.hasSuffix("does not count toward the grade."))
+        #expect(finding.suggestedFix != nil)
+    }
+
+    // MARK: - points.noGradedTest
+
+    @Test func noGradedTestIsAnAssignmentWarningWithAFix() throws {
+        let manifest = suite(
+            #"{"tier":"public","script":"a.py","points":0},{"tier":"public","script":"b.py","points":0}"#)
+        let findings = NoGradedTestCheck().findings(in: try snapshot(manifest))
+        #expect(findings.count == 1)
+        let finding = try #require(findings.first)
+        #expect(finding.location == .assignment)
+        #expect(finding.severity == .warning)
+        #expect(finding.message.contains("no grade"))
+        #expect(finding.suggestedFix != nil)
+    }
+
+    @Test func noGradedTestIsQuietOnAnEmptySuiteOrWithOneGradedTest() throws {
+        #expect(NoGradedTestCheck().findings(in: try snapshot(suite(""))).isEmpty)
+        let mixed = suite(#"{"tier":"public","script":"a.py","points":0},{"tier":"public","script":"b.py","points":1}"#)
+        #expect(NoGradedTestCheck().findings(in: try snapshot(mixed)).isEmpty)
     }
 
     // MARK: - The catalog

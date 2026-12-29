@@ -1,0 +1,3 @@
+### Changed
+
+- **Mutation batch 150: the shared MCP dispatch code.** New tests in `MCPSurfaceTests` pin every field of a `tools/list` entry (and no key for an output schema or annotations that a tool does not have) and the exact shape of the `tools/call` success envelope. A new test in `MCPListPaginationTests` pins the message of each cursor refusal. New tests in `MCPModernProtocolTests` pin that the modern envelope adds the server title to a `_meta` that the result already carries, and keeps a server identity that is already there. A new test in `MCPDispatcherTests` pins the `initialize` log line for a client that names neither itself nor a revision. No product code changed.

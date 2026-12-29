@@ -1,0 +1,3 @@
+### Fixed
+
+- **A very small corrupt test setup zip is no longer recorded as an empty one.** A setup zip of 64 bytes or less that `unzip` cannot read (0 bytes, or cut off after a few bytes) was saved as an assignment version with no files, because the listing answered every unreadable zip with no entries and the empty-archive check only looked at the file size. The version snapshot now asks `unzip` directly: a valid empty archive still records as empty, and an unreadable one fails with a typed error. `restore_assignment_version` and `get_assignment_version` treat an unreadable live zip as differing from every version, so a restore still repairs it. Instructor uploads already refuse a corrupt zip before it is stored.

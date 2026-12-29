@@ -1,0 +1,3 @@
+### Changed
+
+- **Mutation batch 138 (APIServer).** `SectionInputsServiceValidationTests` now checks more of `SectionInputsService`: a repeated literal name is refused; a name that a global expression or another section's literal uses is refused; `current` reads the section that its id names; a save writes only the named section; and the save-time evaluation sees the global literals, the section's own literals and the setup's support modules. The section case of `MCPSeedMainPoolTests` now uses a manifest that declares a language and has the section, so the save reaches the seed step; before, it was refused earlier and did not test the seed pool. No product code changed.

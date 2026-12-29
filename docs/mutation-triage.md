@@ -37,6 +37,26 @@ applied faithfully — no mutation was recorded, the recorded original no longer
 appears in the file, or the mutated source did not build. Confirm by hand or
 skip; never approximate one.
 
+**A check by hand builds with the sweep's toolset.** The package turns
+warnings into errors. Many mutants delete a statement and make a warning: a
+deleted timing line leaves a value that is never used, and a deleted `merge`
+call leaves a `var` that is never mutated. With a plain `swift test`, that
+mutant does not compile, the build fails, and a red build looks like `KILLED`.
+In the triage of 2026-12-22, 7 of 14 survivors gave this false kill. The
+toolset `Tools/mutation/warnings-not-errors.json` changes warnings back to
+warnings, as the sweep does (`testArgs` in `Tools/mutation/config.json`). Run
+from the repository root, and give the same flag to each command:
+
+```
+swift build --toolset Tools/mutation/warnings-not-errors.json
+swift test --toolset Tools/mutation/warnings-not-errors.json --filter <Suite>
+```
+
+The verifier already does this: it reads `testArgs` from the config, which
+include the toolset. It also reports a build that fails as `UNVERIFIABLE`, not
+as `KILLED`. The trap is only in a check by hand. Before you accept a kill by
+hand, read the output for a failed test, not for `error: Build failed`.
+
 **A `KILLED` always names the suite that caught it.** If it says only
 `suite failed`, read that as a bug report against the verifier rather than a
 verdict — it is what a mis-applied mutation used to look like, and the reason

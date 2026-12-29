@@ -37,6 +37,20 @@ import Vapor
         }
     }
 
+    /// An agent can send the mode with surrounding whitespace. The tool trims
+    /// it before it parses and writes, so the manifest and the reply carry
+    /// the bare raw value.
+    @Test func trimsWhitespaceAroundTheMode() async throws {
+        try await withTestApp { app in
+            let assignment = try await fixture(on: app, manifest: browserManifest)
+            let out = try await SetGradingModeTool().execute(
+                .init(assignmentPublicID: assignment.publicID, gradingMode: "  worker\n"), mcpContext(app))
+            #expect(out.gradingMode == "worker")
+            let setup = try #require(try await APITestSetup.find(assignment.testSetupID, on: app.db))
+            #expect(setup.decodedManifest()?.gradingMode == .worker)
+        }
+    }
+
     @Test func rejectsUnknownMode() async throws {
         try await withTestApp { app in
             let assignment = try await fixture(on: app, manifest: browserManifest)

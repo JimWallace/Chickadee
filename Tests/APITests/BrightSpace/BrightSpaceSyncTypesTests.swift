@@ -153,6 +153,16 @@ import Testing
         #expect(whoami == "BrightSpace whoami failed (HTTP 500): " + String(repeating: "a", count: limit))
     }
 
+    /// Audit F-2 sets the limit at 120 characters. The test above reads the
+    /// limit from the type, so it cannot see a change of the value itself.
+    @Test func theDescribedBodyLimitIs120Characters() {
+        #expect(BrightSpaceSyncError.describedBodyLimit == 120)
+        let body = String(repeating: "b", count: 120) + "c"
+        #expect(
+            BrightSpaceSyncError.gradePushFailed(status: 500, body: body).description
+                == "BrightSpace grade push failed (HTTP 500): " + String(repeating: "b", count: 120))
+    }
+
     // MARK: - Grade-object wire shape
 
     @Test func aGradeObjectDecodesFromTheValenceShape() throws {
@@ -171,6 +181,12 @@ import Testing
         let object = try JSONDecoder().decode(GradeObjectJSON.self, from: Data(json.utf8)).asGradeObject
         #expect(object.id == "7")
         #expect(object.maxPoints == nil)
+        #expect(object.gradeType == nil)
+        #expect(object.canExceed == nil)
+    }
+
+    @Test func aGradeObjectBuiltWithoutTheOptionalFieldsLeavesThemNil() {
+        let object = BrightSpaceGradeObject(id: "9", name: "Quiz", maxPoints: nil)
         #expect(object.gradeType == nil)
         #expect(object.canExceed == nil)
     }

@@ -424,6 +424,12 @@ import VaporTesting
             let state = try #require(try await slipDayClaimState(for: target, user: student, on: app.db))
             #expect(state.spentOnAssignment == 2)
             #expect(state.balance == 1)
+
+            // A user with no enrollment in the course has no claim state, so
+            // the page offers them no slip day.
+            let outsider = APIUser(username: "sd_claim_outsider", passwordHash: "x", role: "student")
+            try await outsider.save(on: app.db)
+            #expect(try await slipDayClaimState(for: target, user: outsider, on: app.db) == nil)
         }
     }
 

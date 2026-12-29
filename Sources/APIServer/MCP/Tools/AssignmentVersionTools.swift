@@ -324,6 +324,10 @@ struct GetAssignmentVersionTool: ContentTool {
     /// mark what actually differs. Reuses the snapshot builder rather than
     /// re-implementing the walk, so "differs" means exactly what the dedupe
     /// means and the two can't drift.
+    ///
+    /// A live zip that `unzip` cannot read gives an empty map, so every file
+    /// of the version reads as differing. The agent can still read the version
+    /// it wants to restore, which is how the damage is repaired.
     private static func liveFileHashes(setup: APITestSetup) async throws -> [String: String] {
         // A throwaway store: hashing is the goal, and writing the blobs is
         // harmless (they are content-addressed, so at worst this pre-populates
@@ -332,9 +336,12 @@ struct GetAssignmentVersionTool: ContentTool {
             .appendingPathComponent("chickadee-version-diff-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: temp) }
         let scratch = AssignmentVersionBlobStore(testSetupsDirectory: temp.path)
-        let snapshot = try await AssignmentVersionSnapshotBuilder.build(
-            setup: setup, blobs: scratch)
-        return snapshot.fileMap
+        do {
+            return try await AssignmentVersionSnapshotBuilder.build(setup: setup, blobs: scratch)
+                .fileMap
+        } catch is AssignmentVersionSnapshotError {
+            return [:]
+        }
     }
 
     private static func blobSize(_ hash: String, blobs: AssignmentVersionBlobStore) -> Int {
