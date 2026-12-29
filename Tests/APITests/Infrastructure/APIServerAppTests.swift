@@ -66,7 +66,79 @@ struct APIServerAppTests {
         }
     }
 
+    /// One row of the HTTPS defaults table.
+    struct HTTPSDefaultsCase: Sendable {
+        let authMode: AuthMode
+        let baseURL: String?
+        let enforceHTTPS: Bool
+        let cookieSecure: Bool
+    }
+
+    /// The HTTPS defaults when the environment does not set them: enforce
+    /// HTTPS only for a non-local mode with an `https` base URL (in any case),
+    /// and mark the session cookie secure for either of the two.
+    @Test(arguments: [
+        HTTPSDefaultsCase(authMode: .local, baseURL: nil, enforceHTTPS: false, cookieSecure: false),
+        HTTPSDefaultsCase(
+            authMode: .local, baseURL: "https://courses.example.edu", enforceHTTPS: false, cookieSecure: true),
+        HTTPSDefaultsCase(authMode: .sso, baseURL: nil, enforceHTTPS: false, cookieSecure: true),
+        HTTPSDefaultsCase(
+            authMode: .dual, baseURL: "http://courses.example.edu", enforceHTTPS: false, cookieSecure: true),
+        HTTPSDefaultsCase(
+            authMode: .sso, baseURL: "HTTPS://courses.example.edu", enforceHTTPS: true, cookieSecure: true),
+        HTTPSDefaultsCase(
+            authMode: .dual, baseURL: "https://courses.example.edu", enforceHTTPS: true, cookieSecure: true),
+    ])
+    func securityConfigurationDefaultsFollowTheAuthModeAndTheBaseURL(_ row: HTTPSDefaultsCase) async throws {
+        try await withTestEnvironment([
+            "PUBLIC_BASE_URL": row.baseURL,
+            "ENFORCE_HTTPS": nil,
+            "TRUST_X_FORWARDED_PROTO": nil,
+            "SESSION_COOKIE_SECURE": nil,
+        ]) {
+            let config = AppSecurityConfiguration.fromEnvironment(authMode: row.authMode)
+            #expect(config.enforceHTTPS == row.enforceHTTPS)
+            #expect(config.sessionCookieSecure == row.cookieSecure)
+        }
+    }
+
+    @Test func explicitHTTPSSettingsTurnOnWhatTheDefaultsLeaveOff() async throws {
+        try await withTestEnvironment([
+            "PUBLIC_BASE_URL": nil,
+            "ENFORCE_HTTPS": "true",
+            "TRUST_X_FORWARDED_PROTO": nil,
+            "SESSION_COOKIE_SECURE": "1",
+        ]) {
+            let config = AppSecurityConfiguration.fromEnvironment(authMode: .local)
+            #expect(config.enforceHTTPS)
+            #expect(config.sessionCookieSecure)
+        }
+    }
+
     // MARK: - Idle-warning window config
+
+    @Test func aNegativeIdleTimeoutDisablesTheGateAndTheWarning() async throws {
+        try await withTestEnvironment([
+            "SESSION_IDLE_TIMEOUT_MINUTES": "-5",
+            "SESSION_IDLE_WARNING_SECONDS": "120",
+        ]) {
+            let config = AppSecurityConfiguration.fromEnvironment(authMode: .local)
+            #expect(config.sessionIdleTimeoutSeconds == 0)
+            #expect(config.sessionIdleWarningSeconds == 0)
+        }
+    }
+
+    @Test(arguments: ["0", "-10"])
+    func aWarningOfZeroOrLessIsNoWarning(warning: String) async throws {
+        try await withTestEnvironment([
+            "SESSION_IDLE_TIMEOUT_MINUTES": "30",
+            "SESSION_IDLE_WARNING_SECONDS": warning,
+        ]) {
+            let config = AppSecurityConfiguration.fromEnvironment(authMode: .local)
+            #expect(config.sessionIdleTimeoutSeconds == 30 * 60)
+            #expect(config.sessionIdleWarningSeconds == 0)
+        }
+    }
 
     @Test func idleWarningDefaultsTo120Seconds() async throws {
         try await withTestEnvironment([

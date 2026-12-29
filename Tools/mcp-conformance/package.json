@@ -1,0 +1,10 @@
+{
+  "name": "chickadee-mcp-conformance",
+  "private": true,
+  "description": "The official MCP conformance suite, pinned. MCPConformanceSuiteTests (APITests) runs it against the live /mcp endpoint. See README.md.",
+  "version": "0.0.0",
+  "type": "module",
+  "devDependencies": {
+    "@modelcontextprotocol/conformance": "0.2.0"
+  }
+}

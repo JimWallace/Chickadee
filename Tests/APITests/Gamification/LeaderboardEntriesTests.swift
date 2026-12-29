@@ -26,12 +26,15 @@ import VaporTesting
         .stub(name, status: status, metric: metric)
     }
 
-    private func activityManifest(_ kind: ActivityKind, records: [Achievement] = []) throws -> String {
+    private func activityManifest(
+        _ kind: ActivityKind, records: [Achievement] = [], disabled: [String] = []
+    ) throws -> String {
         let props = TestProperties(
             testSuites: [TestSuiteEntry(tier: .pub, script: "match.sh")],
             language: nil,
             activity: ClassActivity(kind: kind),
-            achievements: records)
+            achievements: records,
+            disabledBuiltInAwardIDs: disabled)
         return try #require(String(data: JSONEncoder().encode(props), encoding: .utf8))
     }
 
@@ -217,6 +220,30 @@ import VaporTesting
                 .filter(\.$testSetupID == fx.setupID)
                 .all()
             #expect(holders.isEmpty)
+        }
+    }
+
+    /// Mutation batch 33: `awardHighestMetricRecords` reads the disabled awards
+    /// from the manifest. A hand mutant that ignored them survived, and it
+    /// crowned a student with a record that the author turned off.
+    @Test func aDisabledHighestMetricRecordIsNotAwarded() async throws {
+        try await withTestApp { app in
+            let record = Achievement(
+                id: "top_score", name: "Top score", scope: .record,
+                reward: AchievementReward(type: .title, label: "Top score"),
+                recordDimension: .highestMetric)
+            let fx = try await fixture(
+                app, prefix: "recoff",
+                manifest: try activityManifest(.bestMetric, records: [record], disabled: ["top_score"]))
+            try await self.record(
+                app, setupID: fx.setupID, user: fx.a, submissionID: "recoff_a",
+                outcomes: [outcome("m", metric: 4)])
+
+            #expect(try await leaderboardEntries(testSetupID: fx.setupID, on: app.db).count == 1)
+            let holders = try await APIClassAchievement.query(on: app.db)
+                .filter(\.$testSetupID == fx.setupID)
+                .all()
+            #expect(holders.isEmpty, "A disabled record is not awarded. Found: \(holders.map(\.achievementID))")
         }
     }
 }

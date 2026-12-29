@@ -88,4 +88,59 @@ import VaporTesting
             #expect(codeHashes == ["monitor-code-live"])
         }
     }
+
+    /// A consumed code or consent request can never be redeemed again, so the
+    /// reaper drops it before its expiry. An unused one that has not expired
+    /// stays.
+    @Test func aConsumedCodeOrConsentRequestIsReapedBeforeItExpires() async throws {
+        try await withTestApp { app in
+            let now = Date()
+            let uid = try await makeTestUser(on: app, username: "reaper-consumed-subject").requireID()
+            for (hash, consumed) in [("code-consumed", true), ("code-unused", false)] {
+                try await MCPAuthorizationCode(
+                    codeHash: hash, clientID: "c", userID: uid, redirectURI: "r",
+                    codeChallenge: "x", codeChallengeMethod: "S256", scope: "content:read",
+                    expiresAt: now.addingTimeInterval(60), consumed: consumed
+                ).save(on: app.db)
+            }
+            for (hash, consumed) in [("consent-consumed", true), ("consent-unused", false)] {
+                try await MCPConsentRequest(
+                    tokenHash: hash, userID: uid, clientID: "c", redirectURI: "r",
+                    scope: "content:read", state: "", codeChallenge: "x", codeChallengeMethod: "S256",
+                    expiresAt: now.addingTimeInterval(600), consumed: consumed
+                ).save(on: app.db)
+            }
+
+            try await reapExpiredMCPOAuthRecords(on: app.db, logger: app.logger, now: now)
+
+            let codeHashes = try await MCPAuthorizationCode.query(on: app.db).all().map(\.codeHash)
+            #expect(codeHashes == ["code-unused"])
+            let consentHashes = try await MCPConsentRequest.query(on: app.db).all().map(\.tokenHash)
+            #expect(consentHashes == ["consent-unused"])
+        }
+    }
+
+    /// The reaper sweeps hourly. A sweep takes the leader lease for two sweep
+    /// intervals (`PeriodicSweepMonitor`), so the lease ends two hours after
+    /// the sweep.
+    @Test func theMonitorSweepsHourly() async throws {
+        try await withTestApp { app in
+            let monitor = app.mcpOAuthReaperMonitor
+            let before = Date()
+            await monitor.sweepOnce(application: app)
+            let after = Date()
+
+            let lease = try #require(try await SweepLease.find(monitor.name, on: app.db))
+            #expect(lease.expiresAt >= before.addingTimeInterval(2 * 3600 - 1))
+            #expect(lease.expiresAt <= after.addingTimeInterval(2 * 3600 + 1))
+        }
+    }
+
+    @Test func aSweepLogsThatItIsComplete() async throws {
+        try await withTestApp { app in
+            let capture = CapturedLog()
+            try await reapExpiredMCPOAuthRecords(on: app.db, logger: capture.logger)
+            #expect(capture.messages(at: .debug, containing: "MCP OAuth reaper sweep complete").count == 1)
+        }
+    }
 }

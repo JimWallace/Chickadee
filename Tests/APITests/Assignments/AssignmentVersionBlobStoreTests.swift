@@ -28,6 +28,16 @@ import Testing
         try? FileManager.default.removeItem(at: root)
     }
 
+    // MARK: - Location
+
+    /// The blobs are under `versions/blobs/` of the setups directory, whether
+    /// or not the configured directory ends in a slash.
+    @Test func theRootIsVersionsBlobsUnderTheSetupsDirectory() {
+        let expected = root.path + "/versions/blobs/"
+        #expect(store.rootDirectory == expected)
+        #expect(AssignmentVersionBlobStore(testSetupsDirectory: root.path + "/").rootDirectory == expected)
+    }
+
     // MARK: - Round trip
 
     @Test func putThenReadReturnsTheSameBytes() throws {
@@ -132,6 +142,47 @@ import Testing
         #expect(throws: AssignmentVersionBlobError.self) {
             try store.materialize(hash, to: root.appendingPathComponent("out"))
         }
+    }
+
+    // MARK: - Reclamation
+
+    /// The grace window is open at its end: a blob exactly `graceSeconds` old
+    /// is collected.
+    @Test func collectionDeletesABlobExactlyAtTheEndOfTheGraceWindow() throws {
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        let orphan = try store.put(Data("orphan at the boundary\n".utf8))
+        try FileManager.default.setAttributes(
+            [.modificationDate: modified], ofItemAtPath: store.path(for: orphan))
+
+        let early = store.collectGarbage(
+            referenced: [], graceSeconds: 3600, now: modified.addingTimeInterval(3599))
+        #expect(early == AssignmentVersionBlobStore.GarbageCollectionResult(blobsDeleted: 0, bytesFreed: 0))
+        #expect(store.exists(orphan))
+
+        let atEnd = store.collectGarbage(
+            referenced: [], graceSeconds: 3600, now: modified.addingTimeInterval(3600))
+        #expect(atEnd.blobsDeleted == 1)
+        #expect(!store.exists(orphan))
+    }
+
+    /// A stray temp file from an interrupted write has no blob name, and is
+    /// collected after the grace window all the same.
+    @Test func collectionDeletesAStrayTempFileAfterTheGraceWindow() throws {
+        let kept = try store.put(Data("referenced\n".utf8))
+        let shard = URL(fileURLWithPath: try store.path(for: kept)).deletingLastPathComponent()
+        let stray = shard.appendingPathComponent(".tmp-\(UUID().uuidString)")
+        let strayBytes = Data("half a blob".utf8)
+        try strayBytes.write(to: stray)
+
+        let result = store.collectGarbage(
+            referenced: [kept], graceSeconds: 3600, now: Date().addingTimeInterval(86_400))
+
+        #expect(
+            result
+                == AssignmentVersionBlobStore.GarbageCollectionResult(
+                    blobsDeleted: 1, bytesFreed: strayBytes.count))
+        #expect(!FileManager.default.fileExists(atPath: stray.path))
+        #expect(store.exists(kept))
     }
 
     // MARK: - Concurrency

@@ -9,11 +9,16 @@
 // does not know fails loudly instead of returning nothing.
 //
 // Also the pieces around it: the term code, the course code, the match of a
-// group name to a section, and the words for a meeting.
+// group name to a section, the words for a meeting, the fetcher's host check
+// and client, and the bundled intermediate certificate.
 
+import AsyncHTTPClient
 import ChickadeeTestSupport
 import Core
+import Crypto
 import Foundation
+import NIOCore
+import NIOSSL
 import Testing
 
 @testable import APIServer
@@ -200,6 +205,55 @@ import Testing
         #expect(error.description == error.summary)
     }
 
+    /// Only a redesign of the page is a page change. A course without a term
+    /// or with an unreadable code is a fault in the course, which the log
+    /// reports as a warning (hand mutants in batch 90 made each one `true`).
+    @Test func aFaultInTheCourseIsNotAPageChange() {
+        #expect(!UWScheduleError.noTerm.isPageChange)
+        #expect(!UWScheduleError.unreadableCourseCode("LAB-1").isPageChange)
+    }
+
+    /// A time cell that the parser cannot read is a redesign too, so the Groups
+    /// tab shows the same sentence as for a page that changed. It does not say
+    /// that the page could not be read, which points at the network.
+    @Test func anUnreadableTimeIsSummarizedAsAPageChange() {
+        let time = UWScheduleError.unrecognizedTime(cell: "10:30AM Friday", section: "LAB 103")
+        #expect(time.summary == UWScheduleError.unrecognizedPage("x").summary)
+        #expect(time.summary == "UW's Schedule of Classes page has changed, so the stored lab times are kept.")
+        #expect(
+            UWScheduleError.notListed(course: "HLTH 230", termCode: 1271).summary
+                == "UW's Schedule of Classes lists no HLTH 230 in term 1271.")
+    }
+
+    /// The log line is the only place that keeps the detail of a failure. Each
+    /// description adds what the summary leaves out: the step that fixes a
+    /// missing term, the parser's reason, the cell and the section it could
+    /// not read, and that the stored times did not change. Hand mutants in
+    /// batch 90 dropped each detail, or swapped the cell and the section, and
+    /// no test saw it.
+    @Test(arguments: [
+        (
+            UWScheduleError.noTerm,
+            "This course records no term, so its lab times cannot be looked up. Set the term on the course first."
+        ),
+        (
+            .unrecognizedPage("no course table"),
+            "UW's Schedule of Classes page has changed (no course table). The stored lab times are unchanged."
+        ),
+        (
+            .unrecognizedTime(cell: "10:30AM Friday", section: "LAB 103"),
+            "UW's Schedule of Classes lists a time for LAB 103 that Chickadee cannot read (10:30AM Friday). "
+                + "The stored lab times are unchanged."
+        ),
+        (
+            .notListed(course: "HLTH 230", termCode: 1271),
+            "UW's Schedule of Classes lists no HLTH 230 in term 1271. The stored lab times are unchanged."
+        ),
+    ])
+    func theLogDescriptionKeepsTheDetail(_ error: UWScheduleError, _ expected: String) {
+        #expect(error.description == expected)
+    }
+
     // MARK: - Times
 
     /// Printed hour, printed minute, and minutes after midnight.
@@ -329,5 +383,69 @@ import Testing
         await #expect(throws: UWScheduleError.fetchFailed("not a Schedule of Classes address")) {
             try await UWScheduleFetcher.fetch(url: "https://example.com/salook.pl", proxy: nil)
         }
+    }
+
+    /// Each address is refused with the same reason, before any connection.
+    /// The first uses `http`. The second names the host as a user name, so
+    /// its connection would go to 127.0.0.1. The third puts the host name in
+    /// front of another domain.
+    @Test(arguments: [
+        "http://classes.uwaterloo.ca/cgi-bin/cgiwrap/infocour/salook.pl",
+        "https://classes.uwaterloo.ca@127.0.0.1:9/",
+        "https://classes.uwaterloo.ca.invalid/",
+        "",
+    ])
+    func theFetcherRefusesAnAddressThatOnlyLooksLikeTheHost(url: String) async {
+        await #expect(throws: UWScheduleError.fetchFailed("not a Schedule of Classes address")) {
+            try await UWScheduleFetcher.fetch(url: url, proxy: nil)
+        }
+    }
+
+    @Test func theFetcherClientFollowsNoRedirect() throws {
+        let configuration = try UWScheduleFetcher.clientConfiguration(proxy: nil)
+        #expect(
+            String(describing: configuration.redirectConfiguration)
+                == String(describing: HTTPClient.Configuration.RedirectConfiguration.disallow))
+    }
+
+    @Test func theFetcherClientSetsAConnectAndAReadTimeout() throws {
+        let timeout = try UWScheduleFetcher.clientConfiguration(proxy: nil).timeout
+        let connect = try #require(timeout.connect)
+        let read = try #require(timeout.read)
+        #expect(connect > .zero)
+        #expect(connect <= read)
+        #expect(read <= .seconds(60))
+    }
+
+    /// The intermediate is added to the system roots. It does not replace
+    /// them, and verification of the chain and the host name stays on.
+    @Test func theFetcherClientAddsTheIntermediateAndKeepsFullVerification() throws {
+        let tls = try #require(try UWScheduleFetcher.clientConfiguration(proxy: nil).tlsConfiguration)
+        let anchor = try NIOSSLCertificate(bytes: Array(UWScheduleTrustAnchor.pem.utf8), format: .pem)
+        #expect(tls.additionalTrustRoots == [.certificates([anchor])])
+        #expect(tls.trustRoots == TLSConfiguration.makeClientConfiguration().trustRoots)
+        #expect(tls.certificateVerification == .fullVerification)
+    }
+
+    @Test func theFetcherClientUsesTheOutboundProxyOnlyWhenOneIsSet() throws {
+        #expect(try UWScheduleFetcher.clientConfiguration(proxy: nil).proxy == nil)
+        let proxy = try #require(OutboundProxyConfig.parse("http://proxy.example:3128"))
+        let configuration = try UWScheduleFetcher.clientConfiguration(proxy: proxy)
+        #expect(configuration.proxy == .server(host: "proxy.example", port: 3128))
+    }
+
+    // MARK: - The bundled intermediate
+
+    /// The PEM is one certificate, with the SHA-256 fingerprint and the end of
+    /// validity (2029-06-23T00:00:00Z) that the header of
+    /// `UWScheduleTrustAnchor.swift` names. A changed character in the PEM
+    /// changes the fingerprint even when the PEM still parses.
+    @Test func theBundledIntermediateIsTheDocumentedCertificate() throws {
+        let certificates = try NIOSSLCertificate.fromPEMBytes(Array(UWScheduleTrustAnchor.pem.utf8))
+        #expect(certificates.count == 1)
+        let certificate = try #require(certificates.first)
+        let digest = SHA256.hash(data: try certificate.toDERBytes())
+        #expect(lowercaseHex(digest) == "d160e2de4e56cb10b66c1cb0adcb79cf93c78dcd9db30c2018220262c04063f9")
+        #expect(certificate.notValidAfter == 1_876_867_200)
     }
 }

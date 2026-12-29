@@ -183,6 +183,39 @@ func isValidFunctionTarget(_ s: String, language: AssignmentLanguage) -> Bool {
     }
 }
 
+/// Whether `name` can be the variable a `.variableEquality` case checks in
+/// `language`. Java has no free variables, so its name is a qualified
+/// `Class.field`, the same shape as its call targets: the generated test class
+/// reads the field through the student's class, and a bare name does not
+/// compile there. Every other language takes a bare identifier.
+///
+/// `functionName` admits one more Java shape: a bare identifier in `args[0]`
+/// with the qualified name in `functionName`. That is how a Java family had to
+/// be saved before the name moved to `args[0]` (a dot was refused there), and
+/// `javaVariableEqualityName` renders it as before.
+func isValidVariableEqualityName(
+    _ name: String, functionName: String, language: AssignmentLanguage
+) -> Bool {
+    switch language {
+    case .java:
+        if javaQualifiedFunction(name) != nil { return true }
+        return isValidJavaIdentifier(name) && javaQualifiedFunction(functionName) != nil
+    case .python, .r, .lua, .octave, .cpp, .racket:
+        return isValidIdentifier(name, language: language)
+    }
+}
+
+/// What a `.variableEquality` variable name looks like in `language`, for the
+/// save-time refusal.
+func variableEqualityNameExpectation(for language: AssignmentLanguage) -> String {
+    switch language {
+    case .java:
+        return "a qualified Class.field name, e.g. `Solution.threshold`"
+    case .python, .r, .lua, .octave, .cpp, .racket:
+        return "a valid \(identifierKindName(language))"
+    }
+}
+
 /// What a valid target looks like in `language`, for the save-time refusal.
 /// Only the two languages with a non-obvious rule say more than their name.
 func functionTargetExpectation(for language: AssignmentLanguage) -> String {
