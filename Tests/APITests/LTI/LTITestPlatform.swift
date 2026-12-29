@@ -109,3 +109,28 @@ extension LTITestPlatform {
         return try await platformKeys.verify(token, as: Payload.self)
     }
 }
+
+extension LTITestPlatform {
+    /// Runs `body` against a local HTTP server that `routes` configures, then
+    /// shuts the server down. `body` gets the base URL and the server app, so
+    /// a test can use the app's own HTTP client to call the server.
+    static func withLocalServer(
+        routes: (Application) -> Void, _ body: (String, Application) async throws -> Void
+    ) async throws {
+        let server = try await Application.make(Environment(name: "testing", arguments: ["test"]))
+        server.http.server.configuration.hostname = "127.0.0.1"
+        server.http.server.configuration.port = 0
+        routes(server)
+        server.environment.arguments = ["serve"]
+        do {
+            try await server.asyncBoot()
+            try await server.startup()
+            let port = try #require(server.http.server.shared.localAddress?.port)
+            try await body("http://127.0.0.1:\(port)", server)
+        } catch {
+            try await server.asyncShutdown()
+            throw error
+        }
+        try await server.asyncShutdown()
+    }
+}
