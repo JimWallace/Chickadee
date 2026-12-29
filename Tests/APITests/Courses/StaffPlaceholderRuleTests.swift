@@ -60,6 +60,17 @@ import VaporTesting
         return location
     }
 
+    /// Every mode with an SSO login allows a placeholder; local sign-in alone
+    /// does not.
+    @Test(arguments: [(AuthMode.local, false), (.sso, true), (.dual, true)])
+    func placeholderAllowedFollowsTheAuthMode(mode: AuthMode, allowed: Bool) async throws {
+        let app = try await Application.make(.testing)
+        try await withApp(app) { app in
+            app.authMode = mode
+            #expect(app.staffPlaceholderAllowed == allowed)
+        }
+    }
+
     @Test(arguments: Door.allCases)
     func localSignIn_refusesPlaceholder(door: Door) async throws {
         let app = try await makeTestApp(prefix: "chickadee-placeholder-local", authMode: .local)

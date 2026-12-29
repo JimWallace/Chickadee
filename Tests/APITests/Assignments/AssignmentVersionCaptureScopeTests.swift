@@ -20,7 +20,7 @@ import VaporTesting
 
 @testable import APIServer
 
-@Suite(.serialized) final class AssignmentVersionCaptureScopeTests {
+@Suite(.serialized, .timeLimit(.minutes(3))) final class AssignmentVersionCaptureScopeTests {
 
     let app: Application
 
@@ -33,7 +33,7 @@ import VaporTesting
     private func makeSetup() async throws -> APITestSetup {
         let courseID = UUID()
         try await APICourse(
-            id: courseID, code: "VSCOPE\(Int.random(in: 100...999))", name: "Scope",
+            id: courseID, code: "VSCOPE\(UUID().uuidString.prefix(6))", name: "Scope",
             enrollmentMode: .auto
         ).save(on: app.db)
         let setupID = "vscope_\(UUID().uuidString.prefix(8))"
@@ -97,6 +97,77 @@ import VaporTesting
             let history = try await versions(setupID)
             #expect(history.map(\.origin) == [AssignmentVersionOrigin.baseline, "mcp:update_suite"])
             #expect(history.last?.manifest.contains("45") == true)
+        }
+    }
+
+    /// A baseline that cannot be written does not stop the write: the setup is
+    /// still registered, so it is snapshotted once the write succeeds, and
+    /// the failure is logged with the setup it concerns.
+    @Test func beginWithAnUnreadableZipStillRegistersAndLogsTheFailure() async throws {
+        try await withApp(app) { _ in
+            let setup = try await makeSetup()
+            let setupID = try setup.requireID()
+            // Larger than an empty archive, so the snapshot reads it as corrupt.
+            try Data(repeating: 0x41, count: 256).write(to: URL(fileURLWithPath: setup.zipPath))
+            let scope = AssignmentVersionCaptureScope()
+            let log = CapturedLog()
+
+            await scope.begin(
+                setup: setup, testSetupsDirectory: app.testSetupsDirectory, logger: log.logger, on: app.db)
+
+            #expect(!scope.isEmpty)
+            #expect(try await versions(setupID).isEmpty)
+            let warning = try #require(log.single(message: "assignment version baseline failed"))
+            #expect(warning.level == .warning)
+            #expect(warning.metadata["setup"] == setupID)
+            #expect(warning.error?.contains("Could not read setup zip") == true)
+        }
+    }
+
+    /// One entry per setup, however often it is registered, and a drain
+    /// leaves the scope empty.
+    @Test func registerKeepsOneEntryPerSetupAndDrainEmptiesTheScope() async throws {
+        try await withApp(app) { _ in
+            let first = try await makeSetup()
+            let second = try await makeSetup()
+            let scope = AssignmentVersionCaptureScope()
+
+            scope.register(first)
+            scope.register(second)
+            scope.register(first)
+
+            let drained = scope.drain().compactMap(\.id).sorted()
+            #expect(drained == [try first.requireID(), try second.requireID()].sorted())
+            #expect(scope.isEmpty)
+            #expect(scope.drain().isEmpty)
+        }
+    }
+
+    /// Every registered setup is snapshotted, each with the caller's actor.
+    @Test func recordRegisteredSnapshotsEverySetupWithTheActor() async throws {
+        try await withApp(app) { _ in
+            let actor = try await makeTestUser(
+                on: app, username: "vscope-\(UUID().uuidString.prefix(6))")
+            let setups = [try await makeSetup(), try await makeSetup()]
+            let scope = AssignmentVersionCaptureScope()
+            for setup in setups {
+                await scope.begin(
+                    setup: setup, testSetupsDirectory: app.testSetupsDirectory, logger: app.logger, on: app.db)
+                let stored = try #require(try await APITestSetup.find(try setup.requireID(), on: app.db))
+                try await mutateManifest(setup: stored, on: app.db) { $0.timeLimitSeconds = 50 }
+            }
+
+            await scope.recordRegistered(
+                origin: AssignmentVersionOrigin.mcp(tool: "update_suite"), actor: actor,
+                testSetupsDirectory: app.testSetupsDirectory, logger: app.logger, on: app.db)
+
+            for setup in setups {
+                let history = try await versions(try setup.requireID())
+                #expect(history.map(\.origin) == [AssignmentVersionOrigin.baseline, "mcp:update_suite"])
+                let edit = try #require(history.last)
+                #expect(edit.actorUserID == (try actor.requireID()))
+                #expect(edit.actorUsername == actor.username)
+            }
         }
     }
 }

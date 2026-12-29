@@ -42,6 +42,33 @@ import Testing
         #expect(bindAgain == [.stateMismatch, .cancelled, .exchangeFailed, .notInstalled, .organizationInUse])
     }
 
+    /// The page shows each sentence as it is, so each failure keeps its own.
+    @Test(arguments: [
+        (GitHubCourseBindError.unavailable, "Course repositories are not available on this server."),
+        (.invalidOrganization, "Type the organization's GitHub login, for example uwaterloo-cs."),
+        (.stateMismatch, "The GitHub response did not match this session. Bind the organization again."),
+        (.cancelled, "GitHub did not confirm the organization. Bind it again when you are ready."),
+        (.exchangeFailed, "GitHub did not confirm your account. Bind the organization again."),
+        (.notInstalled, "The GitHub App is not installed on that organization. Install it, then bind again."),
+        (.notOwner, "Only an owner of the organization can bind it to a course."),
+        (.githubFailed, "GitHub did not respond. Try again later."),
+        (
+            .unknownTemplate,
+            "That template is not available. Mark the repository as a template on GitHub, or give the App access to it."
+        ),
+        (
+            .templateInUse,
+            "Students have made repositories from this template. It cannot be cleared or changed while they exist."
+        ),
+        (
+            .organizationInUse,
+            "This course has repositories or templates in another organization. Bind that organization again."
+        ),
+    ])
+    func eachFailureShowsItsSentence(_ error: GitHubCourseBindError, _ sentence: String) {
+        #expect(error.message == sentence)
+    }
+
     @Test func theOrganizationRefusalGivesAnExampleLogin() {
         #expect(GitHubCourseBindError.invalidOrganization.message.contains("for example uwaterloo-cs"))
     }

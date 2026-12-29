@@ -81,6 +81,37 @@ import VaporTesting
         }
     }
 
+    /// A body that is not client metadata is refused with the RFC 7591 error
+    /// code, and no client is made.
+    @Test(arguments: ["not json", #"{"client_name":"x"}"#, #"{"redirect_uris":"https://app.example/cb"}"#])
+    func registrationRejectsUnreadableMetadata(_ body: String) async throws {
+        try await withApp(try await makeApp()) { app in
+            let res = try await register(app, body: body)
+            #expect(res.status == .badRequest)
+            #expect(jsonObject(res)?["error"] as? String == "invalid_client_metadata")
+            #expect(try await MCPOAuthClient.query(on: app.db).count() == 0)
+        }
+    }
+
+    /// One client holds at most five redirect URIs: five register, six are
+    /// refused and make no client.
+    @Test func registrationRejectsMoreRedirectURIsThanTheLimit() async throws {
+        try await withApp(try await makeApp()) { app in
+            func body(_ count: Int) -> String {
+                let uris = (1...count).map { #""https://app.example/cb\#($0)""# }.joined(separator: ",")
+                return #"{"client_name":"Many","redirect_uris":[\#(uris)]}"#
+            }
+            let tooMany = try await register(app, body: body(6))
+            #expect(tooMany.status == .badRequest)
+            #expect(jsonObject(tooMany)?["error"] as? String == "invalid_redirect_uri")
+            #expect(try await MCPOAuthClient.query(on: app.db).count() == 0)
+
+            let atLimit = try await register(app, body: body(5))
+            #expect(atLimit.status == .created)
+            #expect(try await MCPOAuthClient.query(on: app.db).count() == 1)
+        }
+    }
+
     @Test func registrationAllowsLocalhostHTTP() async throws {
         try await withApp(try await makeApp()) { app in
             let res = try await register(app, body: #"{"redirect_uris":["http://localhost:7777/cb"]}"#)

@@ -18,9 +18,11 @@
 // delivered or refused, what a page sends, the cooldown and the resolve
 // message through a real sweep, the cap on the recent-firings buffer, the boot
 // stamp that the version-skew grace reads, and the sweep loop that a boot with
-// alerts on starts. No test there makes a network call: a refused page uses a
-// webhook URL whose scheme `WebhookNotifier` rejects before it sends, and a
-// delivered page goes to `WebhookStubClient`.
+// alerts on starts. It also covers the two notifiers on their own: what
+// `WebhookNotifier` accepts and sends, and what `NoopNotifier` logs. No test
+// there makes a network call: a refused page uses a webhook URL whose scheme
+// `WebhookNotifier` rejects before it sends, and a delivered page goes to
+// `WebhookStubClient`.
 
 import Core
 import Fluent
@@ -386,6 +388,27 @@ import VaporTesting
         #expect(HealthRule.queueBackedUp.severity == "warning")
         #expect(HealthRule.errorRateSpike.severity == "warning")
         #expect(HealthRule.editorKernelUnrecoverable.severity == "warning")
+    }
+
+    /// Only the two outages that the running process hides are critical.
+    /// Every other rule is a warning.
+    @Test func onlyTheTwoHiddenOutagesAreCritical() {
+        let critical: Set<HealthRule> = [.databaseUnreachable, .outboundEgressFailing]
+        for rule in HealthRule.allCases {
+            #expect(rule.severity == (critical.contains(rule) ? "critical" : "warning"), "\(rule.rawValue)")
+        }
+    }
+
+    /// The label is what a person reads on the alerts page and in a page's
+    /// `rule_human`, so each rule has its own, and it is words, not the code.
+    @Test func eachRuleHasItsOwnReadableLabel() {
+        let labels = HealthRule.allCases.map(\.humanReadable)
+        #expect(Set(labels).count == labels.count)
+        for rule in HealthRule.allCases {
+            #expect(rule.humanReadable != rule.rawValue)
+            #expect(rule.humanReadable.contains(" "), "\(rule.rawValue)")
+            #expect(rule.humanReadable.first?.isUppercase == true, "\(rule.rawValue)")
+        }
     }
 
     @Test func healthRulePaging() {
@@ -1130,6 +1153,119 @@ import VaporTesting
             #expect(page.details["server_version"] == ChickadeeVersion.current)
             #expect(page.details["server_host"]?.isEmpty == false)
             #expect(page.details["rule_human"] == HealthRule.runnerVersionSkew.humanReadable)
+        }
+    }
+
+    // MARK: - The notifiers
+
+    private func sampleAlert() -> AlertMessage {
+        AlertMessage(
+            rule: HealthRule.diskSpaceLow.rawValue, severity: "warning", firedAt: "2026-12-26T00:00:00Z",
+            resolved: false, summary: "Disk nearly full", details: ["free_gb": "4"],
+            serverURL: "https://chickadee.example.test", text: "Disk nearly full")
+    }
+
+    /// Sends every client request of `app` to a stub that answers `status`.
+    private func stubWebhook(_ app: Application, status: HTTPStatus) -> NIOLockedValueBox<[ClientRequest]> {
+        let requests = NIOLockedValueBox<[ClientRequest]>([])
+        app.clients.use { app in
+            WebhookStubClient(eventLoop: app.eventLoopGroup.next(), status: status, requests: requests)
+        }
+        return requests
+    }
+
+    @Test func aWebhookPagePostsTheAlertAsJSONToTheTrimmedURL() async throws {
+        try await withTestApp { app in
+            let requests = stubWebhook(app, status: .noContent)
+            let alert = sampleAlert()
+
+            try await WebhookNotifier(webhookURL: "  https://hooks.example.test/page \n").send(alert, on: app)
+
+            let sent = requests.withLockedValue { $0 }
+            let request = try #require(sent.first)
+            #expect(sent.count == 1)
+            #expect(request.method == .POST)
+            #expect(request.url.string == "https://hooks.example.test/page")
+            #expect(request.headers.contentType == .json)
+            let body = try JSONDecoder().decode(AlertMessage.self, from: try #require(request.body))
+            #expect(body.rule == alert.rule)
+            #expect(body.text == alert.text)
+            #expect(body.details == alert.details)
+        }
+    }
+
+    /// A webhook may use http or https, and the scheme may be in any case.
+    @Test(arguments: [
+        "http://hooks.example.test/a", "https://hooks.example.test/b",
+        "HTTPS://hooks.example.test/c", "Http://hooks.example.test/d",
+    ])
+    func aWebhookTakesHTTPAndHTTPSInAnyCase(url: String) async throws {
+        try await withTestApp { app in
+            let requests = stubWebhook(app, status: .ok)
+
+            try await WebhookNotifier(webhookURL: url).send(sampleAlert(), on: app)
+
+            #expect(requests.withLockedValue { $0.count } == 1)
+        }
+    }
+
+    /// Any other scheme, or a URL without one, is refused before a request.
+    @Test(arguments: ["ftp://hooks.example.test/a", "file:///etc/passwd", "hooks.example.test/no-scheme"])
+    func aWebhookRefusesAnotherSchemeBeforeAnyRequest(url: String) async throws {
+        try await withTestApp { app in
+            let requests = stubWebhook(app, status: .ok)
+
+            let error = await #expect(throws: WebhookNotifierError.self) {
+                try await WebhookNotifier(webhookURL: url).send(sampleAlert(), on: app)
+            }
+
+            #expect(error?.description == "Invalid webhook URL: \(url)")
+            #expect(requests.withLockedValue { $0.isEmpty })
+        }
+    }
+
+    @Test(arguments: [200, 204, 299])
+    func aWebhookAnswerInThe2xxRangeIsADelivery(code: Int) async throws {
+        try await withTestApp { app in
+            let requests = stubWebhook(app, status: HTTPStatus(statusCode: code))
+
+            try await WebhookNotifier(webhookURL: "https://hooks.example.test/ok").send(sampleAlert(), on: app)
+
+            #expect(requests.withLockedValue { $0.count } == 1)
+        }
+    }
+
+    /// A redirect is not a delivery: the stub answers it, and the page did
+    /// not reach the receiver.
+    @Test(arguments: [199, 302, 404, 500])
+    func aWebhookAnswerOutsideThe2xxRangeIsAFailure(code: Int) async throws {
+        try await withTestApp { app in
+            _ = stubWebhook(app, status: HTTPStatus(statusCode: code))
+
+            let error = await #expect(throws: WebhookNotifierError.self) {
+                try await WebhookNotifier(webhookURL: "https://hooks.example.test/x").send(sampleAlert(), on: app)
+            }
+
+            #expect(error?.description == "Webhook responded with HTTP \(code)")
+        }
+    }
+
+    /// Without a webhook the page is only logged, at info, with the rule, the
+    /// resolved flag and the summary.
+    @Test func withoutAWebhookThePageIsOnlyLogged() async throws {
+        try await withTestApp { app in
+            let log = CapturedLog()
+            app.logger = log.logger
+            let requests = stubWebhook(app, status: .ok)
+
+            try await NoopNotifier().send(sampleAlert(), on: app)
+
+            #expect(requests.withLockedValue { $0.isEmpty })
+            let record = try #require(log.records.first { $0.message == "alert_emitted_noop" })
+            #expect(record.level == .info)
+            #expect(record.metadata["rule"] == HealthRule.diskSpaceLow.rawValue)
+            #expect(record.metadata["resolved"] == "false")
+            #expect(record.metadata["summary"] == "Disk nearly full")
         }
     }
 

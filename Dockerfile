@@ -37,7 +37,7 @@ ARG BINARIES=compile
 ARG RUNNER_BINARIES=compile-runner
 
 # ── Compile from source ─────────────────────────────────────
-FROM swift:6.4-resolute@sha256:10df901a5bd38aaffcf9e321bf7370b7cba12dc1d7c4e878bc79f3b074b79ca7 AS compile-runner
+FROM swift:6.4-resolute@sha256:59c13ac6d7906b5e6ce9a8c2173c561ff8e21b9a0da3273a4953d880b3c89b1e AS compile-runner
 
 WORKDIR /build
 

@@ -129,7 +129,128 @@ private struct CountingLearn: BrightSpaceGrading {
         }
     }
 
+    /// An archived course reads nothing and does not hold the gate: the
+    /// check comes before the reservation.
+    @Test func anArchivedCourseReadsNothingAndHoldsNoGate() async throws {
+        try await withTestApp { app in
+            let b = try await bound("CLM5", on: app)
+            let course = try #require(try await APICourse.find(b.courseID, on: app.db))
+            course.isArchived = true
+            try await course.save(on: app.db)
+            let reads = NIOLockedValueBox(0)
+            let gate = LearnGroupClaimSyncGate()
+            #expect(await run(b, client: CountingLearn(reads: reads), gate: gate, on: app) == 0)
+            #expect(reads.withLockedValue { $0 } == 0)
+            #expect(await gate.reserve(b.courseID, now: Date(), window: 45) == 0, "no run started the window")
+        }
+    }
+
+    @Test func anEmptyOrgUnitReadsNothingFromLearn() async throws {
+        try await withTestApp { app in
+            let b = try await bound("CLM6", orgUnitID: "", on: app)
+            let reads = NIOLockedValueBox(0)
+            #expect(await run(b, client: CountingLearn(reads: reads), on: app) == 0)
+            #expect(reads.withLockedValue { $0 } == 0)
+        }
+    }
+
+    /// A change that lands after the first read of the course and its sets.
+    enum LateChange: CaseIterable, Sendable {
+        case archived, relinked, madeManual
+    }
+
+    /// The run reads the course and its sets again when it starts, because
+    /// the gate's wait may outlast an archive, an unlink or a source change.
+    /// The client resolver runs after the first read, so the change lands
+    /// between the two reads.
+    @Test(arguments: LateChange.allCases)
+    func aChangeBeforeTheRunStartsStopsIt(_ change: LateChange) async throws {
+        try await withTestApp { app in
+            let b = try await bound("CLM7", on: app)
+            let reads = NIOLockedValueBox(0)
+            let synced = await runLearnGroupSyncAfterClaim(
+                courseID: b.courseID, application: app, gate: LearnGroupClaimSyncGate(), window: 45,
+                resolveClient: { course in
+                    switch change {
+                    case .archived:
+                        course.isArchived = true
+                        try await course.save(on: app.db)
+                    case .relinked:
+                        course.brightspaceOrgUnitID = "901"
+                        try await course.save(on: app.db)
+                    case .madeManual:
+                        b.set.sourceRaw = CourseGroupSource.manual.rawValue
+                        try await b.set.save(on: app.db)
+                    }
+                    return CountingLearn(reads: reads)
+                })
+            #expect(synced == 0)
+            #expect(reads.withLockedValue { $0 } == 0)
+        }
+    }
+
     // MARK: - The gate
+
+    /// A run marks its start on the gate, so the next claim waits for the
+    /// window instead of being covered by a run that already happened.
+    @Test func aRunStartsTheWindowOnTheGate() async throws {
+        try await withTestApp { app in
+            let b = try await bound("CLM8", on: app)
+            let gate = LearnGroupClaimSyncGate()
+            #expect(await run(b, client: CountingLearn(reads: NIOLockedValueBox(0)), gate: gate, on: app) == 1)
+            let delay = try #require(
+                await gate.reserve(b.courseID, now: Date(), window: 45), "the run released its reservation")
+            #expect(delay > 0, "the next claim waits for the window that the run started")
+        }
+    }
+
+    /// A claim inside the window waits for the end of the window before it
+    /// reads LEARN.
+    @Test func aClaimInsideTheWindowWaitsForTheWindow() async throws {
+        try await withTestApp { app in
+            let b = try await bound("CLM9", on: app)
+            let gate = LearnGroupClaimSyncGate()
+            await gate.started(b.courseID, at: Date())
+            let reads = NIOLockedValueBox(0)
+            let clock = ContinuousClock()
+            let start = clock.now
+            let synced = await runLearnGroupSyncAfterClaim(
+                courseID: b.courseID, application: app, gate: gate, window: 1,
+                resolveClient: { _ in CountingLearn(reads: reads) })
+            #expect(synced == 1)
+            #expect(clock.now - start >= .milliseconds(500), "the run waited for the window")
+        }
+    }
+
+    /// A run that is cancelled while it waits reads nothing and releases its
+    /// reservation, so a later claim is not covered by a run that never
+    /// starts.
+    @Test func aCancelledWaitReadsNothingAndReleasesTheGate() async throws {
+        try await withTestApp { app in
+            let b = try await bound("CLM10", on: app)
+            let courseID = b.courseID
+            let gate = LearnGroupClaimSyncGate()
+            await gate.started(courseID, at: Date())
+            let reads = NIOLockedValueBox(0)
+            let (resolved, resolvedNow) = AsyncStream<Void>.makeStream()
+            let task = Task {
+                await runLearnGroupSyncAfterClaim(
+                    courseID: courseID, application: app, gate: gate, window: 60,
+                    resolveClient: { _ in
+                        resolvedNow.yield()
+                        return CountingLearn(reads: reads)
+                    })
+            }
+            // The resolver runs after the database reads; from there to the
+            // wait, nothing but the gate is awaited.
+            var events = resolved.makeAsyncIterator()
+            _ = await events.next()
+            task.cancel()
+            #expect(await task.value == 0)
+            #expect(reads.withLockedValue { $0 } == 0)
+            #expect(await gate.reserve(courseID, now: Date(), window: 60) != nil, "the reservation was released")
+        }
+    }
 
     @Test func theGateAllowsOneRunPerWindowAndCoversWaitingClaims() async {
         let gate = LearnGroupClaimSyncGate()

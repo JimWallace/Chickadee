@@ -366,6 +366,22 @@ import VaporTesting
             #expect(html.contains("Single elimination"))
 
             let (csrf, sessionCookie) = try await csrfFields(for: path, cookie: cookie, on: app)
+            // A schedule the form does not offer bounces with the banner and
+            // starts nothing.
+            try await app.asyncTest(
+                .POST, "/instructor/\(assignment.publicID)/tournament/run",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    try req.content.encode(["_csrf": csrf, "schedule": "knockout"], as: .urlEncodedForm)
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    #expect(
+                        res.headers.first(name: .location)
+                            == "/instructor/\(assignment.publicID)/submissions?error=Choose+a+tournament+schedule")
+                })
+            #expect(try await latestTournament(testSetupID: fx.setupID, on: app.db) == nil)
+
             try await app.asyncTest(
                 .POST, "/instructor/\(assignment.publicID)/tournament/run",
                 beforeRequest: { req in

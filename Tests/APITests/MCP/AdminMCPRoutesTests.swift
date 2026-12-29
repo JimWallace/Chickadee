@@ -105,6 +105,29 @@ import VaporTesting
         }
     }
 
+    /// A name that a person already uses is refused after the trim. The
+    /// person keeps their account and role, no service account is made, and
+    /// the page shows the sentence for the refusal.
+    @Test func createRejectsAUsernameAlreadyInUse() async throws {
+        let (app, _) = try await makeAdminApp(mcpEnabled: false)
+        try await withApp(app) { app in
+            var cookie = try await loginUser(
+                username: "mcp_admin", password: "testpassword", role: "admin", on: app)
+            let person = try await makeTestUser(on: app, username: "taken_name", role: "student")
+            let res = try await adminCSRFPost(
+                app, to: "/admin/mcp/accounts", cookie: &cookie, fields: ["username": "  taken_name "])
+            #expect(res.status == .seeOther)
+            let location = try #require(res.headers.first(name: .location))
+            #expect(location.contains("error=username_taken"))
+            #expect(try await APIUser.query(on: app.db).filter(\.$role == "mcp").count() == 0)
+            let after = try #require(try await APIUser.find(try person.requireID(), on: app.db))
+            #expect(after.role == "student")
+
+            let html = try await getHTML(location, cookie: cookie, on: app)
+            #expect(html.contains("That username is already in use."))
+        }
+    }
+
     @Test func mintTokenShowsTokenThatValidates() async throws {
         let (app, authority) = try await makeAdminApp(mcpEnabled: true)
         try await withApp(app) { app in

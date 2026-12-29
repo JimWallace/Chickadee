@@ -209,6 +209,30 @@ import VaporTesting
         }
     }
 
+    /// The page offers a composite no leaderboard toggle, so only a crafted
+    /// post asks to show it. That post comes back with the projector-only
+    /// sentence, and the board stays hidden.
+    @Test func aCraftedPostToShowTheLeaderboardIsRefused() async throws {
+        try await withTestApp { app in
+            let instructorCookie = try await staff(on: app)
+            try await wrInsertSetup(id: "setup_cc7", manifest: try compositeManifest(), on: app)
+            let assignment = try await wrInsertAssignment(
+                testSetupID: "setup_cc7", title: "Class GPU", isOpen: true, on: app)
+            let editPath = "/instructor/\(assignment.publicID)/edit"
+            let (csrf, cookie) = try await csrfFields(for: editPath, cookie: instructorCookie, on: app)
+
+            let location = try await post(
+                ["visibility": "visible"], to: "/instructor/\(assignment.publicID)/activity",
+                csrf: csrf, cookie: cookie, on: app)
+            #expect(location.hasPrefix(editPath + "?error="))
+            #expect(
+                location.removingPercentEncoding?.contains(ActivityAuthoring.compositeLeaderboardHiddenMessage) == true)
+            let activity = try #require(try await stored("setup_cc7", on: app))
+            #expect(activity.leaderboardVisibility == .hidden)
+            #expect(activity.composite == .starter)
+        }
+    }
+
     /// Once a student has submitted, the structural inputs render disabled,
     /// and a disabled input is not posted: the endpoint keeps the stored
     /// structure and saves the display settings.

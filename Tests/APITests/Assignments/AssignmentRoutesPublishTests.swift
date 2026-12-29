@@ -149,6 +149,39 @@ import VaporTesting
         }
     }
 
+    /// A name that is only whitespace goes back to the new-assignment form
+    /// with the reason and an empty name field, and creates no assignment.
+    @Test func saveNewAssignmentRefusesABlankName() async throws {
+        try await withTestApp { app in
+            _ = try await app.testCourseID(enrollmentMode: .auto)
+            let cookie = try await arLoginAsInstructor(on: app)
+            let (csrf, sessionCookie) = try await csrfFields(for: "/instructor/new", cookie: cookie, on: app)
+            let boundary = "Boundary-New-BlankName"
+            let notebook = #"{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[]}"#
+
+            try await app.asyncTest(
+                .POST, "/instructor/new/save",
+                beforeRequest: { req in
+                    req.headers.add(name: .cookie, value: sessionCookie)
+                    req.headers.contentType = HTTPMediaType(
+                        type: "multipart", subType: "form-data", parameters: ["boundary": boundary])
+                    req.body = .init(
+                        buffer: arMultipartAssignmentBody(
+                            boundary: boundary, csrf: csrf, assignmentName: "   ",
+                            assignmentNotebook: notebook, solutionNotebook: notebook))
+                },
+                afterResponse: { res in
+                    #expect(res.status == .seeOther)
+                    let location = res.headers.first(name: .location) ?? ""
+                    #expect(location.hasPrefix("/instructor/new?"), "got: \(location)")
+                    #expect(location.contains("assignmentName=&"), "the blank name comes back empty; got: \(location)")
+                    #expect(location.removingPercentEncoding?.contains("error=Assignment name is required") == true)
+                })
+
+            #expect(try await APIAssignment.query(on: app.db).count() == 0)
+        }
+    }
+
     @Test func saveNewAssignmentPreservesMultipleUploadedSuiteFiles() async throws {
         try await withTestApp { app in
             _ = try await app.testCourseID(enrollmentMode: .auto)

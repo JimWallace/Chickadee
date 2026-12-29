@@ -24,6 +24,22 @@ import Testing
         #expect(form.yearOptions.filter(\.selected).map(\.value) == ["2027"])
     }
 
+    @Test func aFormKeepsEachValueItWasGiven() {
+        let form = CourseFieldsContext(
+            idPrefix: "clone-", code: "CS1", name: "One", term: nil, error: "Pick a term.", autofocus: true)
+        #expect(form.idPrefix == "clone-")
+        #expect(form.code == "CS1")
+        #expect(form.name == "One")
+        #expect(form.error == "Pick a term.")
+        #expect(form.autofocus)
+    }
+
+    @Test func aFormShowsNoRefusalAndTakesNoFocusByDefault() {
+        let form = CourseFieldsContext(idPrefix: "x", code: "CS1", name: "One", term: nil)
+        #expect(form.error == nil)
+        #expect(!form.autofocus)
+    }
+
     @Test(arguments: CourseFormError.allCases)
     func eachCourseFormErrorHasAMessage(_ error: CourseFormError) {
         #expect(CourseFormError.message(forQuery: error.rawValue) == error.message)

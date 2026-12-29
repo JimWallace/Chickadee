@@ -73,6 +73,18 @@ import VaporTesting
         }
     }
 
+    /// Hands the rest of the chain a new request, marked "replaced", instead
+    /// of the one it was given.
+    private struct Replacer: AsyncMiddleware {
+        func respond(to request: Request, chainingTo next: any AsyncResponder) async throws -> Response {
+            let replacement = Request(
+                application: request.application, method: request.method, url: request.url,
+                on: request.eventLoop)
+            AsyncMiddlewareGroupTests.record("replaced", on: replacement)
+            return try await next.respond(to: replacement)
+        }
+    }
+
     /// An app whose `/run` route sits behind `middleware`, either grouped or
     /// registered one by one, and records "handler" when it runs.
     private func makeApp(_ middleware: [any AsyncMiddleware], grouped: Bool) async throws -> Application {
@@ -124,6 +136,16 @@ import VaporTesting
         let grouped = try await trace(of: members, grouped: true)
         #expect(grouped.0 == .imATeapot)
         #expect(grouped.1 == "a> throw caught <a")
+        let separate = try await trace(of: members, grouped: false)
+        #expect(grouped.0 == separate.0)
+        #expect(grouped.1 == separate.1)
+    }
+
+    @Test func theRequestAMemberPassesOnIsTheOneTheLaterMembersAndTheHandlerGet() async throws {
+        let members: [any AsyncMiddleware] = [Replacer(), Recorder(name: "b")]
+        let grouped = try await trace(of: members, grouped: true)
+        #expect(grouped.0 == .ok)
+        #expect(grouped.1 == "replaced b> handler <b")
         let separate = try await trace(of: members, grouped: false)
         #expect(grouped.0 == separate.0)
         #expect(grouped.1 == separate.1)

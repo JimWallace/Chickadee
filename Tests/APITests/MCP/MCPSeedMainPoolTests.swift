@@ -23,6 +23,12 @@ import Vapor
 
     private let manifestWithRoom = TestManifests.emptySuite
 
+    /// A Python manifest with the section `sec1`, so a section save gets past
+    /// the language and section checks and reaches the seed step.
+    private let manifestWithSection = #"""
+        {"schemaVersion":1,"language":"python","languageDeclared":true,"testSuites":[],"timeLimitSeconds":10,"sections":[{"id":"sec1","name":"Part A"}]}
+        """#
+
     /// A second, unmigrated database (an empty schema) with NO
     /// `assignment_personalization_seeds` table — stands in for the
     /// least-privilege `.mcp` pool, where that table is unreachable. Caller owns
@@ -48,13 +54,15 @@ import Vapor
                 let course = try await makeTestCourse(on: app, code: "CS246", name: "OOP")
                 let courseID = try course.requireID()
                 let tester = try await makeTestUser(on: app, username: "tester", role: "instructor")
+                // A declared language, so the save gets past the language
+                // check and reaches the seed step.
                 try await makeTestSetup(
-                    on: app, id: "setup_seed", courseID: courseID, manifest: manifestWithRoom)
+                    on: app, id: "setup_seed", courseID: courseID, manifest: TestManifests.pythonDeclaredEmpty)
                 let assignment = try await makeTestAssignment(
                     on: app, testSetupID: "setup_seed", courseID: courseID, title: "Lab")
                 let setup = try #require(try await APITestSetup.find("setup_seed", on: app.db))
 
-                await #expect(throws: (any Error).self) {
+                await #expect {
                     _ = try await GlobalInputsService.apply(
                         setup: setup,
                         assignment: assignment,
@@ -64,6 +72,11 @@ import Vapor
                             expressions: [PersonalizationExpression(name: "x", expression: "seed % 2")]),
                         testSetupsDirectory: app.testSetupsDirectory,
                         pools: .init(content: app.db, seed: seedlessApp.db))
+                } throws: { error in
+                    // The seed step must be what failed, not an earlier
+                    // validation refusal that never reaches the seed.
+                    guard case AppError.unprocessable = error else { return true }
+                    return false
                 }
 
                 let leaked = try await APIAssignmentPersonalizationSeed.query(on: app.db).count()
@@ -83,12 +96,12 @@ import Vapor
                 let courseID = try course.requireID()
                 let tester = try await makeTestUser(on: app, username: "tester", role: "instructor")
                 try await makeTestSetup(
-                    on: app, id: "setup_seed", courseID: courseID, manifest: manifestWithRoom)
+                    on: app, id: "setup_seed", courseID: courseID, manifest: manifestWithSection)
                 let assignment = try await makeTestAssignment(
                     on: app, testSetupID: "setup_seed", courseID: courseID, title: "Lab")
                 let setup = try #require(try await APITestSetup.find("setup_seed", on: app.db))
 
-                await #expect(throws: (any Error).self) {
+                await #expect {
                     try await SectionInputsService.apply(
                         setup: setup,
                         sectionID: "sec1",
@@ -102,6 +115,11 @@ import Vapor
                             testSetupsDirectory: app.testSetupsDirectory),
                         on: app.db,
                         seedDB: seedlessApp.db)
+                } throws: { error in
+                    // The seed step must be what failed, not an earlier
+                    // validation refusal that never reaches the seed.
+                    guard case AppError.unprocessable = error else { return true }
+                    return false
                 }
 
                 let leaked = try await APIAssignmentPersonalizationSeed.query(on: app.db).count()

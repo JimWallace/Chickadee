@@ -13,7 +13,9 @@ import VaporTesting
 ///   1. the flag is injected into both the root and per-app configs;
 ///   2. an existing value is never overwritten;
 ///   3. a config without `jupyter-config-data` (or a non-config path) falls
-///      through to the static file untouched — never a 500.
+///      through to the static file untouched — never a 500;
+///   4. only a GET of a `jupyter-lite.json` under `/jupyterlite/`, with no
+///      `..` in the path, is rewritten.
 @Suite final class JupyterLiteConfigFlagMiddlewareTests {
     private let publicDir: String
     private let tempRoot: String
@@ -42,6 +44,11 @@ import VaporTesting
                 "jupyterlite/sw/jupyter-lite.json",
                 #"{"jupyter-config-data":{"disabledExtensions":["@jupyterlite/application-extension:service-worker-manager"]}}"#
             ),
+            (
+                "jupyterlite/sw-exposed/jupyter-lite.json",
+                #"{"jupyter-config-data":{"exposeAppInBrowser":"true","disabledExtensions":["@jupyterlite/application-extension:service-worker-manager","other:extension"]}}"#
+            ),
+            ("outside/jupyter-lite.json", #"{"jupyter-config-data":{"appName":"Outside"}}"#),
         ]
         for (relativePath, contents) in fixtures {
             let absolute = publicDir + relativePath
@@ -54,9 +61,9 @@ import VaporTesting
 
     deinit { try? FileManager.default.removeItem(atPath: tempRoot) }
 
-    private func makeApp() async throws -> Application {
+    private func makeApp(middlewareDirectory: String? = nil) async throws -> Application {
         let app = try await Application.make(.testing)
-        app.middleware.use(JupyterLiteConfigFlagMiddleware(publicDirectory: publicDir))
+        app.middleware.use(JupyterLiteConfigFlagMiddleware(publicDirectory: middlewareDirectory ?? publicDir))
         app.middleware.use(FileMiddleware(publicDirectory: publicDir))
         return app
     }
@@ -117,6 +124,72 @@ import VaporTesting
         }
     }
 
+    @Test func theRewrittenConfigIsJSONThatNoCacheKeeps() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.GET, "/jupyterlite/jupyter-lite.json") { res async in
+                #expect(res.status == .ok)
+                #expect(res.headers.contentType == .json)
+                #expect(res.headers.first(name: "Cache-Control") == "no-cache")
+            }
+        }
+    }
+
+    @Test func aPublicDirectoryWithoutATrailingSlashStillResolves() async throws {
+        let unslashed = String(publicDir.dropLast())
+        try await withApp(try await makeApp(middlewareDirectory: unslashed)) { app in
+            try await app.asyncTest(.GET, "/jupyterlite/jupyter-lite.json") { res async in
+                #expect(res.status == .ok)
+                #expect(self.configData(res)["exposeAppInBrowser"] as? String == "true")
+            }
+        }
+    }
+
+    @Test func onlyAGetRequestIsRewritten() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.POST, "/jupyterlite/jupyter-lite.json") { res async in
+                // The static-file middleware serves the file as it is on disk.
+                #expect(res.status == .ok)
+                #expect(res.body.string.contains("exposeAppInBrowser") == false)
+            }
+        }
+    }
+
+    @Test func aConfigOutsideJupyterLiteIsNotRewritten() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.GET, "/outside/jupyter-lite.json") { res async in
+                #expect(res.status == .ok)
+                #expect(res.body.string.contains("Outside"))
+                #expect(res.body.string.contains("exposeAppInBrowser") == false)
+            }
+        }
+    }
+
+    /// A path with `..` in it is never read by the middleware: the
+    /// static-file middleware refuses it.
+    @Test func aPathWithADotDotSegmentIsNotRewritten() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(.GET, "/jupyterlite/notebooks/../jupyter-lite.json") { res async in
+                #expect(res.status != .ok)
+                #expect(res.body.string.contains("exposeAppInBrowser") == false)
+            }
+        }
+    }
+
+    /// With the server drive off, the exposeAppInBrowser flag alone still
+    /// makes the middleware serve the rewritten config.
+    @Test func theFlagIsInjectedWhenTheServerDriveIsOff() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(
+                .GET, "/jupyterlite/jupyter-lite.json", headers: ["Cookie": "ck_server_drive=0"]
+            ) { res async in
+                #expect(res.status == .ok)
+                let cfg = self.configData(res)
+                #expect(cfg["exposeAppInBrowser"] as? String == "true")
+                #expect(cfg[JupyterLiteConfigFlagMiddleware.serverDriveOption] == nil)
+            }
+        }
+    }
+
     // MARK: - WebKit re-enables the service worker (its comlink kernel needs it)
 
     private static let safariUA =
@@ -153,6 +226,22 @@ import VaporTesting
                 #expect(
                     disabled.contains(JupyterLiteConfigFlagMiddleware.serviceWorkerManagerExtension),
                     "Chrome keeps the SAB-only path — the SW manager stays disabled")
+            }
+        }
+    }
+
+    /// WebKit with the server drive off and the flag already set: the removal
+    /// of the SW manager alone makes the middleware serve the rewritten
+    /// config, and every other disabled extension stays disabled.
+    @Test func webKitRemovesOnlyTheServiceWorkerManager() async throws {
+        try await withApp(try await makeApp()) { app in
+            try await app.asyncTest(
+                .GET, "/jupyterlite/sw-exposed/jupyter-lite.json",
+                headers: ["User-Agent": Self.safariUA, "Cookie": "ck_server_drive=0"]
+            ) { res async in
+                #expect(res.status == .ok)
+                let disabled = self.configData(res)["disabledExtensions"] as? [String] ?? []
+                #expect(disabled == ["other:extension"])
             }
         }
     }

@@ -166,7 +166,19 @@ jobs:
           # red first (issue #1542). `native` is deprecated and warns; drop the
           # flag here and in the export step once the default engine maps
           # every module.
-          run_tests() { swift test --enable-code-coverage --build-system native --xunit-output "${RUNNER_TEMP}/xunit/all-targets.xml"; }
+          #
+          # -instrprof-atomic-counter-update-all makes each coverage counter
+          # increment atomic. Without it, tests that run the same code on
+          # parallel threads lose increments, and llvm-cov then computes
+          # wrong counts for regions whose count is an expression (A - B):
+          # run 51071952557 showed 2^64-1 (a negative count) on
+          # RunnerCore/JSONLite.swift:80-81 and Views/Pages/SubmitPage.swift:86-88,
+          # and 0 on JSONLite.swift:127, a line that a test reaches. The
+          # steward reads this report to find coverage gaps, so the counts
+          # must be exact. Measured on Swift 6.4.2 with JSONLite under eight
+          # parallel tests: non-atomic counts were wrong by up to 17 %, atomic
+          # counts were exact.
+          run_tests() { swift test --enable-code-coverage --build-system native -Xswiftc -Xllvm -Xswiftc -instrprof-atomic-counter-update-all --xunit-output "${RUNNER_TEMP}/xunit/all-targets.xml"; }
           if run_tests; then
             exit 0
           fi

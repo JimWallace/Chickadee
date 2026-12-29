@@ -45,6 +45,52 @@ import VaporTesting
         #expect(await work.runningCount == 0)
     }
 
+    /// The drain cancels the work: it does not only wait for it to end.
+    @Test func drainCancelsTheWorkItWaitsFor() async {
+        let work = BackgroundWork()
+        let sawCancellation = Mutex(false)
+        let (entered, enteredContinuation) = AsyncStream<Void>.makeStream()
+
+        await work.start {
+            enteredContinuation.yield()
+            try? await Task.sleep(for: .seconds(30))
+            sawCancellation.withLock { $0 = Task.isCancelled }
+        }
+        for await _ in entered { break }
+        await work.drain()
+
+        #expect(sawCancellation.withLock { $0 })
+    }
+
+    /// The drain refuses new work from its start, not only after the running
+    /// work has ended.
+    @Test func nothingStartsWhileTheDrainWaits() async {
+        let work = BackgroundWork()
+        let (cancelled, cancelledContinuation) = AsyncStream<Void>.makeStream()
+        let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+
+        await work.start {
+            await withTaskCancellationHandler {
+                // An unstructured task does not see the cancellation, so this
+                // work ends only when the test releases it.
+                await Task { for await _ in release {} }.value
+            } onCancel: {
+                cancelledContinuation.yield()
+            }
+        }
+        let drain = Task { await work.drain() }
+        for await _ in cancelled { break }
+        let ran = Mutex(false)
+
+        let started = await work.start { ran.withLock { $0 = true } }
+        releaseContinuation.finish()
+        await drain.value
+
+        #expect(!started)
+        #expect(!ran.withLock { $0 })
+        #expect(await work.runningCount == 0)
+    }
+
     /// Work started after the drain began would outlive the drain.
     @Test func nothingStartsOnceTheDrainHasBegun() async {
         let work = BackgroundWork()
@@ -127,6 +173,16 @@ import VaporTesting
         #expect(finished.withLock { $0 })
         #expect(databaseAnswered.withLock { $0 })
         #expect(await work.runningCount == 0)
+    }
+
+    /// `bootstrapAppServices` sets the owner. The app must keep that owner,
+    /// because the drain at shutdown reads it back.
+    @Test func theOwnerSetAtBootIsTheOneTheAppKeeps() async throws {
+        try await withApp(app) { app in
+            let owner = BackgroundWork()
+            app.backgroundWork = owner
+            #expect(app.backgroundWork === owner)
+        }
     }
 
     @Test func aManualSweepDoesNotRunOnAnotherInstancesLease() async throws {
