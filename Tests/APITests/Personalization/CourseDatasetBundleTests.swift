@@ -245,6 +245,195 @@ import VaporTesting
         }
     }
 
+    /// Each other refusal of a library that cannot be stored, also before
+    /// any row is written: no version, a version number below 1, a version
+    /// over the size limit, a bad slug and a bad name.
+    @Test func aBundledLibraryThatCannotBeStoredIsRefusedByName() async throws {
+        try await withApp(app) { app in
+            let courseID = try await makeTestCourse(on: app, code: "BDI5").requireID()
+            let bytes = Data(pool.utf8)
+            let limit = CourseDatasetService.maxVersionBytes
+            func version(_ number: Int, sizeBytes: Int? = nil) -> BundledDatasetVersion {
+                BundledDatasetVersion(
+                    version: number, filename: "cases.csv", sha256: sha256HexDigest(bytes),
+                    sizeBytes: sizeBytes ?? bytes.count, rowCount: 5, columns: [], note: nil)
+            }
+            func dataset(
+                slug: String = "ward-cases", name: String = "Ward cases", _ versions: [BundledDatasetVersion]
+            ) -> BundledDataset {
+                BundledDataset(
+                    slug: slug, name: name, description: nil, provenance: nil, licence: nil, isPublished: false,
+                    currentVersion: 1, versions: versions)
+            }
+            let blobs = AssignmentVersionBlobStore(testSetupsDirectory: app.testSetupsDirectory)
+            for (library, error) in [
+                ([dataset([])], CourseDatasetError.bundledDatasetEmpty("ward-cases")),
+                ([dataset([version(0)])], CourseDatasetError.bundledVersionNumbers("ward-cases")),
+                (
+                    [dataset([version(1), version(2, sizeBytes: limit + 1)])],
+                    CourseDatasetError.tooLarge(sizeBytes: limit + 1, limitBytes: limit)
+                ),
+                ([dataset(slug: "Ward Cases", [version(1)])], CourseDatasetError.invalidSlug("Ward Cases")),
+                ([dataset(name: "  ", [version(1)])], CourseDatasetError.invalidName),
+            ] {
+                await #expect(throws: error) {
+                    try await CourseDatasetService.importBundledLibrary(
+                        library, courseID: courseID, bytes: { _ in bytes }, blobs: blobs, on: app.db)
+                }
+            }
+            #expect(try await CourseDatasetService.list(courseID: courseID, on: app.db).isEmpty)
+        }
+    }
+
+    /// A version's bytes must have the size the bundle names, as well as
+    /// the hash.
+    @Test func aBundledVersionOfAnotherSizeIsRefused() async throws {
+        try await withApp(app) { app in
+            let courseID = try await makeTestCourse(on: app, code: "BDI6").requireID()
+            let bytes = Data(pool.utf8)
+            let bundled = BundledDataset(
+                slug: "ward-cases", name: "Ward cases", description: nil, provenance: nil, licence: nil,
+                isPublished: false, currentVersion: 1,
+                versions: [
+                    BundledDatasetVersion(
+                        version: 1, filename: "cases.csv", sha256: sha256HexDigest(bytes),
+                        sizeBytes: bytes.count + 1, rowCount: 5, columns: [], note: nil)
+                ])
+            let blobs = AssignmentVersionBlobStore(testSetupsDirectory: app.testSetupsDirectory)
+            await #expect(throws: CourseDatasetError.bundledVersionMismatch(slug: "ward-cases", version: 1)) {
+                try await CourseDatasetService.importBundledLibrary(
+                    [bundled], courseID: courseID, bytes: { _ in bytes }, blobs: blobs, on: app.db)
+            }
+            #expect(try await CourseDatasetService.list(courseID: courseID, on: app.db).isEmpty)
+        }
+    }
+
+    /// A version of exactly the size limit is stored.
+    @Test func aBundledVersionAtTheSizeLimitIsStored() async throws {
+        try await withApp(app) { app in
+            let courseID = try await makeTestCourse(on: app, code: "BDI7").requireID()
+            let bytes = Data(repeating: UInt8(ascii: "a"), count: CourseDatasetService.maxVersionBytes)
+            let bundled = BundledDataset(
+                slug: "big", name: "Big", description: nil, provenance: nil, licence: nil, isPublished: false,
+                currentVersion: 1,
+                versions: [
+                    BundledDatasetVersion(
+                        version: 1, filename: "big.csv", sha256: sha256HexDigest(bytes), sizeBytes: bytes.count,
+                        rowCount: 1, columns: [], note: nil)
+                ])
+            let blobs = AssignmentVersionBlobStore(testSetupsDirectory: app.testSetupsDirectory)
+            #expect(
+                try await CourseDatasetService.importBundledLibrary(
+                    [bundled], courseID: courseID, bytes: { _ in bytes }, blobs: blobs, on: app.db) == 1)
+            let stored = try #require(try await CourseDatasetService.find(courseID: courseID, slug: "big", on: app.db))
+            #expect(try await CourseDatasetService.versions(of: stored, on: app.db).map(\.sizeBytes) == [bytes.count])
+        }
+    }
+
+    /// The bundle carries every field of the library, and an import stores
+    /// each one again, with the bytes in the import's blob store. The import
+    /// trims the prose, takes the newest bundled version as the current one
+    /// and refuses a version filename that is not a bare `.csv` name.
+    @Test func aBundledLibraryRoundTripsEveryField() async throws {
+        try await withApp(app) { app in
+            let sourceID = try await makeTestCourse(on: app, code: "BDR1").requireID()
+            let sourceBlobs = AssignmentVersionBlobStore(testSetupsDirectory: app.testSetupsDirectory)
+            let dataset = try await CourseDatasetService.create(
+                courseID: sourceID,
+                dataset: .init(
+                    name: "Ward cases", slug: "ward-cases", description: "Admissions by ward",
+                    provenance: "Hospital extract", licence: "Course use only"),
+                upload: .init(filename: "cases.csv", bytes: Data(pool.utf8), note: "First cut"), blobs: sourceBlobs,
+                on: app.db
+            ).dataset
+            try await CourseDatasetService.setPublished(dataset, true, on: app.db)
+            _ = try await CourseDatasetService.addVersion(
+                to: dataset, upload: .init(filename: "wards.csv", bytes: Data(newerPool.utf8)), blobs: sourceBlobs,
+                on: app.db)
+            let sourceVersions = try await CourseDatasetService.versions(of: dataset, on: app.db)
+
+            let bundled = try #require(
+                try await CourseDatasetService.bundledLibrary(courseID: sourceID, on: app.db).first)
+            #expect(bundled.slug == "ward-cases")
+            #expect(bundled.name == "Ward cases")
+            #expect(bundled.description == "Admissions by ward")
+            #expect(bundled.provenance == "Hospital extract")
+            #expect(bundled.licence == "Course use only")
+            #expect(bundled.isPublished)
+            #expect(bundled.currentVersion == 2)
+            #expect(bundled.format == .csv)
+            #expect(bundled.versions.map(\.version) == [1, 2])
+            #expect(bundled.versions.map(\.filename) == ["cases.csv", "wards.csv"])
+            #expect(bundled.versions.map(\.sha256) == sourceVersions.map(\.sha256))
+            #expect(bundled.versions.map(\.sizeBytes) == [pool.utf8.count, newerPool.utf8.count])
+            #expect(bundled.versions.map(\.rowCount) == [5, 3])
+            #expect(bundled.versions.map(\.columns) == sourceVersions.map(\.columns))
+            #expect(bundled.versions.map(\.note) == ["First cut", nil])
+
+            // The import's own blob store, so the bytes it holds are the ones
+            // the import wrote.
+            let importDirectory =
+                FileManager.default.temporaryDirectory
+                .appendingPathComponent("bd-blobs-\(UUID().uuidString)", isDirectory: true).path + "/"
+            defer { try? FileManager.default.removeItem(atPath: importDirectory) }
+            let importBlobs = AssignmentVersionBlobStore(testSetupsDirectory: importDirectory)
+            let bytesByHash = [
+                sha256HexDigest(Data(pool.utf8)): Data(pool.utf8),
+                sha256HexDigest(Data(newerPool.utf8)): Data(newerPool.utf8),
+            ]
+            let padded = BundledDataset(
+                slug: " ward-cases ", name: " Ward cases ", description: "  Admissions by ward\n",
+                provenance: " Hospital extract ", licence: " ", isPublished: bundled.isPublished, currentVersion: 1,
+                versions: bundled.versions.map {
+                    BundledDatasetVersion(
+                        version: $0.version, filename: $0.filename, sha256: $0.sha256, sizeBytes: $0.sizeBytes,
+                        rowCount: $0.rowCount, columns: $0.columns, note: $0.note.map { "  \($0) " })
+                })
+            let targetID = try await makeTestCourse(on: app, code: "BDR2").requireID()
+            #expect(
+                try await CourseDatasetService.importBundledLibrary(
+                    [padded], courseID: targetID, bytes: { bytesByHash[$0.sha256] ?? Data() }, blobs: importBlobs,
+                    on: app.db) == 1)
+
+            let imported = try #require(
+                try await CourseDatasetService.find(courseID: targetID, slug: "ward-cases", on: app.db))
+            #expect(imported.name == "Ward cases")
+            #expect(imported.datasetDescription == "Admissions by ward")
+            #expect(imported.provenance == "Hospital extract")
+            #expect(imported.licence == nil)
+            #expect(imported.isPublished)
+            #expect(imported.currentVersion == 2)
+            #expect(imported.format == .csv)
+            let importedVersions = try await CourseDatasetService.versions(of: imported, on: app.db)
+            #expect(importedVersions.map(\.version) == [1, 2])
+            #expect(importedVersions.map(\.filename) == ["cases.csv", "wards.csv"])
+            #expect(importedVersions.map(\.sha256) == sourceVersions.map(\.sha256))
+            #expect(importedVersions.map(\.sizeBytes) == [pool.utf8.count, newerPool.utf8.count])
+            #expect(importedVersions.map(\.rowCount) == [5, 3])
+            #expect(importedVersions.map(\.columns) == sourceVersions.map(\.columns))
+            #expect(importedVersions.map(\.note) == ["First cut", nil])
+            for hash in sourceVersions.map(\.sha256) { #expect(importBlobs.exists(hash)) }
+
+            // The filename is checked as the rows are written, so this refusal
+            // comes after the dataset row. The bundle import runs in a
+            // transaction, which takes that row back; this direct call runs in
+            // none, so the test checks only the refusal.
+            let badFilename = BundledDataset(
+                slug: "other", name: "Other", description: nil, provenance: nil, licence: nil, isPublished: false,
+                currentVersion: 1,
+                versions: [
+                    BundledDatasetVersion(
+                        version: 1, filename: "../cases.csv", sha256: sha256HexDigest(Data(pool.utf8)),
+                        sizeBytes: pool.utf8.count, rowCount: 5, columns: [], note: nil)
+                ])
+            await #expect(throws: CourseDatasetError.invalidFilename("../cases.csv")) {
+                try await CourseDatasetService.importBundledLibrary(
+                    [badFilename], courseID: targetID, bytes: { bytesByHash[$0.sha256] ?? Data() }, blobs: importBlobs,
+                    on: app.db)
+            }
+        }
+    }
+
     @Test func anImportRefusesAMissingDatasetFile() async throws {
         try await withApp(app) { app in
             let cookie = try await loginAsAdmin("bd_admin", on: app)

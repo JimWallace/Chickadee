@@ -135,6 +135,50 @@ import Testing
         #expect(try Self.listedNames(response) == ["crash", "echo", "refuse", "write"])
     }
 
+    /// A tools/list entry carries each field the tool has, and no key for an
+    /// output schema or annotations that the tool does not have.
+    @Test func aToolsListEntryCarriesEveryFieldTheToolHas() {
+        let full = AnyMCPTool<StubSurface>(
+            name: "full", title: "Full tool", description: "Has every field.",
+            inputSchema: .object(["type": .string("object")]),
+            outputSchema: .object(["type": .string("array")]),
+            annotations: MCPToolAnnotations(readOnlyHint: true), requiredScopes: [.read],
+            traits: MCPNoToolTraits(), invoke: { arguments, _ in arguments })
+        let bare = Self.stubTool("bare") { arguments, _ in arguments }
+        #expect(
+            mcpToolsListEntries([full, bare]) == [
+                .object([
+                    "name": .string("full"),
+                    "title": .string("Full tool"),
+                    "description": .string("Has every field."),
+                    "inputSchema": .object(["type": .string("object")]),
+                    "outputSchema": .object(["type": .string("array")]),
+                    "annotations": .object(["readOnlyHint": .bool(true)]),
+                ]),
+                .object([
+                    "name": .string("bare"),
+                    "title": .string("bare"),
+                    "description": .string("A stub tool."),
+                    "inputSchema": .object([:]),
+                ]),
+            ])
+    }
+
+    /// The success envelope gives the output twice: as JSON text in a
+    /// `content` block, for a client that reads only text, and as
+    /// `structuredContent`. The other tests in this file compare against this function,
+    /// so only this test pins its shape.
+    @Test func aSuccessResultCarriesTheOutputAsTextAndAsStructuredContent() {
+        let output: JSONValue = .object(["count": .int(3)])
+        #expect(
+            mcpToolSuccessResult(output)
+                == .object([
+                    "content": .array([.object(["type": .string("text"), "text": .string(#"{"count":3}"#)])]),
+                    "structuredContent": output,
+                    "isError": .bool(false),
+                ]))
+    }
+
     // MARK: - Routing
 
     @Test func routingRefusesAnUnsupportedVersionWithItsName() throws {

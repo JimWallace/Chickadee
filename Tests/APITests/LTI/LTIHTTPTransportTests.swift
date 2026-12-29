@@ -18,9 +18,21 @@ import Vapor
     /// Runs `body` against a local server with three routes, then shuts both
     /// the server and the client down.
     private func withPlatform(_ body: (String, HTTPClient) async throws -> Void) async throws {
-        let server = try await Application.make(Environment(name: "testing", arguments: ["test"]))
-        server.http.server.configuration.hostname = "127.0.0.1"
-        server.http.server.configuration.port = 0
+        try await LTITestPlatform.withLocalServer(routes: Self.routes) { base, _ in
+            let client = HTTPClient(eventLoopGroupProvider: .singleton)
+            do {
+                try await body(base, client)
+            } catch {
+                try await client.shutdown()
+                throw error
+            }
+            try await client.shutdown()
+        }
+    }
+
+    /// The three routes: an answer that echoes the request, a large body and
+    /// a body that arrives slowly.
+    private static func routes(_ server: Application) {
         server.post("token") { req async throws -> Response in
             let response = Response(status: .created, body: .init(string: #"{"echo":"\#(req.body.string ?? "")"}"#))
             response.headers.contentType = .json
@@ -49,20 +61,6 @@ import Vapor
             })
             return response
         }
-        server.environment.arguments = ["serve"]
-        try await server.asyncBoot()
-        try await server.startup()
-        let client = HTTPClient(eventLoopGroupProvider: .singleton)
-        do {
-            let port = try #require(server.http.server.shared.localAddress?.port)
-            try await body("http://127.0.0.1:\(port)", client)
-        } catch {
-            try await client.shutdown()
-            try await server.asyncShutdown()
-            throw error
-        }
-        try await client.shutdown()
-        try await server.asyncShutdown()
     }
 
     @Test func answerComesBackWithStatusHeadersAndBody() async throws {

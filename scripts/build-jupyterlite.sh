@@ -205,6 +205,13 @@ python3 "$ROOT_DIR/scripts/prune-kernel-packages.py" "$OUTPUT_DIR"
 # `kernel_starting` forever. Idempotent; fails if the upstream source drifts.
 python3 "$ROOT_DIR/scripts/patch-xeus-python-http.py" "$OUTPUT_DIR"
 
+# Write the package list of each env and the logo map (`resources`) of each
+# kernel.json in one fixed order. The upstream build writes them in an order
+# that changes from run to run, and the revendor check needs two builds from
+# the same locks to give the same bytes (#3594). It runs after every step that
+# writes these files, and before the derivation below reads them.
+python3 "$ROOT_DIR/scripts/normalize-kernel-meta.py" "$OUTPUT_DIR"
+
 # Derive the set of importable names each env provides, from that env's own
 # package tarballs — Python modules and R libraries alike. The server reads these
 # to reject a browser-graded script whose imports the fixed environment cannot
