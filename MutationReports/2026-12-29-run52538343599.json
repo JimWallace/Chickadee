@@ -1,0 +1,16 @@
+{
+  "commit": null,
+  "config": {
+    "configHash": "37cb18a06fbb",
+    "muterRef": "7f1f258",
+    "patchHash": "8149a5a6cd78",
+    "swift": "Swift version 6.4.4 (swift-6.4.4-RELEASE)"
+  },
+  "date": "2026-12-29",
+  "killed": 899,
+  "phantomsFiltered": 272,
+  "shardsExpected": 12,
+  "shardsReported": 12,
+  "survived": 0,
+  "survivors": []
+}
