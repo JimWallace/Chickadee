@@ -217,15 +217,61 @@ struct RunnerSetupPackage {
     let hasMakefile: Bool
 }
 
+/// Why `listZipEntriesStrictly` could not list a zip.
+enum ZipListingError: Error, CustomStringConvertible {
+    /// `unzip` could not be started, or its output could not be read.
+    case unzipFailed(path: String)
+    /// `unzip` ran and refused the file: it is missing, corrupt or truncated.
+    case unreadable(path: String, exitStatus: Int32)
+
+    var description: String {
+        switch self {
+        case .unzipFailed(let path):
+            return "Could not run unzip on \(path)"
+        case .unreadable(let path, let exitStatus):
+            return "\(path) is not a readable zip archive (unzip exited \(exitStatus))"
+        }
+    }
+}
+
+/// The zip's file entries, or `[]` when it cannot be read.
+///
+/// For grading, rendering and editing paths, which must not fail on a damaged
+/// archive. A caller that must tell a corrupt zip from an empty one uses
+/// `listZipEntriesStrictly`.
 func listZipEntries(zipPath: String) async -> [String] {
-    guard
-        let result = try? await runZipProcess(
+    (try? await listZipEntriesStrictly(zipPath: zipPath)) ?? []
+}
+
+/// The zip's file entries. A valid empty archive gives `[]`; a file that
+/// `unzip` cannot read throws.
+///
+/// `unzip -Z1` exits 1 and prints "Empty zipfile." for the valid empty
+/// archive (the bare end-of-central-directory record that `writeEmptyZip`
+/// emits). Any other non-zero exit is an unreadable file: Info-ZIP exits 9 when
+/// it finds no end-of-central-directory record, as for a 0-byte or truncated
+/// zip.
+func listZipEntriesStrictly(zipPath: String) async throws(ZipListingError) -> [String] {
+    let result: ZipProcessResult
+    do {
+        result = try await runZipProcess(
             executablePath: "/usr/bin/unzip",
             arguments: ["-Z1", zipPath]
-        ),
-        result.terminationStatus == 0,
-        let text = String(data: result.stdout, encoding: .utf8)
-    else { return [] }
+        )
+    } catch {
+        throw .unzipFailed(path: zipPath)
+    }
+    guard let text = String(data: result.stdout, encoding: .utf8) else {
+        throw .unzipFailed(path: zipPath)
+    }
+    if result.terminationStatus == 1,
+        text.trimmingCharacters(in: .whitespacesAndNewlines) == "Empty zipfile."
+    {
+        return []
+    }
+    guard result.terminationStatus == 0 else {
+        throw .unreadable(path: zipPath, exitStatus: result.terminationStatus)
+    }
     return
         text
         .split(separator: "\n")

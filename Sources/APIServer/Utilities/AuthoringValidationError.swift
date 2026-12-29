@@ -299,7 +299,7 @@ extension AuthoringValidationError: CustomStringConvertible, LocalizedError {
                 "Pattern family '\(familyID)' (variable_equality): case '\(caseKey)' arg must be a non-empty string (the variable name)"
         case .variableEqualityInvalidName(let familyID, let caseKey, let name, let language):
             return "Pattern family '\(familyID)' (variable_equality): case '\(caseKey)' variable name "
-                + "'\(name)' is not a valid \(identifierKindName(language))"
+                + "'\(name)' is not \(variableEqualityNameExpectation(for: language))"
         case .returnTypeCheckExpectedNotTypeName(let familyID, let caseKey):
             return
                 "Pattern family '\(familyID)' (return_type_check): case '\(caseKey)' expected must be a non-empty string naming the type (e.g. \"int\", \"DataFrame\")"

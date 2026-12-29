@@ -48,7 +48,13 @@ added for the night:
   first in the report.
 - **Work in parallel, but not on everything.** Run each work item in a
   subagent with its own worktree from `origin/main`. Run at most five at
-  once. The performance check runs alone (see the calendar).
+  once. The performance check runs alone (see the calendar). Each work item
+  keeps its scratch files in its own folder under the scratchpad, never in
+  the scratchpad root: on 2026-12-01 two work items wrote the same
+  `mutate.py`, and one fail-first proof broke nothing. When its pull
+  request is open, a work item deletes its worktree's `.build`. Each one
+  holds about 3.6 GB, and on 2026-12-01 the 119 old worktrees filled the
+  disk and new worktrees could not be made.
 - **Create the labels once.** If the `steward` or `steward-report` label
   does not exist, create it (`gh label create`).
 - **Stay off other people's work.** Push to, merge or close only the pull
@@ -101,6 +107,12 @@ report, give the number that you stopped and the worktree that they came
 from, and list each other test process that is more than 24 hours old.
 `scripts/mutation-run.sh` stops its own test processes, so a new stray
 process from a mutation copy is a bug in that script: report it.
+
+Then check the free disk space (`df -h ~`). If less than 50 GB is free,
+delete the `.build` of each subagent worktree (`.claude/worktrees/agent-*`)
+whose branch starts with `steward/` and that no process uses
+(`lsof -d cwd`). A `.build` is a build cache, so this loses nothing. Do not
+delete a worktree itself; give the number of old worktrees in the report.
 
 ### 2. Last night's pull requests
 

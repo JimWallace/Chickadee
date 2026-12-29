@@ -171,6 +171,25 @@ import Testing
         #expect(wrong.code == 1)
     }
 
+    /// The Racket renderer quotes `functionName` as a symbol. A name that is
+    /// not a Racket identifier is replaced, so it cannot break the quoted form.
+    @Test func variableEqualityReplacesANameThatIsNotAnIdentifier() {
+        let script = Self.render(
+            Self.family(.variableEquality, function: "bad name", expected: .int(1), args: []))
+        #expect(script.contains("(chickadee-defined? ns 'ck-invalid-name)"), "\(script)")
+        #expect(script.contains("(chickadee-value ns 'ck-invalid-name)"), "\(script)")
+        #expect(!script.contains("'bad name"))
+    }
+
+    /// The pass message repeats `functionName` as text. A line break in it
+    /// becomes a space, as in every comment helper.
+    @Test func variableEqualityPassMessageHasNoLineBreakFromTheName() {
+        let script = Self.render(
+            Self.family(.variableEquality, function: "a\nb", expected: .int(1), args: []))
+        #expect(script.contains("\"a b = \""), "\(script)")
+        #expect(!script.contains("a\nb"))
+    }
+
     @Test(.requiresRacket) func returnTypeCheckNamesTheNeutralType() async throws {
         let script = Self.render(Self.family(.returnTypeCheck, expected: .string("str")))
         let good = try await Self.execute(

@@ -131,10 +131,12 @@ import VaporTesting
     // MARK: - Modern result envelope
 
     @Test func modernResultsCarryResultTypeAndServerInfo() async throws {
+        // `server/discover`, not `ping`: 2026-07-28 removed `ping`
+        // (MCPModernRevisionRulesTests).
         try await withApp(try await makeApp()) { app in
             try await app.asyncTest(
-                .POST, "/mcp", headers: modernHeaders(method: "ping"),
-                body: ByteBuffer(string: modernBody(method: "ping"))
+                .POST, "/mcp", headers: modernHeaders(method: "server/discover"),
+                body: ByteBuffer(string: modernBody(method: "server/discover"))
             ) { res async throws in
                 #expect(res.status == .ok)
                 let result = try resultFields(res.body.string)
@@ -150,6 +152,47 @@ import VaporTesting
                 #expect(serverInfo["version"] == .string("test-9.9.9"))
             }
         }
+    }
+
+    /// The envelope adds the server's identity, with its title, to a `_meta`
+    /// that the result already carries. It keeps the keys already there.
+    @Test func modernizingAddsTheServerInfoToTheResultMeta() {
+        let response = JSONRPCResponse.success(
+            id: .number(1), result: .object(["_meta": .object(["progressToken": .string("t-1")])]))
+        let modern = mcpModernized(
+            response, era: .modern,
+            serverInfo: MCPServerInfo(name: "Chickadee MCP", version: "test-9.9.9", title: "Chickadee"),
+            method: .ping)
+        #expect(
+            modern.result
+                == .object([
+                    "resultType": .string("complete"),
+                    "_meta": .object([
+                        "progressToken": .string("t-1"),
+                        MCPMetaKey.serverInfo: .object([
+                            "name": .string("Chickadee MCP"),
+                            "version": .string("test-9.9.9"),
+                            "title": .string("Chickadee"),
+                        ]),
+                    ]),
+                ]))
+    }
+
+    /// A server identity that the result already carries in `_meta` is kept,
+    /// not replaced.
+    @Test func modernizingKeepsAServerInfoTheResultAlreadyCarries() {
+        let own: JSONValue = .object(["name": .string("upstream"), "version": .string("1")])
+        let response = JSONRPCResponse.success(
+            id: .number(1), result: .object(["_meta": .object([MCPMetaKey.serverInfo: own])]))
+        let modern = mcpModernized(
+            response, era: .modern, serverInfo: MCPServerInfo(name: "Chickadee MCP", version: "test-9.9.9"),
+            method: .ping)
+        #expect(
+            modern.result
+                == .object([
+                    "resultType": .string("complete"),
+                    "_meta": .object([MCPMetaKey.serverInfo: own]),
+                ]))
     }
 
     @Test func legacyResultsAreUnchanged() async throws {

@@ -384,6 +384,70 @@ import Vapor
         }
     }
 
+    /// Hazard: `atexit` does not run when a test process is killed, so its
+    /// pool schemas stay in the database. A new pool must drop a pool schema
+    /// whose embedded creation time is past `strandedSchemaAge`, and keep a
+    /// fresh one (a live process may own it) and an old-format one without a
+    /// time (a process on older code may own it).
+    @Test func aNewPoolReapsStrandedSchemasAndKeepsLiveAndOldFormatOnes() async throws {
+        struct NamespaceRow: Decodable { let nspname: String }
+        let settings = try await testSettings()
+        let hex = String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(8))
+        let now = Int(Date().timeIntervalSince1970)
+        let age = Int(MigratedPostgresSchemaPool.strandedSchemaAge.components.seconds)
+        let stale = "ck_pool_\(hex)_\(now - age - 3600)_1"
+        let fresh = "ck_pool_\(hex)_\(now - age + 3600)_1"
+        let oldFormat = "ck_pool_\(hex)_1"
+        let planted = [stale, fresh, oldFormat]
+
+        try await withSchemaConnection("public", settings: settings) { app in
+            let sql = try #require(app.db as? any SQLDatabase)
+            var remaining: [String] = []
+            do {
+                for name in planted {
+                    try await sql.raw("CREATE SCHEMA \(ident: name)").run()
+                }
+                try await withPrivatePool(capacity: 1) { pool, settings in
+                    let lease = try await pool.checkOut(settings: settings, logLevel: .warning)
+                    try await pool.checkIn(lease)
+                }
+                remaining = try await sql.raw(
+                    "SELECT nspname FROM pg_namespace WHERE nspname IN (\(binds: planted))"
+                ).all(decoding: NamespaceRow.self).map(\.nspname)
+            } catch {
+                for name in planted {
+                    try? await sql.raw("DROP SCHEMA IF EXISTS \(ident: name) CASCADE").run()
+                }
+                throw error
+            }
+            for name in planted {
+                try await sql.raw("DROP SCHEMA IF EXISTS \(ident: name) CASCADE").run()
+            }
+            #expect(Set(remaining) == [fresh, oldFormat])
+        }
+    }
+
+    /// The name rule behind the reaper, without a database: only a pool name
+    /// with an embedded time past the bound is stranded. Old-format names,
+    /// fresh names and other schemas are never returned.
+    @Test func onlyATimedPoolNamePastTheBoundIsStranded() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let age = Int(MigratedPostgresSchemaPool.strandedSchemaAge.components.seconds)
+        let cutoff = 1_800_000_000 - age
+        let stale = "ck_pool_0123abcd_\(cutoff - 1)_3"
+        let names = [
+            stale,
+            "ck_pool_0123abcd_\(cutoff)_3",  // exactly at the bound: kept
+            "ck_pool_0123abcd_\(cutoff + 1)_3",
+            "ck_pool_0123abcd_3",  // old format, no time
+            "ck_pool_0123abcd_12",
+            "ck_pool_0123ABCD_\(cutoff - 1)_3",  // not this code's tag
+            "ck_test_\(cutoff - 1)",
+            "public",
+        ]
+        #expect(MigratedPostgresSchemaPool.strandedSchemaNames(in: names, now: now) == [stale])
+    }
+
     /// Hazard: an exhausted pool must BLOCK, not quietly migrate an
     /// unbounded number of extra schemas.
     ///

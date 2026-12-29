@@ -111,6 +111,7 @@ on:
       # build-jupyterlite.sh runs each of them on the built bundle.
       - "scripts/patch-*.py"
       - "scripts/prune-kernel-packages.py"
+      - "scripts/normalize-kernel-meta.py"
       - ".github/workflows/revendor-kernels.yml"
       - "scripts/install-micromamba.sh"
 
