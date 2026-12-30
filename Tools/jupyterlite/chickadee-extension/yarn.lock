@@ -4723,8 +4723,8 @@ __metadata:
   linkType: hard
 
 "terser@npm:^5.31.1, terser@npm:^5.51.0":
-  version: 5.51.2
-  resolution: "terser@npm:5.51.2"
+  version: 5.51.4
+  resolution: "terser@npm:5.51.4"
   dependencies:
     "@jridgewell/source-map": "npm:^0.3.3"
     acorn: "npm:^8.15.0"
@@ -4732,7 +4732,7 @@ __metadata:
     source-map-support: "npm:~0.5.20"
   bin:
     terser: bin/terser
-  checksum: 1d3c6b2aa6e5d346d2e4af978eafc5dd955f1544d1e7c57cf11c8d1101bd30cd532a817b47fde1cb272f3993472ddb64d9d983782d80584404bc01fb7a77880d
+  checksum: 725b929724aa8c0f0b67bf441c91297235643b98514c88bf53581917ab3a850ca9de3ef2629a6c7ad6108f34926d7440d8ef48352da8526eecd8be24f4f70cee
   languageName: node
   linkType: hard
 
@@ -4770,27 +4770,27 @@ __metadata:
   version: 7.1.2
   resolution: "typescript@npm:7.1.2"
   dependencies:
-    "@typescript/typescript-aix-ppc64": 7.1.2
-    "@typescript/typescript-android-arm64": 7.1.2
-    "@typescript/typescript-darwin-arm64": 7.1.2
-    "@typescript/typescript-darwin-x64": 7.1.2
-    "@typescript/typescript-freebsd-arm64": 7.1.2
-    "@typescript/typescript-freebsd-x64": 7.1.2
-    "@typescript/typescript-linux-arm": 7.1.2
-    "@typescript/typescript-linux-arm64": 7.1.2
-    "@typescript/typescript-linux-loong64": 7.1.2
-    "@typescript/typescript-linux-mips64el": 7.1.2
-    "@typescript/typescript-linux-ppc64": 7.1.2
-    "@typescript/typescript-linux-riscv64": 7.1.2
-    "@typescript/typescript-linux-s390x": 7.1.2
-    "@typescript/typescript-linux-x64": 7.1.2
-    "@typescript/typescript-netbsd-arm64": 7.1.2
-    "@typescript/typescript-netbsd-x64": 7.1.2
-    "@typescript/typescript-openbsd-arm64": 7.1.2
-    "@typescript/typescript-openbsd-x64": 7.1.2
-    "@typescript/typescript-sunos-x64": 7.1.2
-    "@typescript/typescript-win32-arm64": 7.1.2
-    "@typescript/typescript-win32-x64": 7.1.2
+    "@typescript/typescript-aix-ppc64": "npm:7.1.2"
+    "@typescript/typescript-android-arm64": "npm:7.1.2"
+    "@typescript/typescript-darwin-arm64": "npm:7.1.2"
+    "@typescript/typescript-darwin-x64": "npm:7.1.2"
+    "@typescript/typescript-freebsd-arm64": "npm:7.1.2"
+    "@typescript/typescript-freebsd-x64": "npm:7.1.2"
+    "@typescript/typescript-linux-arm": "npm:7.1.2"
+    "@typescript/typescript-linux-arm64": "npm:7.1.2"
+    "@typescript/typescript-linux-loong64": "npm:7.1.2"
+    "@typescript/typescript-linux-mips64el": "npm:7.1.2"
+    "@typescript/typescript-linux-ppc64": "npm:7.1.2"
+    "@typescript/typescript-linux-riscv64": "npm:7.1.2"
+    "@typescript/typescript-linux-s390x": "npm:7.1.2"
+    "@typescript/typescript-linux-x64": "npm:7.1.2"
+    "@typescript/typescript-netbsd-arm64": "npm:7.1.2"
+    "@typescript/typescript-netbsd-x64": "npm:7.1.2"
+    "@typescript/typescript-openbsd-arm64": "npm:7.1.2"
+    "@typescript/typescript-openbsd-x64": "npm:7.1.2"
+    "@typescript/typescript-sunos-x64": "npm:7.1.2"
+    "@typescript/typescript-win32-arm64": "npm:7.1.2"
+    "@typescript/typescript-win32-x64": "npm:7.1.2"
   dependenciesMeta:
     "@typescript/typescript-aix-ppc64":
       optional: true
@@ -4844,27 +4844,27 @@ __metadata:
   version: 7.1.2
   resolution: "typescript@patch:typescript@npm%3A7.1.2#~builtin<compat/typescript>::version=7.1.2&hash=85af82"
   dependencies:
-    "@typescript/typescript-aix-ppc64": 7.1.2
-    "@typescript/typescript-android-arm64": 7.1.2
-    "@typescript/typescript-darwin-arm64": 7.1.2
-    "@typescript/typescript-darwin-x64": 7.1.2
-    "@typescript/typescript-freebsd-arm64": 7.1.2
-    "@typescript/typescript-freebsd-x64": 7.1.2
-    "@typescript/typescript-linux-arm": 7.1.2
-    "@typescript/typescript-linux-arm64": 7.1.2
-    "@typescript/typescript-linux-loong64": 7.1.2
-    "@typescript/typescript-linux-mips64el": 7.1.2
-    "@typescript/typescript-linux-ppc64": 7.1.2
-    "@typescript/typescript-linux-riscv64": 7.1.2
-    "@typescript/typescript-linux-s390x": 7.1.2
-    "@typescript/typescript-linux-x64": 7.1.2
-    "@typescript/typescript-netbsd-arm64": 7.1.2
-    "@typescript/typescript-netbsd-x64": 7.1.2
-    "@typescript/typescript-openbsd-arm64": 7.1.2
-    "@typescript/typescript-openbsd-x64": 7.1.2
-    "@typescript/typescript-sunos-x64": 7.1.2
-    "@typescript/typescript-win32-arm64": 7.1.2
-    "@typescript/typescript-win32-x64": 7.1.2
+    "@typescript/typescript-aix-ppc64": "npm:7.1.2"
+    "@typescript/typescript-android-arm64": "npm:7.1.2"
+    "@typescript/typescript-darwin-arm64": "npm:7.1.2"
+    "@typescript/typescript-darwin-x64": "npm:7.1.2"
+    "@typescript/typescript-freebsd-arm64": "npm:7.1.2"
+    "@typescript/typescript-freebsd-x64": "npm:7.1.2"
+    "@typescript/typescript-linux-arm": "npm:7.1.2"
+    "@typescript/typescript-linux-arm64": "npm:7.1.2"
+    "@typescript/typescript-linux-loong64": "npm:7.1.2"
+    "@typescript/typescript-linux-mips64el": "npm:7.1.2"
+    "@typescript/typescript-linux-ppc64": "npm:7.1.2"
+    "@typescript/typescript-linux-riscv64": "npm:7.1.2"
+    "@typescript/typescript-linux-s390x": "npm:7.1.2"
+    "@typescript/typescript-linux-x64": "npm:7.1.2"
+    "@typescript/typescript-netbsd-arm64": "npm:7.1.2"
+    "@typescript/typescript-netbsd-x64": "npm:7.1.2"
+    "@typescript/typescript-openbsd-arm64": "npm:7.1.2"
+    "@typescript/typescript-openbsd-x64": "npm:7.1.2"
+    "@typescript/typescript-sunos-x64": "npm:7.1.2"
+    "@typescript/typescript-win32-arm64": "npm:7.1.2"
+    "@typescript/typescript-win32-x64": "npm:7.1.2"
   dependenciesMeta:
     "@typescript/typescript-aix-ppc64":
       optional: true
