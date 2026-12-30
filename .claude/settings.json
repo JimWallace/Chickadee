@@ -62,12 +62,15 @@
       "mcp__Chickadee_Admin",
       "mcp__github"
     ],
+    "ask": [
+      "Bash(*assemble-release.sh*)",
+      "Edit(/VERSION)",
+      "Edit(/Sources/Core/ChickadeeVersion.swift)",
+      "Edit(/CHANGELOG.md)"
+    ],
     "deny": [
       "Bash(gh pr merge *--admin*)",
       "Bash(gh * pr merge *--admin*)",
-      "Edit(/VERSION)",
-      "Edit(/Sources/Core/ChickadeeVersion.swift)",
-      "Edit(/CHANGELOG.md)",
       "Edit(/Public/jupyterlite/**)",
       "Edit(/Public/vendor/**)"
     ]
