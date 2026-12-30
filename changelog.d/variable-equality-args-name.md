@@ -1,3 +1,0 @@
-### Fixed
-
-- **`variable_equality` families render the variable name in C++, Racket and Java.** These three renderers read the name from the family's `function`, which MCP `create_pattern_family` tells agents to omit and the web editor sets to `_`, so the generated test named no variable, and the C++ and Java tests did not compile. All seven languages now read it from the case's first argument, through one helper. A Java case names a static field as a qualified `Class.field` (`Solution.threshold`); a Java family saved the old way (qualified `function`, bare argument) still saves and renders as before. Scripts already generated are not re-rendered: save the suite again to regenerate them.

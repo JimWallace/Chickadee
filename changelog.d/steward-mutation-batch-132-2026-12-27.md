@@ -1,3 +1,0 @@
-### Changed
-
-- **Mutation batch 132 (APIServer).** `StudentWorkDeletionCoverageTests` now checks that the assignment delete and the course purge keep every row of another course, in every table that has a setup, submission, assignment or course key column. New tests check the author's server-drive draft: a save backs up a draft that it rewrites, makes no backup of a draft that already holds the save, and records the draft as in sync; a page load keeps linking an earlier backup, and the draft opens beside the support files and datasets. `AuthoringDraftFilesTests` checks that `language_info` and an added `metadata` object are not edits. No product code changed.

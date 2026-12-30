@@ -1,3 +1,0 @@
-### Changed
-
-- **Tests for APIServer mutation survivors (batch 123).** New tests check the achievement award store and the stale data export reaper. The store reads only the user's own awards, oldest first. An award of another user or of another level does not stop a write, and the delete keeps the other levels and deletes nothing for an empty list. A database error that is not a conflict is thrown, and the logging wrapper logs it with the test setup IDs. The reaper fails a row at the exact cutoff, sets the completion time to the given time, puts the age in rounded minutes in the reason, counts each failed row and logs each one with its user in the metadata. No behaviour changes.
