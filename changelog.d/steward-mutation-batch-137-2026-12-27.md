@@ -1,3 +1,0 @@
-### Changed
-
-- **Mutation batch 137 (APIServer).** `CourseDatasetBundleTests` now checks that a bundled course dataset library carries every field and that an import stores each one again: the trimmed prose, the newest version as the current one, and the bytes in the import's blob store. New tests check each refusal of a library that cannot be stored (no version, a version number below 1, a version over the size limit, a bad slug, a bad name, a bad filename, bytes of another size), and that a version of exactly the size limit is stored. `CourseDatasetLifecycleTests` checks that a course clone copies the description, the licence, the format and each version's filename, size and row count. No product code changed.

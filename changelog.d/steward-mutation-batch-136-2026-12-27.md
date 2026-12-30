@@ -1,3 +1,0 @@
-### Changed
-
-- **Mutation batch 136 (APIServer).** New tests for the GitHub submit page (`GitHubSubmitContext.swift`) and for hatches (`AvatarStore+Hatch.swift`). They check that the attempt chip counts only the caller's submissions to this assignment, that the deadline chip shows a later personal extension, that the only repository and its default branch are chosen without a query, that the starter note ignores case on both sides and does not show in course-repository mode, that the commit link escapes each path segment, and that the hatch status, the hatch slots, a stale user copy and the backdrop on a go back behave as documented. No product code changed.

@@ -11,6 +11,633 @@ full course offering and the move to a multi-course pilot) in
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
+### Changed
+
+- **Chickadee 0.7.0.** The first minor of the multi-course pilot, cut before the Winter 2027 term. It ships the student-contract changes held on `main` since 0.6.93: the RunnerCore browser artifact re-vendored, the xeus kernels re-vendored against their current channel builds with their metadata written in a fixed order (#3594), jupyterlite-core 0.8.8, and the editor extension and CodeMirror dependency updates. Each student's browser downloads the editor and kernels again once, on the first visit after the deploy. jupyterlite-xeus 6 and untarjs 6 are deferred to a later minor. scipy and statsmodels stay out of the browser Python kernel; a course that needs them gets them back case by case, in a minor (#3122). Read before approving the deploy: a Java `variable_equality` pattern family now needs a `Class.field` name in `args[0]` (families stored in the old form still validate), and an unreadable setup zip is now an error where it was recorded as an empty archive.
+
+### Added
+
+- **Usage statistics on the admin MCP surface.** A new read-only tool, `get_usage_summary`, reports how much Chickadee was used across a set of academic terms, for annual reports such as an APR. It covers course offerings, enrolled and active students, instructors and TAs, assignments by type and language, student submissions, lab openings, AI-feedback releases, tournaments and integration use. Results come with a per-term breakdown and optional per-course rows. It covers a calendar year by default, or takes explicit terms, and `scope: "mine"` limits it to the caller's own courses. Counts only: per-course student counts below 5 are withheld.
+
+### Fixed
+
+- **A very small corrupt test setup zip is no longer recorded as an empty one.** A setup zip of 64 bytes or less that `unzip` cannot read (0 bytes, or cut off after a few bytes) was saved as an assignment version with no files, because the listing answered every unreadable zip with no entries and the empty-archive check only looked at the file size. The version snapshot now asks `unzip` directly: a valid empty archive still records as empty, and an unreadable one fails with a typed error. `restore_assignment_version` and `get_assignment_version` treat an unreadable live zip as differing from every version, so a restore still repairs it. Instructor uploads already refuse a corrupt zip before it is stored.
+
+### Fixed
+
+- **A Dependabot update is judged again when its `minor-release` label is removed.** `dependabot-auto.yml` now also runs on `unlabeled` for that label, because before a removal started no run and a build-only update such as #3358 waited without auto-merge (#3456).
+
+### Changed
+
+- **Chickadee's editor extension builds against JupyterLab 4.6.7 packages** (`@jupyterlab/apputils` 4.7.7, `cells`, `notebook` 4.6.7, `coreutils` 6.6.7, `services` 7.6.7, `@lumino/widgets` 2.11). These are build-time only: JupyterLite supplies them at run time, and the built extension bundle is unchanged. It replaces Dependabot #3468, which conflicted with #3591.
+
+### Fixed
+
+- **A kernel rebuild gives the same bytes again (#3594).** The build now writes the package list of each kernel environment and the logo map of each kernel spec in a fixed order. Before, the order changed from run to run, and the `revendor` check failed on every pull request that changed the kernel inputs. The committed kernels change once, in this order only.
+
+### Fixed
+
+- **The MCP server follows three 2026-07-28 transport rules that the official conformance suite checks.** A request whose `MCP-Protocol-Version` header disagrees with its `_meta` version gets HeaderMismatch (-32020), even when the body names an unknown version; it got -32022. A modern `initialize` or `ping` gets HTTP 404 and -32601, because that revision removed both, and a 2025-11-25 client still reaches them. A refused `resources/read` names the requested URI in `error.data.uri`.
+
+### Changed
+
+- **A Claude Code session can prepare a minor release, with the maintainer's permission.** The project settings now ask before a session edits `VERSION`, `ChickadeeVersion.swift` or `CHANGELOG.md`, or runs `scripts/assemble-release.sh`. They refused the three edits before, and let the script run without a prompt.
+
+### Changed
+
+- **The xeus kernels are re-vendored to their channels' current builds.**
+  `.github/workflows/revendor-kernels.yml` locked the unchanged
+  `Tools/jupyterlite/environment-*.yml` files again
+  (`Tools/jupyterlite/locks/`), rebuilt `Public/jupyterlite/` from the new
+  locks and verified it before this pull request was opened.
+
+### Changed
+
+- **Correct doc comment on the result source.** The comment on `APIResult.source` said the value is nil on old rows. The `results.source` column is NOT NULL since v0.1.0, so the comment now says that. No behaviour changes.
+
+### Fixed
+
+- **Exact coverage counts in the nightly report.** The nightly coverage run now builds with atomic coverage counters. Parallel tests lost counter increments, so the lcov report showed negative counts (2^64-1) and a 0 count on a line that a test reaches, which hid or invented coverage gaps.
+
+### Changed
+
+- **Tests for coverage gaps from run 49163424628.** New tests pin these refusals: another student cannot read a stored result; an arena result post lands only on a waiting match; a reveal-token spend and a dataset download need a setup with an assignment; an MCP account name already in use is refused; a section rename to a blank name keeps the old name; a malformed slip-day refund ID and an unknown group source are refused; `create-solution` refuses an upload-only assignment with no notebook; a dataset version that does not exist is 404; a content file that the item does not hold is 404. They also pin the data export: a second request while one is pending reports progress, and a request after a failure removes the old archive. No behaviour changes.
+
+### Changed
+
+- **Tests for coverage gaps from run 50823291968.** New tests pin these paths: the web Type select saves a type or refuses it with the rule; a version restore that breaks the declared type is refused; `get_lecture_notebook` refuses a bad id, an unknown item and a stored notebook that does not parse; the edit Save trims the LEARN assessment id and refuses an uploaded assignment notebook that is not JSON; the new-assignment Save refuses a blank name; an unknown tournament schedule and a visible board on a class composite are refused; a family that the authored order leaves out is appended; a user with no enrollment has no slip-day claim state; the Achievements page shows the recompute notice. The Python check renderers now have tests for infinities, `mustDifferFrom`, required constructs and the `Series` and `ndarray` types. No behaviour changes.
+
+### Changed
+
+- **Tests for coverage gaps from run 51071952557.** New tests pin these paths: the MCP authorize screen refuses a missing or unknown client and an unregistered redirect URI with a plain 400 and no redirect; a bad response type or PKCE method goes back to the client as an OAuth error with the state and issuer; a request with no scope gets the whole scope ceiling; the consent submit refuses a client that dropped its redirect URI and a stored request without an S256 challenge; the token endpoint refuses an unsupported grant, a missing verifier, an unknown code and a missing refresh token; client registration refuses metadata it cannot read and more than five redirect URIs; the worker HMAC check refuses a non-numeric timestamp without spending the nonce, and refuses every request when the secret is blank; the course-section tools refuse a malformed or unknown section id; the modern MCP transport refuses a missing or different protocol-version header and an `Mcp-Name` value that is not valid base64; `runZipProcess` refuses an executable that does not exist. No behaviour changes.
+
+### Fixed
+
+- **The important dates parser no longer stops the server on a date line with no colon** (for example a `DTSTART;TZID=...` line that the feed folds before its colon). The parser skips that line; it does not unfold it, so it does not read the date of that line.
+
+### Fixed
+
+- **A rare flake in the lab schedule refresh test.** The test read the schedule again at exactly 23 hours after the time it gave the sweep. The stored check time can decode up to about 100 ns later than that time, so the instant could read as "not yet". The test now adds the 23 hours to the stored check time, which is exact, so it still tells `<` from `<=`.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 100).** New tests check the R pattern-family renderer and the LTI grade sync queue. The R existence guard looks the name up in the submission only and fails with `failed()`, a multi-line case label stays one comment line, the variable block sits one blank line below the header, the `input:` line keeps a quoted name quoted, and four more type aliases map to their R predicates. No queue entry point writes a row for a course off AGS or for a validation run, "push all" queues only this setup's submitters and overrides, and the launch retry touches only the launching student's rows in the launch course. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 101).** New tests check the Octave pattern-family renderer and the queued BrightSpace grade removals. The Octave input line separates arguments with ", ", an empty expected-value reference falls back to the literal, the per-student preamble binds each name and fails closed, and the existence guard fails, not errors, for a missing or non-function target. A removal that failed for good is not retried, a Class activity or an empty LEARN identifier removes nothing, a grade source of another student, assignment or submission kind does not stop a removal, a removal dropped for a push is not counted, and the sync log of a removal names the student, the assignment and the LEARN grade item. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 102).** New tests check the Python plot and cell-content notebook-check renderers and the MCP course resolution. The default labels of `numericArrayClose`, `figureCount` and `cellContains` are pinned, with the 30-character cut of a long needle, and so are the tolerance keywords, the minimum figure count, the escaped variable name and the regex search of a `cellContains` check. An ambiguous course code gives the exact refusal over the resolver and over a write tool, a read tool takes the newest offering, a key is trimmed, an unknown key is named, and a read takes the newest offering when the account is enrolled in none. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 103).** New tests check the shared Python pattern-family template helpers and the worker HMAC middleware. The call context joins its arguments with ", " and says "(no input)" for a call with no arguments, a family variable is declared after a section variable of the same name, the case header escapes the family name, and an empty expected reference keeps the literal. The per-student references are only per-student names, in sorted order, and the preamble checks a one-name tuple with its trailing comma and escapes each key. The middleware defaults (a 60-second window, a 300-second nonce, a 256-byte worker id) are pinned, a future timestamp is refused and one exactly at the edge is accepted, the secret is trimmed, an upper-case body hash is accepted, the nonce row key and expiry are checked, a 409 does not mark the worker active, an empty nonce header is refused, and the worker id cap counts UTF-8 bytes. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 104).** New tests check the active-course resolution of a request and the starter run of a validation. The session keeps the active course when a course that sorts first is added, a new session starts from the first course, and each course tab carries its role, term and URL key. A new auto course is active on the first request, an archived auto course enrols nobody, and the course-aware context draws a missing bird. A save removes only its own setup's queued starter run and that run's grading copy, `latest` reads the newest result of the newest complete starter run, and the reason a starter did not run falls back to a fixed sentence when the text has no non-blank first line. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 105).** New tests check the Racket pattern-family renderer and the MCP validation watch. A Racket case with no label is named from the function and the key, a line break in a label stays on the `; Test:` line, a name that is not an identifier renders the backstop name, the input line names each argument, the section and family variables are defined after the `require` line, and the existence guard source is pinned. The validation watch emits each phase once with its fraction, takes its phase from the submission row, stops at `no-runner`, and waits to its deadline for an assignment it cannot read. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 106).** New tests check the leaderboard repair and the return-type-check renderer. The repair reads every result of a submission, reads only passed builds of student submissions of its own assignment, leaves a per-group board alone, and breaks a tie on the submission time and then on the submission ID. The Python renderer declares the family variables before the arguments and marks a call with no arguments, the C++ and Java renderers escape a quote in the type name, and the Python renderer escapes it in the `expected_type_name` line. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 107).** New tests check the error page middleware and the modern MCP transport. A `/worker/` route gets the JSON error body, the JSON body escapes a quote and a backslash, an error that is not an abort error is a 500 with the fixed friendly reason, only a 403 is a CSRF rejection, a machine client keeps the CSRF reason, and the error page links back to a same-origin referer. Each named status has its own error title and default reason, the referer origin includes its port, and a referer to the failing page gets no link. The mirrored MCP name comes from the field of its method, prompts/get needs a matching name header, a header value without the whole base64 sentinel passes through, a scope denial is a 403 in both eras, and a missing client capability is a 400 in the modern era only. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 108).** New tests check the class record recompute and the LTI identity resolver. Fastest breaks a tie on time by the submit time, fewest attempts goes to the smaller attempt number, fastest alone still gets a holder, a result with no readable time never holds fastest, a submission with no submit time is never first to solve, a validation run holds no record, and the record and its metric follow the latest result. A platform with no trust setting is not trusted, a launch never claims a non-LTI account that holds its opaque name, one account links on two trusted platforms, a created account has the launch profile and no password, the opaque name has a fixed value, and the trusted username is trimmed of all whitespace. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 109).** New tests check the avatar store and the BrightSpace app credentials. A spec or handle save that fails returns the bird or handle already stored, a redraw retries after a lost race, and the handle, staff and roster reads use only the asked users. The app credentials remove the trailing slash and default the debounce to 90 seconds, a partial `PagingInfo` ends a Valence list, and an undecodable path is signed as it is. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 110).** New tests check the University of Waterloo important dates parser and the editor asset fast path. Each relevance keyword alone marks an event relevant, an escaped backslash in a summary becomes one backslash, and a date line that is not a date does not hide a later one. The fast path serves HEAD with the same cache policy as GET, refuses a POST, a directory and a traversal out of the public directory, decodes a percent-encoded name, accepts a public directory without a trailing slash, and keeps isolation off by default. The content-hash rule needs 7 or more lowercase hex characters in a bundle tree. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 111).** New tests check the day grouping that the activity timeline, the audit log and the alert firings share. The display zone is Toronto, days are cut and labelled in the given zone and not in the zone of the host, a label shows a one-digit day as one digit, and the day key is the calendar year, not the week-based year. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 112).** New tests check the request timing middleware and the staff gate of the instructor area. A request metric row carries the method, the status, the submission and the runner of its request. Each path gets its request kind. A thrown error is recorded with its own status, or 500. A slow request is timed in milliseconds, and the wait of a held poll is taken out of the duration when the handler returns and when it throws. The staff gate admits a TA, refuses a student and a user with no active course with 403, sends a page request with no session to the sign-in page and refuses an `/api/` request with no session with 401. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 113).** New tests check the wardrobe grant fingerprints and the best-so-far write. A student who is already in a full fingerprint map does not clear it, the default capacity keeps many students, and the application keeps one map for all requests. A best-so-far row for a deleted student is dropped without an error, and an equal run time or attempt count does not move a lower-wins class record. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 114).** New tests check the cross-origin isolation helpers on a response. The helper replaces an earlier value of each of the three isolation headers, so a response never carries two conflicting policies, and it adds `Vary: User-Agent` to a `Vary` the response already has, for every browser engine. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 115).** New tests check the MCP bearer verification and the MCP OAuth reaper. A request with no token gets a challenge that names no error, a token for another resource gets an `invalid_token` challenge, and a gate with no token authority fails as a server error. The reaper deletes a consumed authorization code or consent request before it expires, sweeps hourly and logs when a sweep is complete. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 116).** New tests check the security configuration and the course library state of the edit page's support files. Without an explicit setting, HTTPS is enforced only for a non-local mode with an `https` base URL in any letter case, and the session cookie is secure for either of the two. An explicit setting turns HTTPS on in local mode. A negative idle timeout disables the gate and the warning, and a warning of zero or less is no warning. A dataset row names the library entry with a link to its page, shows the pinned version, checks the scope box only for course scope and offers an update only for a newer version. A row whose dataset is gone is named by its slug. A grader-only CSV is not offered for promote. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 117).** New tests check the audit-log reaper and the data-export retention reaper. A `maxAge` of zero or less deletes nothing, the cutoff is exclusive, the audit log keeps 90 days by default and an export 72 hours, the audit-log monitor sweeps with the `maxAge` it was given, and each hourly monitor holds a two-hour leader lease. The audit-log sweep logs its cutoff, and the export sweep logs the number of rows it removed, warns with the path of a zip it could not delete, and logs nothing when no row expired. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 118).** New tests check the course purge and the assignment delete. The course purge removes the course awards of the course and keeps the awards and the enrollments of another course. The assignment delete returns no path for an empty notebook path, and it keeps the material that is attached to another assignment. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 119).** New tests check the session reaper and the submission retention counts. The reaper keeps a session for eight days by default, keeps a session that is exactly at the cutoff, and uses the age and time that its caller gives. The retention count includes only the courses that the caller names, gives an empty result for a course with no test setups, and a course becomes eligible for deletion exactly the retention days after it was archived. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 120).** New tests check the leaderboard repair queue and the CSRF token retrieval. A repair asked for while another repair runs is scheduled again, a failed repair leaves its retry to a repair asked for while it ran, and a queue made with no delays waits the default delays. Each header name that the CSRF package accepted carries the token, another header name does not, and a request with no token logs one `csrf_token_missing` warning with the method, the path, the content type and the content length. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 121).** New tests check the outbound reachability store and one page of the admin People list. The store keeps the newest 200 attempts, counts an attempt at the edge of the window, names a destination only for a failure inside the window, and keeps the newest success whatever its age. Two usernames that differ only in case keep the order of the username column, shows a search that matches nobody as one empty page, gives the positions of the last page, and reads a backslash in a search as text. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 122).** New tests check the course roster and the shared roster changes. The student set and the batched student map of a course hold only that course. An instructor's removal deletes only the named student's row in that course and records the student and the course. The last instructor cannot remove themself, and may choose the instructor role again without a refusal. A role change and a staff invite record the course, the new role and, for an invite, the door that made it. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 123).** New tests check the achievement award store and the stale data export reaper. The store reads only the user's own awards, oldest first. An award of another user or of another level does not stop a write, and the delete keeps the other levels and deletes nothing for an empty list. A database error that is not a conflict is thrown, and the logging wrapper logs it with the test setup IDs. The reaper fails a row at the exact cutoff, sets the completion time to the given time, puts the age in rounded minutes in the reason, counts each failed row and logs each one with its user in the metadata. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 124).** New tests check the course sections and the web capture of assignment versions. The first section of a course is number 1, and the sections of another course do not change this. A section delete counts only the assignments of that section. A move reports the section it moved the assignment into. The capture middleware records a version for each 2xx response, records nothing for a response outside 2xx, and clears its list in both cases. A web version is labelled with the route pattern. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 125).** New tests check the health-alert notifiers and the content attachment store. A webhook page is posted as JSON to the trimmed URL, http and https are taken in any case, another scheme is refused before any request, only a 2xx answer is a delivery, and a page without a webhook is logged. Only the database and outbound-network rules are critical, and each rule has its own readable label. Each hosted file type is accepted in any case, a name is trimmed, a file of exactly 25 MB is accepted, the stored label is trimmed and a blank one is dropped, and removing one attachment keeps the others. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 126).** New tests check the editor isolation middleware and the LMS grade-push fan-out. A grading worker requested with its `?v=` cache-buster gets COEP, and a path that only starts like `/jupyterlite` does not. A new result queues its student for the LTI AGS push, and a class-goal bonus that freezes at the deadline queues the class for the AGS push. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 127).** New tests check the Schedule of Classes fetcher and its bundled intermediate certificate. The fetcher refuses an address off the Schedule of Classes host before any connection. Its client follows no redirect, sets a connect and a read timeout, uses the outbound proxy only when one is set, adds the bundled intermediate to the system trust roots without replacing them, and keeps full verification. The bundled PEM is one certificate with the fingerprint and end of validity that its header names. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 128).** New tests check the database profile snapshot and the supervised child process. Each MCP pool state says whether a dedicated pool is configured and whether it is on its own role. The major version is the version number over 10,000. A full reading has a fingerprint with its locale provider, and a reading with one tracked value missing has no fingerprint and names that value. The supervised process sends SIGINT to a child that ignores only TERM, gives a child more than a second to finish after TERM, and creates its log for the owner only. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 129).** New tests check the shared core of the create-script and delete-script routes. A new Python test gets the assignment-scope variables before it is written to the zip. A caller that sends `isTest` or a tier decides whether the file is a test, and a file without an extension is classified by its shebang. No points means 1 point, and negative points become 0, in the reply and in the manifest entry. A refused delete names each script that depends on the file. No behaviour changes.
+
+### Changed
+
+- **Mutation batch 130 (APIServer).** New tests in `DeleteSupportFileDependentsTests` call `deleteFileFromSetup` directly. They check each refusal (a file not in the setup, a generated file, a file attached from the course library), the removal of a suite entry, and the cleared-mark result. No product code changed.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 26).** New tests pin which submissions the student dashboard grade and the instructor roster read: the best grade of a student counts only that student's own student runs on the requested setups, and the roster best grade ignores a validation run and a run on another setup. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 27).** New tests pin the grades export fold: the best grade per student and setup counts only student runs of the requested students and setups, takes the best row of each kind, keeps a legacy best of 0, and reads a full mark in the grade columns beside a legacy row. Two new fold cases pin the full-mark tolerance and the full-mark test when the total points are 0. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 28).** New tests pin the course access gates. A TA or an instructor of a course is staff there, and staff of a different course is not. The submission staff gate uses the course of the submission's own test setup. An instructor of a live course is staff anywhere. The visible course list holds only the caller's own enrollments. Only another instructor of the same course stops the removal of the last instructor. Only an enrollment of the same user in the same course makes the enrollment request a no-op. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 29).** New tests pin the side effects of a stored result. The ingest effects give the worker's match reports to the round robin only for a build that passed. A leaderboard write that fails at ingest schedules a repair of that board, and a write that lands schedules none. A validation variant result changes only its own variant row. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 30).** New tests pin the bulk enrollment by username and the pre-enrollment claim at sign-in. An enrollment or a pending row in a different course does not count as "already enrolled". The refused names come back sorted. The claim at sign-in names only the courses that it newly enrolled the user in. A username is at most 64 characters, and the allowed characters include `@` and `+`. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 31).** New tests check the wardrobe store. Another student's graded work, stored items and achievement labels do not count for a student. The grant fingerprint of the result page ignores validation runs. It also ignores assignments that the student did not submit to. It carries the newest receipt time. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 32).** New tests check the secret-reveal token store. A classmate's spend does not reveal secret results for a student. A spend on one assignment is not a spend on another. A staff re-grant for another student or another assignment does not give a token back. A spend that the database refuses throws an error. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 33).** New tests check the class records. A record in one assignment does not stop a student from holding the same record in another assignment. A faster run takes Speed Champion, and more attempts do not take Minimalist. A champion or tournament winner record moves only in its own assignment, with the new submission, and does not change the Pathfinder holder. A record that the author disabled is not awarded. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 34).** New tests check the lab times from UW's Schedule of Classes. A read of one group set does not remove or change the times of another set. Each meeting keeps its place from the page. A read that succeeds clears the last failure. A section that is no longer listed clears the class number and the times of its group. A failure is recorded on its own set only, with its own reason. The daily refresh does not read an archived course or a course with no term. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 35).** New tests check the runner claim path. A claim skips a row that another claim holds and does not wait for it. The held-poll count sees only pending rows and stops at its limit. The retest group fills only the part of the scan limit that both fresh pages left. Each candidate group reads only its own pending rows, in priority order. A starter run with a missing setup fails like a solution run. A walk that claims nothing reports a blocked job only when the caller asks. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 36).** New tests check the claim walk and the stuck-job reaper. A walk loads the requirements of one setup once, and loads them again for another setup. A setup that the runner cannot grade does not block a job of another setup behind it. A walk that claims nothing reports only the first blocked job, once. A targeted job that another runner claims after the wait is logged. The reaper puts back only assigned jobs, includes a job that is exactly at its limit, ignores finished matches when it extends the limit, and logs each job it puts back. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 37).** New tests check how a bare course code picks one offering, and the watcher that wakes held runner polls. A bare code takes the viewer's own offering, not an offering another user is enrolled in, and the newest term when the viewer is in none of them. The watcher wakes a held poll only when the pending count rises, compares each count with the one before it, takes its first count when the wait begins, stops when no poll is held, starts again for the next poll, and `close()` returns only after its last count. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 38).** New tests check the gate in front of result ingest and the search for an assignment's reference solution. Each runner report gets the stale-claim reason that its row and its report give: a row with no claim time or no runner is not claimed, an empty runner id counts as no runner id, and a wrong claim token is an earlier claim. The solution search uses the newest validation run of the setup, skips an empty file in every source, and keeps its fixed order whatever order a caller gives. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 39).** New tests check two authoring checks. The missing-data-file check matches a file extension in any case, does not report an absolute path, names the file in its fix, treats a binary or append mode and a capitalized writer such as `ExcelWriter` as a write, ignores a read of a file that a later cell writes, and reads the write test per line. The never-awarded check reports a test-passes condition with no target, reports each dangling condition, reports a class goal with a dangling test once, and reports an unevaluable union goal for its shape only. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 40).** New tests check the attempt history that a result-page celebration compares against, and the fingerprint that lets a live board refresh answer 304. The history reads only the student's own student submissions to the same setup, finds the previous attempt in any input order, and takes the newest worker result of an attempt, or else its newest result. The fingerprint reads only its own board or lab group, rounds only the last bits of the metric sum, and counts the setup's submissions and the course's enrollments for staff. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 41).** New tests check the walk that counts a student's files for the editor storage quota. It leaves out a protected file in a folder of the setup by its whole path, it counts files at every depth that are not protected, and it counts a user folder reached through a linked parent folder as it counts the real folder. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 42).** New tests check the MCP execution time-limit range and the assignment type change. The range is pinned at 1 to 600 seconds, its text is "1–600", and each per-test override field is an integer. A type change records the previous and the new type and the door it came through, records "none" for a row that stores no type, and writes no audit record when the type does not change. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 43).** New tests check the student guide cache: a hit inside the lifetime, a rebuild at the lifetime, and the eviction of the least recently used entry past the limit. New tests also check the private support folder that a personalization expression reads for a per-student dataset: no folder without a dataset, a link for each other file, a file for each slice, no write outside the folder, and the shared folder when the private folder cannot be made. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 44).** New tests pin the capped UTF-8 reader of the MCP file-read tools: content of exactly the cap is not truncated, a cut inside a 4-byte character backs off 3 bytes, and a fault 4 bytes before the cut gives no text. A test also pins the `maxBytes` schema text. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 45).** New tests check the MCP list cursor and the `timing.margin` authoring check. A cursor with a negative offset or a prefix other than `offset:` is refused. The timing check reads a test's own time limit before the assignment's, reports only a solution that uses more than half of the limit, rounds the time it reports to one decimal and the limit it suggests up to a whole second, and names a test that has no name by its script. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 46).** New tests check the tracked database configuration: the key, label and text of each field, a label in a sentence, no change for a value that was not tracked, and the audit record of two changes. New tests also check the sweep lease: a lease is free at the moment it expires, a first claim stores its expiry one lifetime ahead, a first claim that loses the insert race reads the winner's row, and a failed insert with no row throws. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 47).** New tests pin how the MCP server reads the per-request `_meta` of the modern protocol: the spec key names, and that a protocol version or client info of the wrong JSON type reads as absent. A test also pins the order, the text and the fix of the `personalization.expressionError` authoring finding. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 48).** New tests pin the `validation.variantFailed` authoring finding: a pending variant is not reported, and an outcome that errors or times out is listed as failing. A test also pins the `starter.errorsInsteadOfFails` finding: several erroring tests share one finding, and a test with no name is named by its script. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 49).** New tests check which files of a student working copy the editor drive protects. The protected set of a setup is its delivered files; a setup that does not exist or does not decode protects nothing. The path rule ignores case on both sides, matches only whole path segments, and protects a path below a submission record. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 50).** New tests check the `activity.noMetric` and `starter.didNotRun` authoring checks. Each finding is a warning about the assignment, with the activity name or the reason in its message and a suggested fix. `activity.noMetric` stays quiet for an activity that does not rank on a leaderboard, for a run with no outcomes, and for a run in which one test reports a metric. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 51).** New tests check the `points.zeroPoints` and `points.noGradedTest` authoring checks. A zero-point test is reported with its consequence and a suggested fix. A suite where every test is worth 0 points is reported once, as an assignment-level warning with a fix. An empty suite, or a suite with one graded test, is not reported. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 52).** New tests check the `manifest.incoherent` authoring check and the join that the starter checks share. The coherence check reports every rule that the manifest breaks, in order, including the rules of the declared assignment type. A graded test that the solution did not pass, or did not run, is not reported as a starter error. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 53).** New tests check the `tiers.noPublicTest` and `starter.passesGradedTest` authoring checks. A suite with no public test is reported at the assignment, with a message that states the consequence. A graded test that passes on the starter is reported by its name, its points, its check id, its severity and a suggested fix. A test that errors, times out or has no outcome on the starter is not reported. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 54).** New tests check the outbound proxy setting. A proxy address with a port and an empty host is refused. A trailing newline in `OUTBOUND_HTTP_PROXY` is trimmed before the address is parsed. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 55).** New tests check the two middlewares that set cross-origin isolation and long-lived caching. The notebook, workbench and validate pages are isolated only on their own route shapes, a query string does not hide them, and the workbench is not isolated when isolation is off. A versioned asset is cached for a year on a `HEAD` request and on a `304` answer, but not on a `POST` or an error, and the asset extension check ignores case. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 56).** New tests check `MCPEnumProse` and the `ValidationVariant` row. The MCP enum parser accepts a wire token only when it matches a case exactly: it does not fold case, trim spaces or read an empty string as absent, and an optional argument that is present but wrong is refused with the same message. A new variant row keeps the values it was given and starts pending, and its verdict words stay "pending", "passed" and "failed". No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 57).** New tests check the GitHub App JWT and the GitHub transport. The JWT's `iat` is back-dated by the clock skew, its `exp` is one lifetime after now, and an expired token does not verify. A send through the transport keeps the method, the headers and the body that it is given, and sets the call timeout. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 58).** New tests check the CSRF middleware and the session idle timeout. HEAD and OPTIONS requests need no CSRF token. Each token has a new 16-digit salt and a 64-digit digest, and a token that is shorter or longer than the real token is refused. An idle browser request destroys the stored session, sets the re-authentication marker (`Secure` when the session cookie is) and writes one audit row with the user and both durations. A negative timeout disables the gate. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 59).** New tests check the two middlewares that serve the editor bundle. The cache middleware gives its policy to a HEAD request and to a 304 revalidation, and gives none to a POST, to a 206 range response or to a response that already has a Cache-Control. Its content-hash test now covers each cacheable extension, an extension in upper case, and names with no hash, a short hash or a hash that is not hex. The brotli middleware finds a copy when the public directory has no trailing slash and when the name is percent-encoded, serves a copy with no known media type as binary, does not serve a directory or a POST, and reads the `q` parameter in any case and after other parameters. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 60).** New tests check the stray-tab page of `JupyterLiteAppIndexMiddleware` and the scan-mode seatbelt. Every JupyterLite app directory gets the self-closing page, as uncached HTML with the script that the CSP hash admits. A HEAD request gets the page, a POST passes through, and the path is matched after percent-decoding. In scan mode, a GET on a gated path passes through, and a blocked POST sends `Retry-After`, a JSON body and a log line. Each gated path, and a set of paths that are not gated, is checked directly. Scan mode is off unless `SCAN_MODE` turns it on. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 61).** New tests check the live board ETag and the class activity page gate. Text that moves between two parts of the tag changes the tag, and a tag with no build given uses the version of this server. Each 404 of the activity gate names the resource of the page. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 62).** A new test checks the grade fields of a collection blob. A blob with a total but no earned points falls back to the pass counts for its percent and its export points. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 63).** New tests check the in-memory hot-path request counts and the per-course authoring voice of the content MCP server. A status of 400 is an error and 399 is not. The window is the 60 minutes that end at the minute of `now`, a minute starts on its whole minute, a late request outside the window counts only since start, and a new minute removes only the minutes outside the window. The composed `initialize` instructions are the house text, the header and each customized course in order; a course with a term is named by its URL key; and an unknown account gets no guidance when other accounts have some. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 64).** New tests check the instructor coverage section of a contribution assignment and the URL that sends an instructor back to the new-assignment form. Each covered row names its own finder, also when two students found different items. Every value in the bounce URL is percent-encoded, not only the title. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 65).** New tests check the values behind the course form fields and the sentences of the GitHub organization binding failures. A course form keeps the ID prefix, code, name, refusal and focus that it was given, and by default it shows no refusal and takes no focus. Each binding failure shows its own sentence. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 66).** New tests check the MCP principal on a request and the staged-upload row. Each surface's principal keeps its acting OAuth client, and setting a surface's principal to nil clears that slot only. A new upload row keeps every value it is made with. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 67).** New tests check the GitHub submit failures and the LTI launch claims. Each GitHub submit failure shows its own sentence and keeps the query value that the submit page reads back. A launch token decodes its `nbf`, `azp`, deep-linking, AGS and NRPS claims, the time limits are the documented 60 seconds of clock skew and five minutes of age, and signature-time verification refuses an expired token but allows the skew. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 68).** New tests check the LTI tool key and the LTI service-host rule. A generated tool key has a 2048-bit modulus, and `verify` accepts the key's own unexpired token and refuses a token that another key signed or that has expired. A URL with an empty host has no host, the scheme is compared without case, and plain `http` is accepted on each registered loopback address. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 69).** New tests check how the GitHub App permissions are read and how the account-link request is made. The App is read with a JWT that the App's own key signed for the App's own ID. A read that GitHub refuses gives no permissions and is logged as a warning with its error. The link callback drops every trailing slash of the base URL and keeps its path, an empty base URL gives no callback, and the authorize page is an HTTPS page. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 70).** New tests check that `set_time_limit` refuses an account that is a student in the course, also when it is staff in another course, and that the tool is declared an idempotent write that destroys nothing. A new test checks that `list_courses` returns every enrolled course with its own name, and that a read-only grant may call it. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 71).** New tests check two content MCP tools. `set_grading_mode` trims whitespace around the mode before it parses and writes it, so the manifest and the reply carry the bare value. `get_global_inputs` is a read tool: a TA of the course reads the global inputs through the read gate, not the instructor-level write gate. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 72).** New tests check the full OAuth discovery documents of the MCP server, field by field, and the admin MCP transport. The admin endpoint refuses a request without a principal and a DELETE request, gives the dispatcher the principal's own scopes, and audits each tool call with the token subject and the agent name. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 73).** New tests check the `get_notebook` MCP tool and the shared content-tool defaults. The tool output agrees with its advertised schema, a missing notebook is an invalid argument, and a stored notebook that is not JSON is an execution failure. A content tool is annotated read-only only when it needs no write scope, and the type-erased tool keeps every field that it is given. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 74).** New tests check the personalization seed store and the version-capture scope. A pair that has a seed costs one read and no INSERT. An INSERT that fails with no winner to read back throws and stores nothing. A seed is 64 hex characters, and each byte is drawn on its own. The capture scope keeps one entry per setup, still registers a setup whose baseline fails and logs that failure, and snapshots every registered setup with the caller's actor. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 75).** New tests check the vanity URL routes and the course loaders. The `/notebook` and `/leaderboard` suffixes redirect to their own pages. An admin with no enrollment resolves a vanity URL. A slug of another course, and a closed assignment for a student, give 404. `vanityPath` encodes each segment. The course and section loaders admit a role at the given floor. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 76).** New tests check the admin MCP dispatcher and the user-activity middleware. The admin `server/discover` result advertises tools only and the admin instructions, `notifications/initialized` with an id gets an empty result, `initialize` echoes a supported legacy version and logs the admin label and the client, and every answer carries the request id. A first visit stamps `last_seen_at` on the caller only, a visit inside the debounce window writes nothing, and activity events skip background polls and keep one row per throttle window with the role. The shared `PassthroughResponder` test helper moved to `TestRequests.swift`. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 77).** New tests check the BrightSpace credential store and the background work owner. A save or clear of the global identity leaves the instructor identities. A saved row keeps who captured it. Saves of one scope that run at the same time all succeed and leave one row. The shutdown drain cancels the work it waits for, and it refuses new work from its start. The application keeps the owner that boot sets. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 78).** New tests check the JSON column encoding and the async middleware group. The stored text sorts the keys of a type that declares them out of order, keeps text outside ASCII as UTF-8, stays compact with slashes escaped, and is an empty array for a value that does not encode. A member of a middleware group that passes on a new request gives that request to the later members and to the handler, as it does when each member is registered alone. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 79).** New tests check the admin metrics-card cache and the storage-usage cache. A call with no time is a call at the current time, the application keeps one cache of each kind with a 60-second TTL, and a cache assigned to the application replaces it. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 80).** New tests check the GitHub App secrets file and the visibility audit row. An empty secrets file loads as nil, a file that does not decode throws, and a write that the file system refuses throws `secretsNotWritten` and leaves no file. A visibility change that is not a side effect of another action records no `reason` key. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 81).** New tests check the class-record recompute queue and the dataset materialization cache. Sequential calls each run their work before `run` returns, a call that arrives while a run is queued joins that run and returns after it, a call that arrives after the queued run starts waits for it, and a call for another assignment runs while a run for the first is held. A cache record is current only for its own user, setup and fingerprint, a later record replaces it, and the application keeps one cache that an assigned cache replaces. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 82).** New tests check the session driver that skips a write for an unchanged session, and the boot guard that refuses a legacy migration namespace. The driver returns the session id that the wrapped driver gives on create and on a write, and it sends a delete to the wrapped driver. The guard counts every legacy row, names the smallest legacy name as its example, and passes on a database that has no migration table. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 83).** New tests check the webhook signature and the repository name parser of the GitHub integration. The signature header matches the example in the GitHub documentation. An empty secret, a prefix other than `sha256=` and a MAC of the wrong length are refused. The repository name accepts an `http://` URL, a URL in upper case, a `.GIT` suffix and a name of 100 characters, and it refuses a doubled URL prefix, an empty name, a non-ASCII letter and a name of 101 characters. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 84).** New tests check the course-code syntax rule and the deploy modes. The message for a refused course code names each refused character and both dot codes. Each deploy-mode radio on the admin Deployment page shows the name and the summary of its own mode, and its value is the word that the deploy daemon reads. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 85).** New tests check the LTI launch failures and the AGS score body. Each launch failure has its HTTP status, two failures share an error sentence only when their advice is the same, and the log line names the rule and its detail. A graded score is complete, and a graded or a clearing score names the student and carries the time it was given, with fractional seconds. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 86).** New tests pin how the editor's CSP hash derivation reads a `<script>` tag's `type` attribute (case, quotes, whitespace), how it walks the vendored tree (hidden folders, non-HTML files, an unreadable entry, sorted output), and that the runner wasm middleware replaces the static-file headers instead of adding to them, only under `/runner-wasm/`. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 87).** New tests check the OIDC ID token claims and the MCP access token claims. A claim lookup reads each declared claim and keeps only undeclared string claims as extras, an encoded token keeps every claim, an issue time at the clock-skew limit is accepted and one second later is refused, and an empty expected nonce is refused. An MCP token's scopes drop empty parts and are empty without a `scope` claim, and the client and agent names use their snake-case claim names. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 88).** New tests check the per-IP limit in front of the back-channel MCP OAuth endpoints, and the writer of secret files. The limit refuses the POST after the cap with 429, `Retry-After: 60` and `Cache-Control: no-store`, lets other methods through without a count, keeps its counter apart from the login limit, uses a one-minute window, and reads `X-Forwarded-For` only when it is trusted. `loadOrCreateText` returns a stored secret without a change. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 89).** New tests check the instructor's suite outline and the text of each course dataset error. A suite section with no test stays in the outline, a test whose section was deleted goes to the group for no section, the totals count the checks and add up their points, and a family test names its kind and its family. Each dataset error shows its own values in its text. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 90).** New tests check the browser-kernel inventories and the errors of the UW Schedule of Classes lookup. The Lua and Octave guards each load their own kernel's inventory, and a missing index for one language does not stop the next language from loading. A course without a term or with an unreadable code is not a page change, a time that cannot be read is summarized as a page change, and each log description keeps its detail. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 91).** New tests check the shared MCP tools/call and tools/list code through a stub surface. A successful call runs the admit, before, tool, after and finish steps in that order, a refused admission runs no later step, and a missing scope, an unknown tool or a call with no name runs no step. A tool error is a result with `isError: true`, any other error is an internal error that is logged, and `finish` gets the outcome of each. Each tool error maps to its own audit outcome. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 92).** A new test pins the default limits on the editor's contents write routes: an app that sets no limits allows 25 MiB of files per student and 240 writes a minute per user. The existing tests already killed every hand mutant of `MultipartFileList`. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 93).** New tests check the dataset-spec change that the web `PUT /datasets` routes and MCP `set_dataset` share, and the source of the Racket personalization driver. A whole-file library sample is stored with no sample, in spec order, for a whole-array change and for a one-file change, a removal normalizes nothing, and a one-file edit keeps the library attachment beside it. The Racket driver binds `seed`, each static variable and each expression result through the identifier check, embeds expression text and support file names as string literals, writes the support and static blocks only when they have content, and closes every bracket and string. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 94).** New tests check the LTI client assertion and the GitHub submission access layer. The assertion is issued at the given time, expires five minutes after it, has its own `jti` and does not verify when it is expired. The access layer resolves the caller's own account link and course repository, makes the token for the installation that a lookup by account ID found, lists repositories by name without regard to case and branches in order, reports a missing commit as `commitNotFound` and a transport error as `githubFailed`, asks for the tarball with the tar cap, and escapes the App slug in the install link. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 95).** New tests check the LEARN org-unit binding and the registered GitHub App. A rebind clears the old org-unit name, a failed lookup keeps the transport's description, and auto-map stays in its course and fills an empty mapping. A registered App state carries its App, an unreadable secrets file is not reported as missing, the admin page names it, and `resolve` logs an unusable file at error level with its path and problem. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 96).** New tests check the student notebook guide and the LEARN roster-readiness sweep. A suite section with no test stays a task, a heading that the solution does not have gives no anchor, an ambiguous script anchor says so, a passing or skipped check has no detail and no hint, and only a public outcome sets a check's result, by stem or by filename. The sweep adds the changes of each course, does not classify course staff, counts a new reason as a change, and a monitor tick reads the classlist of a connected course. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 97).** New tests check the GitHub account-linking client and the staged MCP uploads. The client revokes the user token with the App's credentials after each outcome, keeps the outcome when the revoke fails, asks the token endpoint for JSON as Chickadee, refuses a token or an installation list in an answer that is not 200, and names GitHub's status when a revoke is refused. `begin` deletes expired uploads at the time it is given before it counts, the PUT reports and stores the size and digest, a second PUT is refused before its body is checked, `load` accepts an upload id with whitespace around it, and the staged text refuses bytes that are not UTF-8. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 98).** New tests check the BrightSpace sync types and the MCP achievement signal prose. The 120-character body limit is pinned, a grade object without its optional fields keeps them nil, and a Valence paged envelope with both lists uses `Items`. The units clause joins its phrases with semicolons and states the unit of four signals, and the course units clause describes the course signals only. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 99).** New tests check the Lua pattern-family renderer and the lab group that a per-group leaderboard shows. The type aliases `double`, `array` and `nil` map to their predicates, the `input:` line separates the arguments with ", ", the expected value is a named per-student binding only when a name is given, and section variables come before the family's. A student sees the session that they joined last, a removed join no longer decides the group, and only the student's latest row of this activity picks a ranked group. Staff in no group read the first group, a student's page shows when their lab meets, and the board refreshes only while the session is open. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 131).** New tests check the periodic sweep monitor and the audit logger. The sweep lease lasts twice the clamped interval with a two-minute floor, the loop ticks again after the interval, a stopped monitor starts again, and the shutdown hook waits for the running sweep. A new `AuditLoggerTests` suite reads back each column of an audit row, the actor and username overrides, the course scope, both failure paths, the metadata merge, and the keys of the dataset and assignment helpers. No behaviour changes.
+
+### Changed
+
+- **Mutation batch 132 (APIServer).** `StudentWorkDeletionCoverageTests` now checks that the assignment delete and the course purge keep every row of another course, in every table that has a setup, submission, assignment or course key column. New tests check the author's server-drive draft: a save backs up a draft that it rewrites, makes no backup of a draft that already holds the save, and records the draft as in sync; a page load keeps linking an earlier backup, and the draft opens beside the support files and datasets. `AuthoringDraftFilesTests` checks that `language_info` and an added `metadata` object are not edits. No product code changed.
+
+### Changed
+
+- **Mutation batch 133 (APIServer).** New tests pin `JupyterLiteConfigFlagMiddleware` (only a GET of a config under `/jupyterlite/` with no `..` in the path is rewritten; the rewritten config is JSON with `no-cache`; a public directory without a trailing slash resolves; each injected change alone makes a rewrite; WebKit removes only the service-worker manager) and `StaffProvisioning` (the placeholder rule for each sign-in mode, the `staffError` messages, and the audit entries of a placeholder and of an existing account). No product code changed.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 134).** New tests check the sessions of per-group class activities and the wardrobe rewards of assignment achievements. A second End and the end of every open session keep an earlier end time, a reopen records who started it and their network, a screen with no network keeps the one on record, a stored flag on a kind that cannot run per group does not make it run per group, the sessions of another assignment are not this one's, and a submission is placed by its own time. Only an individual item achievement that the submission meets is earned, and the standings and the prior grade reach its conditions. A grant stores the award for this student and setup with the submission, name and detail, a held item still earns the award, and each achievement of one grant gives its own item. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 135).** New tests check the assignment version snapshot and its blob store. The snapshot digest and the stored file map do not depend on dictionary order, and a renamed file changes the digest. A missing starter notebook gives a snapshot with no notebook. The blob root is under `versions/blobs/` with or without a trailing slash. Garbage collection deletes a blob exactly at the end of the grace window, and deletes a stray temp file. No product code changed.
+
+### Changed
+
+- **Mutation batch 136 (APIServer).** New tests for the GitHub submit page (`GitHubSubmitContext.swift`) and for hatches (`AvatarStore+Hatch.swift`). They check that the attempt chip counts only the caller's submissions to this assignment, that the deadline chip shows a later personal extension, that the only repository and its default branch are chosen without a query, that the starter note ignores case on both sides and does not show in course-repository mode, that the commit link escapes each path segment, and that the hatch status, the hatch slots, a stale user copy and the backdrop on a go back behave as documented. No product code changed.
+
+### Changed
+
+- **Mutation batch 137 (APIServer).** `CourseDatasetBundleTests` now checks that a bundled course dataset library carries every field and that an import stores each one again: the trimmed prose, the newest version as the current one, and the bytes in the import's blob store. New tests check each refusal of a library that cannot be stored (no version, a version number below 1, a version over the size limit, a bad slug, a bad name, a bad filename, bytes of another size), and that a version of exactly the size limit is stored. `CourseDatasetLifecycleTests` checks that a course clone copies the description, the licence, the format and each version's filename, size and row count. No product code changed.
+
+### Changed
+
+- **Mutation batch 138 (APIServer).** `SectionInputsServiceValidationTests` now checks more of `SectionInputsService`: a repeated literal name is refused; a name that a global expression or another section's literal uses is refused; `current` reads the section that its id names; a save writes only the named section; and the save-time evaluation sees the global literals, the section's own literals and the setup's support modules. The section case of `MCPSeedMainPoolTests` now uses a manifest that declares a language and has the section, so the save reaches the seed step; before, it was refused earlier and did not test the seed pool. No product code changed.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 139).** New tests check the course clone service. A clone copies the fields of a content item, the order of each section, and gives an assignment with no order its place in the list. A lecture notebook gets its own copy of its setup in the new course. When the clone fails after it copied a lecture setup, it removes the copied files. No product code changed.
+
+### Changed
+
+- **Mutation batch 140 (APIServer).** `GlobalInputsServiceValidationTests` now checks more of `GlobalInputsService`: a full save checks names with the declared language, refuses a name that any section uses, and scans the starter notebook with the section names; literal values save without a declared language; and the save-time evaluation sees the global literals and the setup's support modules, and refuses an expression on an assignment that declares no language. The global case of `MCPSeedMainPoolTests` now uses a manifest that declares a language, so the save reaches the seed step; before, it was refused earlier and did not test the seed pool. No product code changed.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 141).** Two new tests check the zip phase of the pattern-family apply. A data-frame notebook check writes its script and its expected-CSV sidecar, a re-apply that keeps the check deletes neither file, and a re-apply that removes the check deletes both. A hand-written script in the authored items goes into the zip with the global inputs inlined. No behaviour changes.
+
+### Changed
+
+- **Tests for APIServer mutation survivors (batch 142).** New tests check the script that `renderNotebookCheck` makes for a notebook check. The expected CSV of a data-frame or series check is a sidecar file in Python and R, and the list of generated files names it after the script. A time limit of zero or less becomes "inherit the default". The failure-detail setting and the name of the check go onto the script unchanged. No product code changed.
+
+### Changed
+
+- **Tests: the variable-equality renderers.** Mutation batch 143 covered `PatternFamilyRenderer+VariableEquality.swift`. New tests pin the placeholder name that four languages render for a case with no name, the escaping of the name in the Python literal, and the Racket name and message sanitizing. No product code changed.
+
+### Changed
+
+- **Mutation batch 144: the Python boundary-equality blocks.** Two tests in `PatternFamilyRendererTests` pin the parts of a generated `boundaryEquality` script that the golden does not reach: the order of the per-student preamble, the section and family variables and the arguments, and the comment for a function with no arguments. No product code changed.
+
+### Changed
+
+- **Mutation batch 145: the Python unordered-equality blocks.** Two tests in `PatternFamilyRendererTests` pin the parts of a generated `unorderedEquality` script that the golden does not reach: the order of the per-student preamble, the section and family variables and the arguments, a per-student `expected`, and the comment for a function with no arguments. No product code changed.
+
+### Changed
+
+- **Mutation batch 146: the LTI platform key cache and the MCP token authority.** New tests in `LTIPlatformKeyCacheTests` pin the end of a key set's lifetime, a refetch exactly at the floor, a changed key-set URL, and the live fetch against a local server (a refused answer and a body over the cap each give their own `LTIServiceError`). New tests in `MCPTokenAuthorityTests` pin the `kid` in the token header, a JWK that alone verifies a minted token, and the times, scope order and attribution that `mint` writes. No product code changed.
+
+### Changed
+
+- **Mutation batch 147: the LEARN group sync after a first sign-in, and course repository access on GitHub.** New tests in `LearnGroupClaimSyncTests` pin the gate's wait, a cancelled wait, the second read of the course and its group set before the run, and the archived and empty-org-unit refusals. New tests in `GitHubCourseRepositoryTests` pin the template order, a failed invitation after the removal of an earlier account, and the course repositories that linking an account leaves alone. No product code changed.
+
+### Changed
+
+- **Mutation batch 148: the course achievement evaluator.** New tests in `CourseAchievementsTests` pin what the evaluator reads: a target counts only the assignments it names, an assignment of another course and the badge of another student count for nothing, a stored award stops a grant only when it is the student's own course-level award in this course, the staff Recompute reads each student's own rows and the visibility at its `now`, a row that another write stored first is skipped without a warning, and course deletion keeps assignment-level rows. No product code changed.
+
+### Changed
+
+- **Mutation batch 149: the `get_server_info` language capabilities.** Three tests in `MCPLanguageCoverageTests` pin the parts of each language's capability entry that no test read: the source extension, the interpreter, expression and `null` support, the sorted script extensions and kind lists, the exclusion reasons, and the language order. No product code changed.
+
+### Changed
+
+- **Mutation batch 150: the shared MCP dispatch code.** New tests in `MCPSurfaceTests` pin every field of a `tools/list` entry (and no key for an output schema or annotations that a tool does not have) and the exact shape of the `tools/call` success envelope. A new test in `MCPListPaginationTests` pins the message of each cursor refusal. New tests in `MCPModernProtocolTests` pin that the modern envelope adds the server title to a `_meta` that the result already carries, and keeps a server identity that is already there. A new test in `MCPDispatcherTests` pins the `initialize` log line for a client that names neither itself nor a revision. No product code changed.
+
+### Changed
+
+- **Mutation batch 151: the JSON-RPC framing types of the MCP endpoint.** New tests in `MCPCodecTests` pin that a request keeps its `params`, that a response echoes a string, number or null `id` in its own JSON type, the code and message of each standard JSON-RPC error, the code, message and data of the header mismatch, unsupported protocol version and insufficient scope errors, and the code of a missing client capability, and that the `text` of a tool result is compact JSON. No product code changed.
+
+### Changed
+
+- **Mutation batch 152: the MCP configuration.** New tests in `MCPConfigTests` pin how `MCPConfig.fromEnvironment` reads each of its 13 variables, the default of each field when no variable is set (the signing key goes in the work directory), the floor of 1 on the three OAuth limits, and the fallback for a value that does not parse. A new test pins that the memberwise init keeps each argument and that its defaults match the documented values. No product code changed.
+
+### Changed
+
+- **Mutation triage docs.** The survivor procedure now says to kill a survivor in the suite that already tests the type, as the maintenance rules say. The triage guide now says that Muter does not mutate SQL text, and how to apply hand mutants to such files.
+
+### Changed
+
+- **Tests for the 14 survivors of the 2026-12-22 mutation sweep (#3480).** A match job and a timed-out test now run end to end in `RunnerDaemonJobOutcomeTests`, which reads the runner's stage timings, its job events and the timed-out flag in the diagnostics. A new Core test pins how the FHIR data dictionary groups codes by system.
+
+### Changed
+
+- **Mutation triage: a check by hand uses the sweep's toolset.** `docs/mutation-triage.md` now tells you to build a hand mutant with `--toolset Tools/mutation/warnings-not-errors.json`. Without it, a mutant that only makes a warning does not compile, and the failed build looks like a kill. In the 2026-12-22 triage, 7 of 14 survivors gave this false kill.
+
+### Changed
+
+- **The nightly steward keeps parallel work items from colliding and from filling the disk.** Each work item uses its own scratch folder and deletes its `.build` when its pull request is open. Step 1 deletes old `.build` caches when the disk is low.
+
+### Changed
+
+- **The revendor check prints the files that differ to its log.** Before, only the job summary had the list, and the CLI and an agent cannot read a summary. A failure such as the one in #3594 can now be diagnosed from the log.
+
+### Fixed
+
+- **Test schemas that a killed test process left are reclaimed.** The pooled Postgres test schemas now carry their pool's creation time in their name, and each new pool drops the pool schemas that are more than 24 hours old. Before, a test process that was killed (as Muter does often) left about 100 tables per schema in a developer's long-lived test database. Schemas with the old name format are not dropped by code.
+
+### Changed
+
+- **A quota test no longer leaves files in the temporary folder.** The test that checks that the server's own files do not count toward the editor storage quota wrote its setup archive and its shared dataset next to its temporary folder, not in it, so each run left two files behind. They now go in the temporary folder and are removed with it. The test checks the same things. No behaviour changes.
+
+### Changed
+
+- **Swift package pins updated.** Thirteen pins in the root package move to their newest compatible releases: jwt-kit, swift-asn1, swift-certificates, swift-collections, swift-crypto, swift-http-structured-headers, swift-http-types, swift-log, swift-nio, swift-nio-extras, swift-nio-http2, swift-nio-ssl and swift-nio-transport-services (#3306).
+
+### Changed
+
+- **swift-syntax pin in `wasm/` updated.** swift-syntax moves from 603.0.2 to 604.0.0. Only the BridgeJS code generator and the BridgeJS macros of JavaScriptKit use it, at build time on the host. The bridge code that the generator writes is byte-identical with both versions (#3306).
+
+### Fixed
+
+- **A TA keeps a route out where the new-assignment form was.** On an empty course, the staff dashboard now shows a TA the "+ Add" menu for material. The LMS content picker links to the new-assignment form only for a launching user who may create an assignment, and tells a TA that a course instructor creates them.
+
+### Fixed
+
+- **`variable_equality` families render the variable name in C++, Racket and Java.** These three renderers read the name from the family's `function`, which MCP `create_pattern_family` tells agents to omit and the web editor sets to `_`, so the generated test named no variable, and the C++ and Java tests did not compile. All seven languages now read it from the case's first argument, through one helper. A Java case names a static field as a qualified `Class.field` (`Solution.threshold`); a Java family saved the old way (qualified `function`, bare argument) still saves and renders as before. Scripts already generated are not re-rendered: save the suite again to regenerate them.
+
+### Fixed
+
+- **The editor kernel no longer stalls at "starting" when a native `Atomics.waitAsync` answers at once (#3437).** On Chromium and Firefox, the xeus extension's wait helper could get a result without a promise when the kernel worker answered first, and the boot failed with `S(...).value.then is not a function`. A build patch now treats that result as already resolved. The xeus chunk cache-buster moves to `ck2`, so each browser fetches the patched chunks once.
+
+
 ## [0.6.93] - 2026-12-19
 
 ### Added

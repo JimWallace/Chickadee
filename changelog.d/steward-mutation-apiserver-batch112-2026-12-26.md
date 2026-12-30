@@ -1,3 +1,0 @@
-### Changed
-
-- **Tests for APIServer mutation survivors (batch 112).** New tests check the request timing middleware and the staff gate of the instructor area. A request metric row carries the method, the status, the submission and the runner of its request. Each path gets its request kind. A thrown error is recorded with its own status, or 500. A slow request is timed in milliseconds, and the wait of a held poll is taken out of the duration when the handler returns and when it throws. The staff gate admits a TA, refuses a student and a user with no active course with 403, sends a page request with no session to the sign-in page and refuses an `/api/` request with no session with 401. No behaviour changes.

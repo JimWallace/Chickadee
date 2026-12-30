@@ -1,3 +1,0 @@
-### Changed
-
-- **Tests for APIServer mutation survivors (batch 128).** New tests check the database profile snapshot and the supervised child process. Each MCP pool state says whether a dedicated pool is configured and whether it is on its own role. The major version is the version number over 10,000. A full reading has a fingerprint with its locale provider, and a reading with one tracked value missing has no fingerprint and names that value. The supervised process sends SIGINT to a child that ignores only TERM, gives a child more than a second to finish after TERM, and creates its log for the owner only. No behaviour changes.
