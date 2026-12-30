@@ -56,9 +56,12 @@ swift-format, SwiftLint (force unwraps, `.style(`, `HTMLRaw(`) and the
 `scripts/` guards (`@unchecked Sendable`, a defaulted `language:` parameter,
 XCTest, inline styles and handlers, design tokens). `ElementaryPageGuardTests`
 holds every rendered page to the view rules. The Core target has no Vapor
-dependency. The settings deny list blocks edits to `VERSION`,
-`ChickadeeVersion.swift` and `CHANGELOG.md`, and a hook asks (or, in auto
-mode, denies) before an edit to an existing test.
+dependency. A hook asks (or, in auto mode, denies) before an edit to an
+existing test.
+
+The settings only ask before an edit to `VERSION`, `ChickadeeVersion.swift` or
+`CHANGELOG.md`. A change to one of them outside a `chore(release):` commit is
+a finding.
 
 ## How you report
 
